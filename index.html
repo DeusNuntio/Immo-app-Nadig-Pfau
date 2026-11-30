@@ -1488,7 +1488,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=39;   // A398: +kr_abrechnungen · A466: +excel_cache
-const APP_VERSION = '2026-11-26-A514';
+const APP_VERSION = '2026-11-30-A516';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -12509,7 +12509,18 @@ function vertragStatusHTML(d){
   return `<button class="btn btn-sm" data-action-click="modalVertragUnterschrieben" data-arg="${escAttr(d.id)}" title="Als unterschrieben markieren"><i class="ti ti-signature"></i> Unterschrieben</button>`;
 }
 
-registerActions({ modalVertragUnterschrieben, vertragUnterschriebenSpeichern, vertragUnterschriftZuruecknehmen, showMieterDokumente });
+/* A516: Der Knopf "Unterschrieben" sass nur im Archiv an der Vertragsdatei. Aus der Mieteransicht
+   wird der neueste noch nicht unterschriebene Vertrag gesucht und derselbe Dialog geoeffnet. */
+async function mieterVertragUnterschrieben(mieterId){
+  if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  const vertraege = (await idbGetAll('dokumente').catch(() => []))
+    .filter(x => x && !x._deleted && x.mieterId === mieterId && x.typ === 'vertrag' && !x.istScan);
+  const offen = vertraege.filter(x => !x.unterschriebenAm && x.istHtml).sort((a, b) => dokZeitMs(b) - dokZeitMs(a));
+  if(offen.length) return modalVertragUnterschrieben(offen[0].id);
+  if(vertraege.some(x => x.unterschriebenAm)){ toast('Der Vertrag ist bereits als unterschrieben markiert'); return; }
+  toast('Kein Mietvertrag im Archiv – bitte im Generator einmal „Vertrag erzeugen“', 6000);
+}
+registerActions({ modalVertragUnterschrieben, vertragUnterschriebenSpeichern, vertragUnterschriftZuruecknehmen, showMieterDokumente, mieterVertragUnterschrieben });
 
 /* ── Archiv des Mieters: was nicht im Speicher 'dokumente' liegt ───────── */
 async function mieterArchivExtrasHTML(objektId, mieterId){
@@ -19518,13 +19529,43 @@ async function togglePersonVerstorben(mieterId, idx){
   toast(wirdVerstorben?'Als verstorben markiert':'Wieder als lebend markiert');
 }
 
+/* A515: Datumswerte robust nach JJJJ-MM-TT. Altdaten tragen Einzug/Auszug teils nur als
+   deutsche Zeichenkette ohne fuehrende Null ("1.7.2024", aus toLocaleDateString) oder mit
+   zweistelligem Jahr ("01.07.24"). Die bisherige Umwandlung split('.').reverse() lieferte
+   dann "2024-7-1" - das nimmt <input type="date"> nicht an (Feld leer), und das Speichern
+   des Mieterformulars loeschte den Einzug. */
+function datumISOAus(wert){
+  const t = String(wert == null ? '' : wert).trim();
+  if(!t) return '';
+  let y, mo, d, m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$/);
+  if(m){ y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else {
+    m = t.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/);
+    if(!m) return '';
+    d = +m[1]; mo = +m[2]; y = m[3].length === 2 ? 2000 + (+m[3]) : +m[3];
+  }
+  const dt = new Date(y, mo - 1, d);
+  if(isNaN(dt) || dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return '';
+  return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+}
+/* Lokale Mitternacht statt UTC: new Date('2026-03-01') ist in Deutschland 01:00/02:00 Uhr
+   Ortszeit und liegt damit NACH dem Monatsersten aus monatsErste() - ein Einzug am
+   Monatsersten fiel so aus den Personenmonaten heraus. */
+function datumLokal(wert){
+  const iso = datumISOAus(wert);
+  if(!iso) return null;
+  const [y, mo, d] = iso.split('-').map(Number);
+  return new Date(y, mo - 1, d);
+}
+function mieterEinzugISO(m){ return m ? (datumISOAus(m.einzugISO) || datumISOAus(m.einzug)) : ''; }
+function mieterAuszugISO(m){ return m ? (datumISOAus(m.auszugISO) || datumISOAus(m.auszug)) : ''; }
 // Liefert das Auszugsdatum eines Mieters als ISO-String (oder null).
 function _auszugISOvon(m){
-  return m.auszugISO || (m.auszug&&m.auszug.includes('.')?m.auszug.split('.').reverse().join('-'):m.auszug) || null;
+  return mieterAuszugISO(m) || null;
 }
 // Liefert das Einzugsdatum eines Mieters als ISO-String (oder null).
 function _einzugISOvon(m){
-  return m.einzugISO || (m.einzug&&m.einzug.includes('.')?m.einzug.split('.').reverse().join('-'):m.einzug) || null;
+  return mieterEinzugISO(m) || null;
 }
 // Prueft, ob ein Mieter im angegebenen Mietmonat ('YYYY-MM') Vertragspartei war.
 // Unbekannter Einzug => nicht ausschliessen (true, sofern Auszug den Monat nicht ausschliesst).
@@ -20389,7 +20430,7 @@ ${nurTg?'':`
       <div class="det-field"><label>Wohnfläche</label><span>${m.flaeche?esc(m.flaeche)+' m²':'–'}</span></div>`}
       ${istVerwalter()&&mieteProQm(m)!==null?`<div class="det-field"><label>Kaltmiete je m²</label><span>${mieteProQmHTML(m,_stamm.mietspiegel)}${_stamm.mietspiegel?(()=>{const a=mietspiegelAmpel(mieteProQm(m),_stamm.mietspiegel);return a?` <span class="det-zusatz" style="color:${ampelAufDunkel(a.farbe)}">· ${a.label} (MS ${String(_stamm.mietspiegel).replace('.',',')} €/m²)</span>`:'';})():' <span class="det-zusatz" style="color:var(--ink-10)">· kein Mietspiegel hinterlegt</span>'}</span></div>`:''}
       <div class="det-field"><label>Einzug</label><span>${m.einzug||'–'}</span></div>
-      ${istVerwalter()&&m.mvStatus?`<div class="det-field"><label>Mietvertrag</label><span>${m.mvStatus==='unterschrieben'?'<span style="color:var(--success);font-weight:700">unterschrieben'+(m.mvUnterschriebenAm?' am '+esc(dokDatumDe(m.mvUnterschriebenAm)):'')+'</span>':'<span style="color:var(--amber)">Entwurf</span>'}</span></div>`:''}   <!-- A510 -->
+      ${istVerwalter()&&m.mvStatus?`<div class="det-field"><label>Mietvertrag</label><span>${m.mvStatus==='unterschrieben'?'<span style="color:var(--success);font-weight:700">unterschrieben'+(m.mvUnterschriebenAm?' am '+esc(dokDatumDe(m.mvUnterschriebenAm)):'')+'</span>':'<span style="color:var(--amber)">Entwurf</span> <button class="btn btn-sm" style="padding:1px 8px;font-size:10px;margin-left:4px" data-action-click="mieterVertragUnterschrieben" data-arg="'+escAttr(m.id)+'"><i class="ti ti-signature"></i> Unterschrieben?</button>'}</span></div>`:''}   <!-- A510/A516 -->
       ${istVerwalter()?(()=>{ const _kd=kautionDetailVon(m); const _si=kautionStatusInfo(_kd.status); const _ai=kautionArtInfo(_kd.art); return `<div class="det-field"><label>Kaution</label><span>${fmtEur(kautionSaldo(_kd))} <span class="det-zusatz" style="color:${ampelAufDunkel(_si.farbe)}">· ${_ai.label.split(' (')[0]} · ${_si.label}</span></span></div>`; })():''}
       ${tgListe.map(sp=>`<div class="det-field" style="cursor:pointer" onclick="tgSpringeZuStellplatz('${sp.objektId}','${sp.id}')" title="Zum Stellplatz springen">
         <label>TG ${esc(String(sp.nr))}</label>
@@ -20641,6 +20682,7 @@ ${nurTg?'':`
               <div style="font-weight:600;font-size:13px">Entwurf vom ${d}${e.erstelltVon?' · '+esc(e.erstelltVon):''}${aktuell}</div>
               <div style="font-size:11px;color:var(--ink-40)">Gesamtmiete ${gm||'–'}${e.weNr?' · WE '+esc(e.weNr):''}</div>
             </div>
+            ${idx===0 && m.mvStatus!=='unterschrieben' ? `<button class="btn btn-sm" data-action-click="mieterVertragUnterschrieben" data-arg="${escAttr(id)}" title="Mietvertrag als unterschrieben markieren"><i class="ti ti-signature"></i></button>` : ''}
             <button class="btn btn-sm" onclick="zeigeMvEntwurf('${e.id}')" title="Anzeigen / Drucken"><i class="ti ti-printer"></i></button>
             <button class="btn btn-sm" onclick="mvEntwurfWiederherstellen('${e.id}')" title="In Generator laden"><i class="ti ti-edit"></i></button>
             <button class="btn btn-sm btn-danger" onclick="loescheMvEntwurf('${e.id}','${id}')" title="Löschen"><i class="ti ti-trash"></i></button>
@@ -26719,8 +26761,8 @@ function anzahlMonate(von, bis){ return monatsErste(von,bis).length; }
 // Ist eine Person (mit ab/bis) im Monat M (Monatserster) anwesend?
 function personImMonat(p, monatErster){
   if(p.verstorben && !p.bis && !p.ab) return false; // Altdaten: dauerhaft verstorben
-  const ab = p.ab ? new Date(p.ab) : null;
-  const bisD = p.bis ? new Date(p.bis) : null;
+  const ab = p.ab ? datumLokal(p.ab) : null;     // A515: Ortszeit, siehe datumLokal
+  const bisD = p.bis ? datumLokal(p.bis) : null;
   // ab-Datum mitten im Monat -> wirkt erst ab dem nächsten Monatsersten.
   // Exakt am Monatsersten -> wirkt sofort. (Regel: erster Monatserster >= ab-Datum)
   if(ab && monatErster < ab) return false;
@@ -26731,10 +26773,10 @@ function personImMonat(p, monatErster){
 
 // Ist der Mieter (laut Einzug/Auszug) im Monat M aktiv? Monatserster maßgeblich.
 function mieterAktivImMonat(m, monatErster){
-  const eISO = m.einzugISO || (m.einzug&&m.einzug.includes('.')?m.einzug.split('.').reverse().join('-'):m.einzug) || null;
-  const aISO = m.auszugISO || (m.auszug&&m.auszug.includes('.')?m.auszug.split('.').reverse().join('-'):m.auszug) || null;
-  if(eISO && monatErster < new Date(eISO)) return false;
-  if(aISO && monatErster > new Date(aISO)) return false;
+  const eISO = mieterEinzugISO(m) || null;
+  const aISO = mieterAuszugISO(m) || null;
+  if(eISO && monatErster < datumLokal(eISO)) return false;   // A515: Ortszeit
+  if(aISO && monatErster > datumLokal(aISO)) return false;
   return true;
 }
 
@@ -26766,10 +26808,10 @@ function personenMonate(m, von, bis){
 function wohnMonate(m, von, bis){
   const monate=monatsErste(von,bis);
   if(!monate.length) return 0;
-  const einzugISO = m.einzugISO || (m.einzug&&m.einzug.includes('.')?m.einzug.split('.').reverse().join('-'):m.einzug) || null;
-  const auszugISO = m.auszugISO || (m.auszug&&m.auszug.includes('.')?m.auszug.split('.').reverse().join('-'):m.auszug) || null;
-  const ab = einzugISO?new Date(einzugISO):null;
-  const bisD = auszugISO?new Date(auszugISO):null;
+  const einzugISO = mieterEinzugISO(m) || null;
+  const auszugISO = mieterAuszugISO(m) || null;
+  const ab = einzugISO?datumLokal(einzugISO):null;
+  const bisD = auszugISO?datumLokal(auszugISO):null;
   let cnt=0;
   monate.forEach(mo=>{
     if(ab && mo < new Date(ab.getFullYear(),ab.getMonth(),1)) return;
@@ -27141,6 +27183,34 @@ function nkaEtageKey(m){
    Bewusst dieselben Funktionen wie im Brief - eine Zahl, eine Herkunft.
    Gezaehlt werden ALLE Mieter des Zeitraums einschliesslich Vormietern, weil
    der Brief das auch tut: wer im Zeitraum gewohnt hat, gehoert in den Teiler. */
+
+/* A515: Kleinreparaturen aus "Reparaturen" (als Kleinreparatur angehakt, dem Mieter
+   zugeordnet, Datum im Zeitraum) rechnet erstelleNKA/erstelleNKALiegenschaft selbst
+   hinzu. Der Dialog zeigte davon nichts - das Feld wirkte, als muesse alles von Hand
+   eingetragen werden. Gleicher Filter wie dort; nur Anzeige. */
+function nkaKrAutoSumme(reps, m, von, bis){
+  const vonDate = von ? new Date(von) : null, bisDate = bis ? new Date(bis) : null;
+  const liste = (reps || []).filter(r => {
+    if(!r || r.kleinreparatur !== true || r.mieterId !== m.id || !r.datum) return false;
+    const rd = new Date(r.datum);
+    if(vonDate && rd < vonDate) return false;
+    if(bisDate && rd > bisDate) return false;
+    return true;
+  });
+  return { n: liste.length, summe: liste.reduce((s, r) => s + (parseFloat(r.kosten) || 0), 0) };
+}
+function nkaKrAutoAnzeigen(liste, von, bis, praefix){
+  for(const m of (liste || [])){
+    const el = document.getElementById(praefix + m.id);
+    if(!el) continue;
+    const r = nkaKrAutoSumme(window._nkaReps, m, von, bis);
+    el.textContent = r.n
+      ? 'Automatisch aus „Reparaturen“: ' + fmtEur(r.summe) + ' (' + r.n + ' Kleinreparatur' + (r.n > 1 ? 'en' : '')
+        + ' im Zeitraum) – wird zum Feld addiert. Hier nur Zusätzliches eintragen.'
+      : 'Keine als Kleinreparatur markierte Reparatur im Zeitraum. Das Feld ist nur für Zusätzliches.';
+  }
+}
+
 function nkaDivisorenSetzen(liste, von, bis){
   const alle = liste || window._nkaAlleMieter || [];
   if(!von || !bis){ return; }
@@ -27150,6 +27220,7 @@ function nkaDivisorenSetzen(liste, von, bis){
     we: alle.reduce((s,m)=>s+weMonate(m,von,bis),0),
   };
   nkaLeerInfoZeigen('nkaLeerInfo', [...new Set(alle.map(m=>m.objektId).filter(Boolean))], alle, von, bis);   // A462
+  try{ nkaKrAutoAnzeigen(alle, von, bis, 'nkaKrAuto_'); }catch(e){ console.error('KR-Anzeige:', e && e.message); }   // A515
 }
 
 function nkaSchlInfoText(schl){
@@ -27246,7 +27317,7 @@ function nkaSammlePositionen(){
   const summen={};
   document.querySelectorAll('input[id^="nka_"]').forEach(inp=>{
     const id=inp.id.slice(4);
-    if(/^(heiz|vz|kr|so|bem)_/.test(id)) return;
+    if(/^(heiz|vz|kr|so|bem|ein|aus|wm)_/.test(id)) return;   // A515: ein/aus/wm sind keine Summen
     if(inp.value!=='') summen[id]=inp.value;
   });
   const custom=[];
@@ -27337,6 +27408,8 @@ async function nkaLoadPositionen(objektId){
   document.querySelectorAll('input[id^="nka_"]').forEach(inp=>{
     const id=inp.id.slice(4);
     if(/^vz_/.test(id)){ inp.value=inp.dataset.def||''; return; }
+    if(/^(ein|aus)_/.test(id)){ inp.value=inp.defaultValue||''; return; }   // A515: Einzug/Auszug aus den Mieterdaten behalten
+    if(/^wm_/.test(id)) return;                                               // A515: Ankreuzfeld, kein Textwert
     if(/^(heiz|kr|so)_/.test(id)){ inp.value=''; return; }
     inp.value=''; inp.readOnly=false; inp.style.background='';
   });
@@ -27357,6 +27430,7 @@ async function nkaLoadPositionen(objektId){
   (data.custom||[]).forEach(c=>nkaAddCustom(c.id,c.name,c.schluessel,c.betrag));
   // Summen
   Object.keys(data.summen||{}).forEach(kId=>{
+    if(/^(ein|aus|wm)_/.test(kId)) return;   // A515: Altbestand frueherer Zwischenstaende ignorieren
     const inp=document.getElementById('nka_'+kId);
     if(inp) inp.value=data.summen[kId];
   });
@@ -27616,6 +27690,7 @@ async function modalNKA(objektId) {
      Vormieter aus, die der Brief mitzaehlt. Zwei Quellen fuer dieselbe Zahl.
      nkaDivisorenSetzen() wird auch bei jedem Zeitraumwechsel gerufen. */
   window._nkaAlleMieter = mieter;
+  try{ window._nkaReps = await idbGetAll('reparaturen'); }catch(_){ window._nkaReps = []; }   // A515: KR-Anzeige
   nkaDivisorenSetzen(mieter, getNKAZeitraum(objektId).von, getNKAZeitraum(objektId).bis);
 
   // v294 (Nutzerbefund Mindener 23/25): Kostenarten mit perMieterOptIn (aktuell
@@ -27631,8 +27706,8 @@ async function modalNKA(objektId) {
       // Heizung: je Mieter ein eigenes Feld
       return `<div class="f-section-title" style="margin-top:10px"><i class="ti ti-flame"></i> ${esc(k.name)} – je Mieter</div>
         ${mieter.map(m=>{
-          const eISO = m.einzugISO || (m.einzug&&m.einzug.includes('.')?m.einzug.split('.').reverse().join('-'):m.einzug) || '';
-          const aISO = m.auszugISO || (m.auszug&&m.auszug.includes('.')?m.auszug.split('.').reverse().join('-'):m.auszug) || '';
+          const eISO = mieterEinzugISO(m) || '';
+          const aISO = mieterAuszugISO(m) || '';
           return `<div style="background:var(--ink-05);border-radius:8px;padding:8px;margin-bottom:6px" id="nkaCard_${m.id}">
           <div style="font-size:12px;font-weight:600;color:var(--ink);margin-bottom:6px">WE ${esc(m.weNr)} – ${esc(m.mieter)}
             ${m._vormieter?'<span class="chip chip-warn" style="font-size:9px;padding:0 5px">Vormieter</span>':''}
@@ -27659,6 +27734,7 @@ async function modalNKA(objektId) {
             <div class="f"><label for="nka_so_${m.id}">Sonstiges (€)</label>
               <input type="text" inputmode="decimal" id="nka_so_${m.id}" placeholder="0,00"></div>
           </div>
+          <div id="nkaKrAuto_${m.id}" style="font-size:10px;color:var(--ink-40);margin:-2px 0 4px"></div>
           ${wmItem ? `<label style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink-60);margin:2px 0 4px;cursor:pointer">
             <input type="checkbox" id="nka_wm_${m.id}" checked style="width:14px;height:14px">
             ${esc(wmItem.name)}
@@ -27760,7 +27836,7 @@ async function modalNKA(objektId) {
       const aus=document.getElementById('nka_aus_'+m.id)?.value || null;
       const mTmp={...m, einzugISO:ein, auszugISO:aus, einzug:ein, auszug:aus};
       const wm=wohnMonate(mTmp,von,bis);
-      el.textContent = '· '+wm+'/'+n+' Mon.'+(wm!==n?' (anteilig)':'');
+      el.textContent = '· '+wm+'/'+n+' Mon.'+(wm===0?' – nicht in dieser Abrechnung':(wm!==n?' (anteilig)':''));   // A516
 
       /* v359: Personenmonate und Vorauszahlung - dieselben Funktionen wie im
          Brief. Ein Hinweis erscheint nur, wenn tatsaechlich eine unterjaehrige
@@ -27781,7 +27857,7 @@ async function modalNKA(objektId) {
           + ' onclick="nkaZuMieterdaten(\''+escJs(m.id)+'\')">Bearbeiten</button>';
       }
       const card=document.getElementById('nkaCard_'+m.id);
-      if(card && m._vormieter && wm===0) card.style.opacity='0.45';
+      if(card && wm===0) card.style.opacity='0.45';   // A516: auch aktuelle Mieter
       else if(card) card.style.opacity='';
     });
   }
@@ -27877,7 +27953,7 @@ async function erstelleNKA(objektId, korrektur) {
 
   // Aktuelle Mieter + Vormieter, deren Wohnzeitraum den Abrechnungszeitraum berührt (P10)
   const alleMieterObj = await idbGetAll('mieter','objektId',objektId);
-  const mieter = alleMieterObj
+  const mieterKandidaten = alleMieterObj
     .filter(m=>{
       if(!m.mieter || m._zukuenftig) return false;
       if(!m._vormieter) return true;                 // aktuelle Mieter immer
@@ -27886,7 +27962,7 @@ async function erstelleNKA(objektId, korrektur) {
     .sort((a,b)=>Number(a.weNr)-Number(b.weNr) || (a._vormieter?1:-1));
 
   // In der Maske nachgetragene Einzug-/Auszugsdaten übernehmen und speichern
-  for(const m of mieter){
+  for(const m of mieterKandidaten){
     const ein=document.getElementById('nka_ein_'+m.id)?.value;
     const aus=document.getElementById('nka_aus_'+m.id)?.value;
     let geaendert=false;
@@ -27894,6 +27970,13 @@ async function erstelleNKA(objektId, korrektur) {
     if(aus){ const da=new Date(aus).toLocaleDateString('de-DE'); if(m.auszug!==da||m.auszugISO!==aus){ m.auszug=da; m.auszugISO=aus; geaendert=true; } }
     if(geaendert){ m.geaendert=now(); await idbPut('mieter',m); }
   }
+  /* A516 (Nutzerentscheidung 30.11.2026): Wer im Zeitraum keinen Wohnmonat hat (Einzug nach
+     Zeitraumende, Auszug davor), ist nicht Partei dieser Abrechnung - bis A515 entstand fuer
+     aktuelle Mieter ein Brief ueber 0,00 EUR. Gefiltert wird NACH dem Uebernehmen der in der
+     Maske geaenderten Daten. Die Deckungspruefung erhaelt weiter alle Kandidaten, damit sie
+     eine WE ohne Wohnmonate (fehlender Vormieter?) benennen kann. */
+  const mieter = mieterKandidaten.filter(m => wohnMonate(m, von, bis) > 0);
+  if(!mieter.length){ toast('Keine Mieter mit Wohnmonaten im Zeitraum'); return; }
 
   // Leerstand-Umlage: aus = Vermieter trägt Leerstand (Divisor = Ist-Monate);
   // an = Mieter tragen Leerstand mit (Divisor = volle Jahres-/Periodensumme).
@@ -27941,7 +28024,7 @@ async function erstelleNKA(objektId, korrektur) {
   const _flaechenKosten = kostenDef
     .filter(k => k.schluessel==='wfl' || k.schluessel==='wfl_gruppe')
     .reduce((sum,k) => sum + (Number(kostenMap[k.id])||0), 0);
-  const _deckung = nkaDeckungPruefen([objektId], mieter, von, bis, gesamtWFL, _flaechenKosten);
+  const _deckung = nkaDeckungPruefen([objektId], mieterKandidaten, von, bis, gesamtWFL, _flaechenKosten, await nkaObjektFlaechen([objektId]));   // A515/A516
   if(nkaDeckungAbbrechen(_deckung)) return;   // A488 (SP-30)
   if(nkaPruefAbbrechen(mieter, von, bis)) return;   // A489
 
@@ -28151,8 +28234,8 @@ async function erstelleNKA(objektId, korrektur) {
     const diffAbs=Math.abs(diff);
     // Tatsächlicher Wohn-Zeitraum dieses Mieters (für anteilige Darstellung)
     const mWohnM = wohnMonate(m,von,bis);
-    const _eISO = m.einzugISO || (m.einzug&&m.einzug.includes('.')?m.einzug.split('.').reverse().join('-'):m.einzug) || null;
-    const _aISO = m.auszugISO || (m.auszug&&m.auszug.includes('.')?m.auszug.split('.').reverse().join('-'):m.auszug) || null;
+    const _eISO = mieterEinzugISO(m) || null;
+    const _aISO = mieterAuszugISO(m) || null;
     const mWohnVon = (_eISO && new Date(_eISO) > new Date(von)) ? _eISO : von;
     const mWohnBis = (_aISO && new Date(_aISO) < new Date(bis)) ? _aISO : bis;
     let posZeilen='';
@@ -28723,13 +28806,14 @@ async function modalNKALiegenschaft(lgId){
   const defJahr=Math.max(2025, cy-1);
   const von0=defJahr+'-01-01', bis0=defJahr+'-12-31';
   const mieter=await ladeLgMieter(lgId, von0, bis0);
+  try{ window._nkaReps = await idbGetAll('reparaturen'); }catch(_){ window._nkaReps = []; }   // A515: KR-Anzeige
 
   // Heizung/Einzeln-Block (je Mieter) – analog Ruhrtalstr.
   const heizBlock = vorlage.kosten.filter(k=>k.schluessel==='einzeln').map(k=>`
     <div class="f-section-title" style="margin-top:10px"><i class="ti ti-flame"></i> ${esc(k.name)} – je Mieter</div>
     ${mieter.map(m=>{
-      const eISO = m.einzugISO || (m.einzug&&m.einzug.includes('.')?m.einzug.split('.').reverse().join('-'):m.einzug) || '';
-      const aISO = m.auszugISO || (m.auszug&&m.auszug.includes('.')?m.auszug.split('.').reverse().join('-'):m.auszug) || '';
+      const eISO = mieterEinzugISO(m) || '';
+      const aISO = mieterAuszugISO(m) || '';
       const objN = getObj(m.objektId)?.name||'';
       return `<div style="background:var(--ink-05);border-radius:8px;padding:8px;margin-bottom:6px" id="nkaLgCard_${m.id}">
         <div style="font-size:12px;font-weight:600;margin-bottom:6px">${objN} · WE ${m.weNr} – ${esc(m.mieter)}
@@ -28747,6 +28831,7 @@ async function modalNKALiegenschaft(lgId){
           <div class="f"><label for="nkaLg_kr_${m.id}">Kleinreparaturen (€)</label><input type="text" inputmode="decimal" id="nkaLg_kr_${m.id}" placeholder="0,00"></div>
           <div class="f"><label for="nkaLg_so_${m.id}">Sonstiges (€)</label><input type="text" inputmode="decimal" id="nkaLg_so_${m.id}" placeholder="0,00"></div>
         </div>
+        <div id="nkaLgKrAuto_${m.id}" style="font-size:10px;color:var(--ink-40);margin:-2px 0 4px"></div>
         <div class="f" style="margin-top:4px">
           <textarea spellcheck="true" lang="de" id="nkaLg_bem_${m.id}" placeholder="Bemerkung für diesen Mieter (erscheint im Brief)..."
             style="width:100%;padding:6px 8px;border:1.5px solid var(--ink-10);border-radius:6px;font-size:12px;font-family:var(--font);resize:vertical;min-height:44px"></textarea>
@@ -28862,9 +28947,10 @@ function nkaLgUpdateWohnmonate(){
     const aus=document.getElementById('nkaLg_aus_'+m.id)?.value||null;
     const mTmp={...m, einzugISO:ein, auszugISO:aus, einzug:ein, auszug:aus};
     const wm=wohnMonate(mTmp,von,bis);
-    el.textContent=' · '+wm+'/'+n+' Mon.'+(wm!==n?' (anteilig)':'');
+    el.textContent=' · '+wm+'/'+n+' Mon.'+(wm===0?' – nicht in dieser Abrechnung':(wm!==n?' (anteilig)':''));   // A516
+    try{ nkaKrAutoAnzeigen([m], von, bis, 'nkaLgKrAuto_'); }catch(_){}   // A515
     const card=document.getElementById('nkaLgCard_'+m.id);
-    if(card && m._vormieter && wm===0) card.style.opacity='0.45';
+    if(card && wm===0) card.style.opacity='0.45';   // A516
     else if(card) card.style.opacity='';
   });
 }
@@ -29097,11 +29183,11 @@ async function erstelleNKALiegenschaft(lgId, korrektur){
   await ladeBriefkopfCache();
 
   // Mieter erneut zeitraumgenau laden (Vormieter nur bei Überschneidung)
-  const mieter=await ladeLgMieter(lgId, von, bis);
-  if(!mieter.length){ toast('Keine Mieter im Zeitraum'); return; }
+  const mieterKandidaten=await ladeLgMieter(lgId, von, bis);
+  if(!mieterKandidaten.length){ toast('Keine Mieter im Zeitraum'); return; }
 
   // In der Maske geänderte Einzug-/Auszugsdaten übernehmen
-  for(const m of mieter){
+  for(const m of mieterKandidaten){
     const ein=document.getElementById('nkaLg_ein_'+m.id)?.value;
     const aus=document.getElementById('nkaLg_aus_'+m.id)?.value;
     let geaendert=false;
@@ -29109,6 +29195,9 @@ async function erstelleNKALiegenschaft(lgId, korrektur){
     if(aus){ const da=new Date(aus).toLocaleDateString('de-DE'); if(m.auszug!==da||m.auszugISO!==aus){ m.auszug=da; m.auszugISO=aus; geaendert=true; } }
     if(geaendert){ m.geaendert=now(); await idbPut('mieter',m); }
   }
+  /* A516: siehe erstelleNKA - nur Mieter mit Wohnmonaten im Zeitraum. */
+  const mieter=mieterKandidaten.filter(m=>wohnMonate(m,von,bis)>0);
+  if(!mieter.length){ toast('Keine Mieter mit Wohnmonaten im Zeitraum'); return; }
 
   /* v375: siehe Objektweg - angehakt = Leerstand zulasten der Mieter. */
   const leerstandAufMieter=document.getElementById('nkaLgLeerstand')?.checked||false;
@@ -29151,7 +29240,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur){
   const _flaechenKosten = vorlage.kosten
     .filter(k => k.schluessel==='wfl' || k.schluessel==='wfl_gruppe')
     .reduce((sum,k) => sum + (Number(kostenMap[k.id])||0), 0);
-  const _deckung = nkaDeckungPruefen(lg.objektIds, mieter, von, bis, gesamtWFL, _flaechenKosten);
+  const _deckung = nkaDeckungPruefen(lg.objektIds, mieterKandidaten, von, bis, gesamtWFL, _flaechenKosten, await nkaObjektFlaechen(lg.objektIds));   // A515/A516
   if(nkaDeckungAbbrechen(_deckung)) return;   // A488 (SP-30)
   if(nkaPruefAbbrechen(mieter, von, bis)) return;   // A489
 
@@ -31546,7 +31635,7 @@ async function mvStartFuerMieter(mieterId){
   if(m.mvEntwurf){ MV_DRAFT = Object.assign({}, m.mvEntwurf, { mieterId: m.id }); await mvRenderGeneratorModal(); return; }
   // Sonst aus den vorhandenen Mieterdaten vorbefüllen.
   const personen = (typeof personenVon==='function') ? personenVon(m) : [{name:m.mieter||''}];
-  const einzugISO = m.einzugISO || (m.einzug&&m.einzug.includes('.')?m.einzug.split('.').reverse().join('-'):m.einzug) || '';
+  const einzugISO = mieterEinzugISO(m) || '';
   MV_DRAFT = {
     quelleInteressentId: null,
     mieterId: m.id,
@@ -34349,10 +34438,12 @@ function nkaPruefungMieter(m, von, bis){
       + 'Vermutlich Einzug nach Ende oder Auszug vor Beginn des Zeitraums.');
   }
   try{
-    const eISO = m.einzugISO || null, aISO = m.auszugISO || null;
+    const eISO = mieterEinzugISO(m) || null, aISO = mieterAuszugISO(m) || null;
     const vonM = (eISO && new Date(eISO) > new Date(von)) ? eISO : von;
     const bisM = (aISO && new Date(aISO) < new Date(bis)) ? aISO : bis;
-    if(vonM && bisM && new Date(vonM) > new Date(bisM)){
+    /* A515: Bei 0 Wohnmonaten ist der "rueckwaerts laufende" Zeitraum nur die Folge des
+       Einzugs nach Zeitraumende - dafuer steht oben schon ein Hinweis. */
+    if(monate > 0 && vonM && bisM && new Date(vonM) > new Date(bisM)){
       hinweise.push('Der ausgewiesene eigene Zeitraum laeuft rueckwaerts (' + vonM + ' bis ' + bisM + ').');
     }
   }catch(e){ console.error('nkaPruefungMieter Zeitraum:', e && e.message); }
@@ -34394,13 +34485,18 @@ function nkaPruefungMieter(m, von, bis){
    nachgetragen. Beides kann diese Funktion nicht unterscheiden - sie nennt die
    Luecke und ueberlaesst die Entscheidung dem Menschen. Genau deshalb ist es
    ein Hinweis und keine automatische Korrektur. */
-function nkaDeckungPruefen(objektIds, mieter, von, bis, sumFM, verteilteKosten){
+function nkaDeckungPruefen(objektIds, mieter, von, bis, sumFM, verteilteKosten, flaechen){
   try{
     const monate = anzahlMonate(von, bis) || 12;
-    let objektFlaeche = 0, unbekannt = [];
+    let objektFlaeche = 0, unbekannt = [], ausWohnungen = [];
     for(const id of (objektIds||[])){
       const o = getObj(id);
-      const f = parseFloat(o && o.wohnflaeche);
+      /* A515: OBJEKTE (getObj) traegt keine Wohnflaeche - die Pruefung meldete deshalb bei
+         JEDEM Objekt "keine Wohnflaeche hinterlegt". Massgeblich sind die Gebaeudedaten
+         (objekt_stamm.wohnflaeche), ersatzweise die Summe der Wohnungsflaechen. */
+      const fl = flaechen && flaechen[id];
+      const f = fl ? fl.flaeche : parseFloat(o && o.wohnflaeche);
+      if(fl && fl.quelle === 'wohnungen' && f > 0) ausWohnungen.push((o && o.name) || id);
       if(f > 0) objektFlaeche += f;
       else unbekannt.push((o && o.name) || id);
     }
@@ -34408,8 +34504,8 @@ function nkaDeckungPruefen(objektIds, mieter, von, bis, sumFM, verteilteKosten){
        ein Befund - aber ein anderer, und er wird als solcher benannt. */
     if(!(objektFlaeche > 0)){
       return unbekannt.length
-        ? ['Für ' + unbekannt.join(', ') + ' ist keine Wohnfläche hinterlegt – die Deckung der '
-           + 'Abrechnung lässt sich deshalb nicht prüfen.']
+        ? ['Für ' + unbekannt.join(', ') + ' ist weder in den Gebäudedaten noch bei den Wohnungen eine '
+           + 'Wohnfläche hinterlegt – die Deckung der Abrechnung lässt sich deshalb nicht prüfen.']
         : [];
     }
     const sollFM = objektFlaeche * monate;
@@ -34420,7 +34516,9 @@ function nkaDeckungPruefen(objektIds, mieter, von, bis, sumFM, verteilteKosten){
 
     const anteil = luecke / sollFM;
     const hinweise = [];
-    let txt = 'Nicht abgerechnete Wohnfläche: ' + (luecke/monate).toFixed(2).replace('.', ',')
+    let txt = (ausWohnungen.length ? '(Gesamtfläche ' + ausWohnungen.join(', ')
+        + ' = Summe der Wohnungsflächen, in den Gebäudedaten ist keine Gesamtfläche eingetragen.) ' : '')
+      + 'Nicht abgerechnete Wohnfläche: ' + (luecke/monate).toFixed(2).replace('.', ',')
       + ' m² (' + luecke.toFixed(2).replace('.', ',') + ' Flächenmonate von '
       + sollFM.toFixed(2).replace('.', ',') + '). Die flächenabhängigen Positionen werden dadurch '
       + 'auf ' + (anteil*100).toFixed(1).replace('.', ',') + ' % weniger Fläche verteilt und fallen '
@@ -34450,6 +34548,37 @@ function nkaDeckungPruefen(objektIds, mieter, von, bis, sumFM, verteilteKosten){
     console.error('Deckungsprüfung fehlgeschlagen:', e && e.message);
     return [];
   }
+}
+
+
+/* A515: Wohnflaeche je Objekt fuer nkaDeckungPruefen. Reihenfolge: Gebaeudedaten
+   (objekt_stamm.wohnflaeche, "Wohnfläche gesamt"), sonst Summe der Wohnungsflaechen
+   (Wohnungsstamm, ersatzweise Flaeche aus den Mieterdatensaetzen; je WE einmal, auch
+   Leerstand und Vormieter). Liefert {objektId: {flaeche, quelle:'gebaeude'|'wohnungen'|''}}. */
+async function nkaObjektFlaechen(objektIds){
+  const zahl = v => parseFloat(String(v == null ? '' : v).replace(',', '.')) || 0;
+  const out = {};
+  for(const id of (objektIds || [])){
+    let f = 0, quelle = '';
+    try{ const s = await idbGet('objekt_stamm', id); f = zahl(s && s.wohnflaeche); if(f > 0) quelle = 'gebaeude'; }catch(_){}
+    if(!(f > 0)){
+      const jeWE = {};
+      try{
+        const st = await ladeWohnungsStamm(id);
+        for(const we of Object.keys(st || {})){ const x = zahl(st[we] && st[we].flaeche); if(x > 0) jeWE[String(we).trim()] = x; }
+      }catch(_){}
+      try{
+        for(const m of (await idbGetAll('mieter', 'objektId', id)) || []){
+          const we = String(m && m.weNr != null ? m.weNr : '').trim(), x = zahl(m && m.flaeche);
+          if(we && x > 0 && !(jeWE[we] > 0)) jeWE[we] = x;
+        }
+      }catch(_){}
+      f = Object.values(jeWE).reduce((a, b) => a + b, 0);
+      if(f > 0) quelle = 'wohnungen';
+    }
+    out[id] = { flaeche: Math.round(f * 100) / 100, quelle };
+  }
+  return out;
 }
 
 /* Auffaellige Darstellung fuer die Deckungspruefung. Bewusst nicht der gelbe
@@ -39329,7 +39458,7 @@ function sperrfristInfo(m, stichtagISO){
     .sort((a,b)=>new Date(b.datum)-new Date(a.datum));
   let letzte = hist.length ? new Date(hist[0].datum) : null;
   if(!letzte){
-    const eISO=m.einzugISO||(m.einzug&&m.einzug.includes('.')?m.einzug.split('.').reverse().join('-'):m.einzug);
+    const eISO=mieterEinzugISO(m);
     letzte = eISO ? new Date(eISO) : null;
   }
   if(!letzte) return {monate:null, fruehestens:null, verlangenAb:null, ok:true};
@@ -40768,8 +40897,7 @@ function mieterFormHTML(obj, m={}) {
     </div>`:''}
     <div class="f-row">
       <div class="f"><label>Einzug</label>
-        <input type="date" id="mEinzug" value="${m.einzug && m.einzug.includes('.')?
-          m.einzug.split('.').reverse().join('-'):m.einzug||''}"></div>
+        <input type="date" id="mEinzug" value="${mieterEinzugISO(m)}"></div>
       ${istVerwalter()?`<div class="f"><label for="mKaution">Kaution (€)</label>
         <input type="number" inputmode="decimal" id="mKaution" value="${m.kaution||''}" step="0.01"></div>`:''}
     </div>
@@ -40778,8 +40906,7 @@ function mieterFormHTML(obj, m={}) {
         <input type="date" id="mGekuendigt" value="${m.gekuendigtAm||''}" onchange="mEditKuendigungChange()">
         <div style="font-size:10px;color:var(--ink-40);margin-top:2px">Eingang der Mieter-Kündigung. Berechnet das Auszugsdatum automatisch (§ 573c Abs. 1 BGB, 3 Monate).</div></div>`:''}
       <div class="f"><label for="mAuszug">Auszug</label>
-        <input type="date" id="mAuszug" value="${m.auszug && m.auszug.includes('.')?
-          m.auszug.split('.').reverse().join('-'):m.auszug||''}">
+        <input type="date" id="mAuszug" value="${mieterAuszugISO(m)}">
         <div id="mAuszugHint" style="font-size:10px;color:var(--copper-d);margin-top:2px"></div></div>
     </div>
     <!-- v277: Stellplaetze kommen aus dem Store 'stellplaetze'. Das alte
