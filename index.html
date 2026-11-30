@@ -1488,7 +1488,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=39;   // A398: +kr_abrechnungen · A466: +excel_cache
-const APP_VERSION = '2026-11-30-A517';
+const APP_VERSION = '2026-11-30-A519';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -26829,6 +26829,18 @@ function weMonate(m, von, bis){ return wohnMonate(m,von,bis); }
 // Gewichtete Vorauszahlungssumme über den Zeitraum aus der VZ-Historie (P7).
 // vzHistorie: [{ab:'YYYY-MM-01', betrag:Number}] aufsteigend. Fällt auf m.nk
 // zurück, wenn keine Historie vorhanden. Ergebnis = Summe Monatsbeträge.
+/* A519: Vorauszahlung des Zeitraums unter Beruecksichtigung des Dialogfelds. Weicht das Feld vom
+   Wert im Mieterdatensatz ab, gilt es als fester Monatsbetrag fuer alle Wohnmonate (die
+   unterjaehrige Historie wird dann bewusst nicht angewandt - der Nutzer hat den Betrag gesetzt).
+   Leeres oder unveraendertes Feld = Mieterdaten wie bisher. */
+function nkaVzSumme(m, von, bis, feldWert){
+  const t = String(feldWert == null ? '' : feldWert).trim();
+  if(t !== ''){
+    const f = parseBetrag(t), def = parseFloat(m && m.nk) || 0;
+    if(Math.abs(f - def) > 0.004) return vzSummeZeitraum(Object.assign({}, m, { nk: f, vzHistorie: [] }), von, bis);
+  }
+  return vzSummeZeitraum(m, von, bis);
+}
 function vzSummeZeitraum(m, von, bis){
   const monate=monatsErste(von,bis);
   if(!monate.length) return 0;
@@ -27727,7 +27739,7 @@ async function modalNKA(objektId) {
             <div class="f"><label for="nka_heiz_${m.id}">Heizung (€)</label>
               <input type="text" inputmode="decimal" id="nka_heiz_${m.id}" placeholder="0,00"></div>
             <div class="f"><label for="nka_vz_${m.id}">NK-Vorauszahlung (€/Mon.)</label>
-              <input type="text" inputmode="decimal" id="nka_vz_${m.id}" value="${m.nk||''}" data-def="${m.nk||''}"></div>
+              <input type="text" inputmode="decimal" id="nka_vz_${m.id}" value="${m.nk||''}" data-def="${m.nk||''}" onchange="if(window.nkaDatumChange)nkaDatumChange()"></div>
           </div>
           <div class="f-row">
             <div class="f"><label for="nka_kr_${m.id}">Kleinreparaturen (€)</label>
@@ -27845,7 +27857,7 @@ async function modalNKA(objektId) {
       const hEl=document.getElementById('nkaHist_'+m.id);
       if(hEl){
         const pm = personenMonate(mTmp,von,bis);
-        const vz = vzSummeZeitraum(mTmp,von,bis);
+        const vz = nkaVzSumme(mTmp,von,bis,document.getElementById('nka_vz_'+m.id)?.value);   // A519: Anzeige wie Brief
         const pWechsel = (m.personen_liste||[]).some(p=>p && (p.ab||p.bis));
         const vWechsel = !!(m.vzHistorie && m.vzHistorie.length);
         const stueck = [];
@@ -27969,6 +27981,8 @@ async function erstelleNKA(objektId, korrektur) {
     let geaendert=false;
     if(ein){ const de=new Date(ein).toLocaleDateString('de-DE'); if(m.einzug!==de||m.einzugISO!==ein){ m.einzug=de; m.einzugISO=ein; geaendert=true; } }
     if(aus){ const da=new Date(aus).toLocaleDateString('de-DE'); if(m.auszug!==da||m.auszugISO!==aus){ m.auszug=da; m.auszugISO=aus; geaendert=true; } }
+    { const vzF = parseBetrag(document.getElementById('nka_vz_'+m.id)?.value);   // A519: leere VZ nachtragen
+      if(vzF > 0 && !(parseFloat(m.nk) > 0) && !(m.vzHistorie && m.vzHistorie.length)){ m.nk = vzF; geaendert = true; } }
     if(geaendert){ m.geaendert=now(); await idbPut('mieter',m); }
   }
   /* A516 (Nutzerentscheidung 30.11.2026): Wer im Zeitraum keinen Wohnmonat hat (Einzug nach
@@ -28176,7 +28190,7 @@ async function erstelleNKA(objektId, korrektur) {
 
   mieter.forEach(m=>{
     const ex=mieterExtras[m.id];
-    const vzJahres=vzSummeZeitraum(m, von, bis);
+    const vzJahres=nkaVzSumme(m, von, bis, document.getElementById('nka_vz_'+m.id)?.value);   // A519
     let nkAnteil=0;
     kostenDef.forEach(k=>{nkAnteil+=getAnteil(k,m);});
     const gesamt=nkAnteil+ex.kr+ex.so+ex.wm;
@@ -28213,11 +28227,10 @@ async function erstelleNKA(objektId, korrektur) {
       <div style="display:flex;gap:40px;margin-top:6px">
         ${sigListe.map(sg=>`<div style="text-align:left">
           <img src="${sg.signatur}" style="max-height:62px;display:block;margin:2px auto -2px;position:relative;z-index:1" alt="Unterschrift">
-          <div style="border-top:1px solid #999;padding-top:2px;font-size:9px">${esc(sg.name)}</div>
+          <div style="padding-top:2px;font-size:9px">${esc(sg.name)}</div>
         </div>`).join('')}
       </div>
-      <div style="margin-top:4px;font-size:9px;color:#666">${esc(bk.name)}</div>
-    </div>`;
+    </div>`;   // A519
   } else if(sigListe.length===1){
     grussHTML=`<div class="gruss">Mit freundlichen Grüßen<br>
       <img src="${sigListe[0].signatur}" style="max-height:69px;display:block;margin:2px 0" alt="Unterschrift">
@@ -28323,9 +28336,8 @@ async function erstelleNKA(objektId, korrektur) {
         <div class="bk-right" style="order:1;text-align:left">
           <div class="bk-absender">${esc(bk.absender||bk.name)} · ${esc(bk.strasse)} · ${esc(bk.ort)}</div>
           <div class="bk-empf">
-            <strong>${adressNachnamenVertrag(m)}</strong><br>
-            ${obj?.name||''}<br>
-            ${obj?.ort||''}
+            <strong>${esc(adressNachnamenVertrag(m))}</strong><br>
+            ${nkaAnschriftZeilen(m, obj).map(z=>esc(z)).join('<br>')}
           </div>
           <div style="margin-top:8mm;font-size:10px;color:#555">${today}</div>
         </div>
@@ -28442,6 +28454,7 @@ h1{font-size:13px;font-weight:700;margin-bottom:6px}
 h2{font-size:11px;font-weight:700;color:#1F4E79}
 .pagebreak{page-break-after:always;padding-bottom:20px;margin-bottom:20px}
 .pagebreak:last-child{page-break-after:avoid}
+@media print{.pagebreak{padding-bottom:0;margin-bottom:0}}   /* A519: Abstand nach dem Brief erzeugte Leerseiten */
 .bk-box{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:0;padding-bottom:0;border:none}
 .bk-left{width:85mm;padding-top:5mm}/* Logo-Bereich links */
 .bk-right{width:85mm;text-align:left;line-height:1.6;font-size:10px;padding-top:45mm}
@@ -28469,7 +28482,7 @@ h2{font-size:11px;font-weight:700;color:#1F4E79}
 .gutschr td{background:#E6F4EC;color:#2E7D52;font-weight:700}
 .bemerkung{background:#FEF3E2;border-left:3px solid #D4820A;padding:6px 10px;font-size:10px;margin:8px 0;border-radius:3px}
 .abschluss{font-size:10px;color:#444;margin:10px 0;line-height:1.6}
-.gruss{font-size:10px;margin-top:20px;color:#333}
+.gruss{font-size:10px;margin-top:14px;color:#333;page-break-inside:avoid;break-inside:avoid}   /* A519 */
 /* Deckblatt Übersicht */
 .deckblatt{margin-bottom:20px}
 .deckblatt h1{font-size:16px;color:#1F4E79;border-bottom:3px solid #1F4E79;padding-bottom:6px;margin-bottom:10px}
@@ -29369,7 +29382,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur){
   const mieterErgebnisse=[];
   mieter.forEach(m=>{
     const ex=mieterExtras[m.id];
-    const vzJahres=vzSummeZeitraum(m,von,bis);
+    const vzJahres=nkaVzSumme(m,von,bis,document.getElementById('nkaLg_vz_'+m.id)?.value);   // A519
     let nkAnteil=0; vorlage.kosten.forEach(k=>{nkAnteil+=getAnteil(k,m);});
     const gesamt=nkAnteil+ex.kr+ex.so;
     const diff=gesamt-vzJahres;
@@ -29508,8 +29521,8 @@ async function erstelleNKALiegenschaft(lgId, korrektur){
     if(sigListe.length>=2){
       grussHTML=`<div class="gruss">Mit freundlichen Grüßen
         <div style="display:flex;gap:40px;margin-top:6px">
-          ${sigListe.map(sg=>`<div style="text-align:left"><img src="${sg.signatur}" style="max-height:62px;display:block;margin:2px auto -2px;position:relative;z-index:1" alt="Unterschrift"><div style="border-top:1px solid #999;padding-top:2px;font-size:9px">${esc(sg.name)}</div></div>`).join('')}
-        </div><div style="margin-top:4px;font-size:9px;color:#666">${esc(bk.name)}</div></div>`;
+          ${sigListe.map(sg=>`<div style="text-align:left"><img src="${sg.signatur}" style="max-height:62px;display:block;margin:2px auto -2px;position:relative;z-index:1" alt="Unterschrift"><div style="padding-top:2px;font-size:9px">${esc(sg.name)}</div></div>`).join('')}
+        </div></div>`;   // A519
     } else if(sigListe.length===1){
       grussHTML=`<div class="gruss">Mit freundlichen Grüßen<br><img src="${sigListe[0].signatur}" style="max-height:69px;display:block;margin:2px 0" alt="Unterschrift">${esc(bk.name)}</div>`;
     } else { grussHTML=`<div class="gruss">Mit freundlichen Grüßen<br><br>${esc(bk.name)}</div>`; }
@@ -29524,7 +29537,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur){
         </div>
         <div class="bk-right" style="order:1;text-align:left">
           <div class="bk-absender">${esc(bk.absender||bk.name)} · ${esc(bk.strasse)} · ${esc(bk.ort)}</div>
-          <div class="bk-empf"><strong>${adressNachnamenVertrag(m)}</strong><br>${obj?.name||''}<br>${obj?.ort||''}</div>
+          <div class="bk-empf"><strong>${esc(adressNachnamenVertrag(m))}</strong><br>${nkaAnschriftZeilen(m, obj).map(z=>esc(z)).join('<br>')}</div>   <!-- A518 -->
           <div style="margin-top:8mm;font-size:10px;color:#555">${today}</div>
         </div>
       </div>
@@ -29641,6 +29654,7 @@ h1{font-size:13px;font-weight:700;margin-bottom:6px}
 h2{font-size:11px;font-weight:700;color:#1F4E79}
 .pagebreak{page-break-after:always;padding-bottom:20px;margin-bottom:20px}
 .pagebreak:last-child{page-break-after:avoid}
+@media print{.pagebreak{padding-bottom:0;margin-bottom:0}}   /* A519: Abstand nach dem Brief erzeugte Leerseiten */
 .bk-box{display:flex;justify-content:space-between;align-items:flex-start}
 .bk-left{width:85mm;padding-top:5mm}
 .bk-right{width:85mm;text-align:left;line-height:1.6;font-size:10px;padding-top:45mm}
@@ -29665,7 +29679,7 @@ h2{font-size:11px;font-weight:700;color:#1F4E79}
 .gutschr td{background:#E6F4EC;color:#2E7D52;font-weight:700}
 .bemerkung{background:#FEF3E2;border-left:3px solid #D4820A;padding:6px 10px;font-size:10px;margin:8px 0;border-radius:3px}
 .abschluss{font-size:10px;color:#444;margin:10px 0;line-height:1.6}
-.gruss{font-size:10px;margin-top:20px;color:#333}
+.gruss{font-size:10px;margin-top:14px;color:#333;page-break-inside:avoid;break-inside:avoid}   /* A519 */
 .deckblatt h1{font-size:16px;color:#1F4E79;border-bottom:3px solid #1F4E79;padding-bottom:6px;margin-bottom:10px}
 .stat-box{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
 .stat-item{border:1px solid #dde;border-radius:4px;padding:8px;text-align:center}
@@ -34427,6 +34441,18 @@ function adressNachnamenVertrag(m){
    Deckt die Faelle ab, die die Rechenkontrolle aus v345/v346 nicht finden kann,
    weil beide Seiten dasselbe (falsche) Ergebnis liefern. Prueft nur, korrigiert
    nichts - die Stammdaten gehoeren dem Verwalter. */
+/* A518: Anschriftzeilen fuer die NKA. Bis A517 stand bei JEDEM Mieter die Hausanschrift - auch bei
+   ausgezogenen Mietern (Vormieter), die dort nicht mehr wohnen; der Brief waere nicht zugegangen.
+   Ausgezogen = Vormieter oder Auszug vor heute. Mit hinterlegter neuer Anschrift wird diese genutzt. */
+function nkaIstAusgezogen(m){
+  const aus = mieterAuszugISO(m);
+  return !!(m && (m._vormieter || (aus && aus < today())));
+}
+function nkaAnschriftZeilen(m, obj){
+  const neu = String((m && m.neueAdresse) || '').trim();
+  if(nkaIstAusgezogen(m) && neu) return neu.split(/\n|,\s*/).map(s => s.trim()).filter(Boolean);
+  return [(obj && obj.name) || '', (obj && obj.ort) || ''];
+}
 function nkaPruefungMieter(m, von, bis, vzMaske){
   const hinweise = [];
   const monate  = wohnMonate(m, von, bis);
@@ -34437,6 +34463,12 @@ function nkaPruefungMieter(m, von, bis, vzMaske){
       hinweise.push('Keine NK-Vorauszahlung hinterlegt – im Brief stehen 0,00 € Vorauszahlung und die vollen Kosten als Nachzahlung. Bitte im Feld „NK-Vorauszahlung“ oder in den Mieterdaten eintragen.');
     }
   }catch(e){ console.error('nkaPruefungMieter VZ:', e && e.message); }
+  /* A518: ausgezogen ohne neue Anschrift -> Brief ginge an die alte Wohnung */
+  try{
+    if(monate > 0 && nkaIstAusgezogen(m) && !String(m.neueAdresse || '').trim()){
+      hinweise.push('Ausgezogen, aber keine neue Anschrift hinterlegt – der Brief ist an die alte Wohnung adressiert. Neue Anschrift in den Mieterdaten (Vormieter → Bearbeiten) eintragen.');
+    }
+  }catch(e){ console.error('nkaPruefungMieter Anschrift:', e && e.message); }
   const flaeche = parseFloat(m.flaeche) || 0;
 
   if(monate > 0 && !(flaeche > 0)){
