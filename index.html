@@ -1488,7 +1488,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=39;   // A398: +kr_abrechnungen · A466: +excel_cache
-const APP_VERSION = '2026-11-30-A521';
+const APP_VERSION = '2026-12-02-A523';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -4624,6 +4624,7 @@ async function renderDash() {
       html += await versorgerKarteHTML(myObj.map(o=>o.id));
     }catch(e){ console.warn('Versorger-Karte:', e); }
     try{ html += await rechnungKarteHTML(); }catch(e){ console.warn('Rechnungs-Karte:', e); }   // A482
+    try{ html += await krDruckKarteHTML(); }catch(e){ console.warn('KR-Druck-Karte:', e); }   // A523
   }
 
   // Admin: offene Urlaubsanträge
@@ -10404,11 +10405,11 @@ async function renderMail(){
   /* v389: Reihenfolge nach Nutzungshaeufigkeit - das Postfach zuerst, dann
      die Website-Nachrichten, dann die Selbstauskuenfte. Startreiter ist
      jetzt das Postfach; 'sa' bleibt als Wert gueltig. */
-  const tab = window._mailTab || 'postfach';
+  let tab = window._mailTab || 'postfach';
+  if(tab === 'nachrichten') tab = window._mailTab = 'postfach';   // A522: Website-Nachrichten stehen im E-Mail-Bereich
   el.innerHTML = `
     <div class="tab-bar" style="margin-bottom:12px">
       <button class="tab-btn ${tab==='postfach'?'active':''}" onclick="setMailTab('postfach')"><i class="ti ti-mail"></i> E-Mail <span id="mailCountMail"></span></button>
-      <button class="tab-btn ${tab==='nachrichten'?'active':''}" onclick="setMailTab('nachrichten')"><i class="ti ti-message"></i> Website-Nachrichten <span id="mailCountMsg"></span></button>
       <button class="tab-btn ${tab==='sa'?'active':''}" onclick="setMailTab('sa')"><i class="ti ti-file-description"></i> Selbstauskünfte <span id="mailCountSa"></span></button>
       <button class="tab-btn ${tab==='mieter'?'active':''}" onclick="setMailTab('mieter')"><i class="ti ti-mail-fast"></i> Mieter-Mail</button>
       <button class="tab-btn ${tab==='token'?'active':''}" onclick="setMailTab('token')"><i class="ti ti-send"></i> Link senden</button>
@@ -10427,7 +10428,6 @@ async function renderMail(){
   postfachZaehlerNachtragen(tab);
   if(tab==='sa')               await mailRenderSA(body);
   else if(tab==='postfach')    await mailRenderPostfach(body);
-  else if(tab==='nachrichten') await mailRenderNachrichten(body);
   else if(tab==='mieter'){     await mailRenderMieterMail(body);
                                /* v362: NACH dem Aufbau - vorher stehen die
                                   Felder nicht im Dokument. */
@@ -10471,7 +10471,7 @@ function peZeit(v){ return typeof v === 'string' ? v : (v && typeof v === 'objec
 /* A454: Die beiden Saetze werden beim Abgleich eintragsweise vereinigt statt als Ganzes
    ersetzt. gelesen: die frueheste Markierung bleibt (wer zuerst gelesen hat);
    wichtig: die juengste Aenderung gewinnt (auch das Ausschalten). */
-const PE_VEREINIGEN = { posteingang_gelesen:'frueher', posteingang_wichtig:'spaeter' };
+const PE_VEREINIGEN = { posteingang_gelesen:'frueher', posteingang_wichtig:'spaeter', vormerkung_bewertung:'spaeter' };   // A522
 function peKartenVereinigen(a, b, regel){
   const out = Object.assign({}, a || {});
   for(const k of Object.keys(b || {})){
@@ -10688,7 +10688,6 @@ async function postfachZaehlerNachtragen(aktiverTab){
   const quellen=[
     {tab:'sa',           el:'mailCountSa',   pfad:'/api/inbox-sa'},
     {tab:'postfach',     el:'mailCountMail', pfad:'/api/mails?ordner=offen'},
-    {tab:'nachrichten',  el:'mailCountMsg',  pfad:'/api/inbox'},
   ].filter(q=>q.tab!==aktiverTab);
 
   await Promise.all(quellen.map(async q=>{
@@ -10719,7 +10718,7 @@ const SA_FRIST_TAGE = 90;
 
 const INBOX_FARBE = {
   portal:  'var(--green,#1F6B45)',    // Portal-Registrierung
-  website: 'var(--copper,#B87333)',   // Nachricht vom Kontaktformular
+  website: '#6D28D9',                 // Nachricht vom Kontaktformular / Vormerkung (A522: violett, eigene Farbe im E-Mail-Bereich)
   sa:      'var(--copper-d,#0B3D6E)', // Selbstauskunft
   mail:    'var(--ink-40,#6b7a89)'    // E-Mail aus dem Postfach
 };
@@ -10741,7 +10740,7 @@ function postfachHerkunft(betreff){
    den Registrierungen eine echte Nachricht steht. */
 const POSTFACH_TON = {
   portal:  'var(--green-l,#E6F4EC)',
-  website: 'var(--copper-bg,#EEF4FB)',
+  website: '#F3EEFF',   // A522
   sa:      'var(--amber-l,#FEF3E2)',
   mail:    'var(--white)'
 };
@@ -10830,12 +10829,7 @@ async function mailRenderSA(body){
    Die Zeile steht in JEDEM Zustand ueber der Liste, auch bei leerer Liste,
    fehlendem Schluessel oder nicht erreichbarem Backend; sonst entstuende beim
    Nutzer der Eindruck, es fehle etwas. */
-const NACHRICHTEN_HERKUNFT =
-  '<div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;'
-  + 'margin-bottom:10px;font-size:12px;color:var(--ink-60);background:var(--bg,#fafafa)">'
-  + '<i class="ti ti-info-circle"></i> Hier erscheinen nur Anfragen ueber das '
-  + '<b>Kontaktformular der Website</b>. E-Mails an <b>info@nadigpfau.de</b> werden '
-  + 'nicht abgerufen \u2013 diese bearbeiten Sie im IONOS-Postfach.</div>';
+/* A522: NACHRICHTEN_HERKUNFT entfallen - Website-Nachrichten stehen in der E-Mail-Liste. */
 
 /* ══════════ v348 (R59, Option A): echtes Postfach ══════════
    Gegenstueck zu mail-imap.js im Backend. Die App liest ausschliesslich - das
@@ -11057,6 +11051,7 @@ async function postfachAntworten(id){
   const mieter = await postfachMieterZuAdresse(ab.email);
   window._mailVorbelegung = {
     art: 'antwort',
+    antwortAuf: m.id,   // A522: „beantwortet“ an der Mail
     email: String(ab.email),
     mieterId: mieter ? mieter.id : '',
     betreff: postfachAntwortBetreff(m.betreff),
@@ -11277,59 +11272,7 @@ function websiteNachrichtAntworten(email, name){
   setMailTab('mieter');
 }
 
-// ── Website-Nachrichten (aus /api/inbox – Kontaktformular). Robust, falls Endpunkt fehlt. ──
-async function mailRenderNachrichten(body){
-  const key=(await idbGet('settings','backendKey').catch(()=>null))?.value;
-  if(!key){
-    body.innerHTML=NACHRICHTEN_HERKUNFT+'<div class="empty"><i class="ti ti-key-off"></i><p>Kein Backend-Schlüssel hinterlegt.</p></div>';
-    return;
-  }
-  let liste=[];
-  try{
-    const res=await peAbruf(key, '/api/inbox');   // A467
-    if(res.ok) liste=Array.isArray(res.daten)?res.daten:[];
-    else if(res.status!==404){ body.innerHTML=NACHRICHTEN_HERKUNFT+'<div class="empty"><i class="ti ti-alert-circle"></i><p>Abruf fehlgeschlagen ('+res.status+').</p></div>'; return; }
-  }catch(e){
-    body.innerHTML=NACHRICHTEN_HERKUNFT+'<div class="empty"><i class="ti ti-wifi-off"></i><p>Backend nicht erreichbar.</p></div>';
-    return;
-  }
-  /* A442: Zaehler mit "neu"; was jetzt auf dem Schirm steht, gilt ab dem
-     naechsten Aufruf als gelesen (die NEU-Marke bleibt fuer diese Ansicht). */
-  await peLaden();
-  window._webNachrichten = {};
-  peListen().web = liste.map(n => n.id);
-  const cnt=document.getElementById('mailCountMsg'); if(cnt) cnt.innerHTML=peZahlHTML('web', peListen().web);
-  setTimeout(() => peAlsGelesen('web', peListen().web).catch(() => {}), 0);
-  /* A435: kein return mehr bei leerer Liste - darunter folgen die Vormerkungen. */
-  let html=NACHRICHTEN_HERKUNFT;
-  if(!liste.length) html+='<div class="empty" style="padding:14px 0"><i class="ti ti-message-off"></i><p>Keine neuen Nachrichten.</p></div>';
-  for(const n of liste){
-    const dt=n.zeitstempel||n.erstellt?zeitDatum(n.zeitstempel||n.erstellt).toLocaleString('de-DE'):'';
-    const name=n.name||[n.vorname,n.nachname].filter(Boolean).join(' ')||'(ohne Namen)';
-    /* v394: Portal-Registrierungen kommen ueber dasselbe Kontaktformular
-       herein und tragen den Betreff im Text - sie bekommen die Portalfarbe. */
-    const _art = /portal[- ]?registrierung/i.test(String(n.betreff||n.nachricht||n.text||'')) ? 'portal' : 'website';
-    window._webNachrichten[n.id] = n;   // A442
-    html+=`<div class="pe-karte${peIstNeu('web', n.id)?' pe-ungelesen':''}${peIstWichtig('web', n.id)?' pe-wichtig':''}" style="border:1px solid var(--line);${inboxBalken(_art)}border-radius:10px;padding:12px;margin-bottom:10px;background:var(--white)">
-      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
-        <div><b>${esc(name)}</b>${peNeuHTML('web', n.id)}${peWichtigPill('web', n.id)} <span style="font-size:10px;padding:1px 6px;border-radius:6px;color:#fff;background:${INBOX_FARBE[_art]}">${_art==='portal'?'Portal':'Website'}</span><br><span style="font-size:12px;color:var(--ink-40)">${esc(n.email||'')}${n.telefon?' · '+esc(n.telefon):''} · ${esc(dt)}</span></div>${peGelesenHTML('web', n.id)}
-      </div>
-      ${n.objektName||n.objekt?`<div style="font-size:12px;color:var(--ink-60);margin-top:6px"><i class="ti ti-building"></i> ${esc(n.objektName||n.objekt)}</div>`:''}
-      ${n.nachricht||n.text?`<div style="font-size:13px;color:var(--ink);margin-top:8px;white-space:pre-wrap;line-height:1.5">${esc(n.nachricht||n.text)}</div>`:''}
-      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-        ${n.email?`<button class="btn btn-sm btn-primary" onclick="websiteNachrichtAntworten('${escJs(n.email)}','${escJs(n.name||'')}')"><i class="ti ti-mail-forward"></i> Antworten</button>`:''}
-        ${(n.email && _art==='website')?`<button class="btn btn-sm" data-action-click="vormerkungLinkSenden" data-arg="${escAttr(n.email)}" data-arg2="${escAttr(n.objektName||n.objekt||'')}"><i class="ti ti-send"></i> Selbstauskunft-Link</button>`:''}
-        <button class="btn btn-sm" data-action-click="webNachrichtDrucken" data-arg="${escAttr(n.id||'')}"><i class="ti ti-printer"></i> Drucken</button>
-        <button class="btn btn-sm" onclick="mailNachrichtAblegen('${escJs(n.id||'')}','erledigt',this)"><i class="ti ti-check"></i> Erledigt</button>
-        <button class="btn btn-sm" onclick="mailNachrichtAblegen('${escJs(n.id||'')}','geloescht',this)"><i class="ti ti-trash"></i> Papierkorb</button>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${peAktionenHTML('web', n.id)}</div>
-    </div>`;
-  }
-  html+='<div id="vmBereich"></div>';
-  body.innerHTML=html;
-  await vormerkungenZeichnen(key);
-}
+/* A522: mailRenderNachrichten entfallen - Karten über webKarteHTML/pfListeZeichnen. */
 
 /* ── A435: Vormerkungen der Website ─────────────────────────────────────
    Je Person (E-Mail) und Objekt eine Gruppe; die neueste Vormerkung traegt
@@ -11359,10 +11302,10 @@ function vormerkungKarteHTML(gr){
   const kinder = v.kinder && v.kinder !== '0' ? v.kinder + (v.kinderAlter ? ' (Alter: ' + v.kinderAlter + ')' : '') : (v.kinderAlter ? 'Alter: ' + v.kinderAlter : '');
   const idsArg = escAttr(gr.ids.join(','));
   const _neu = !gr.erledigt && gr.ids.some(id => peIstNeu('vm', id));   // A442
-  return `<div class="vm-karte pe-karte${_neu?' pe-ungelesen':''}" style="border:1px solid var(--line);${inboxBalken('website')}border-radius:10px;padding:12px;margin-bottom:10px;background:var(--white)${gr.erledigt?';opacity:.65':''}">
+  return `<div class="vm-karte pe-karte${_neu?' pe-ungelesen':''}" style="border:1px solid var(--line);${inboxBalken('website')}border-radius:10px;padding:12px;margin-bottom:10px;background:${POSTFACH_TON.website}${(gr.erledigt || vmBewertung(vmGruppenSchluessel(v)) === 'nein')?';opacity:.65':''}">
     <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
       <div><b>${esc(name)}</b>${_neu ? '<span class="pe-neu">NEU</span>' : ''} <span style="font-size:10px;padding:1px 6px;border-radius:6px;color:#fff;background:${INBOX_FARBE.website}">Vormerkung</span>
-        ${gr.anzahl > 1 ? `<span style="font-size:10px;padding:1px 6px;border-radius:6px;background:var(--ink-05);color:var(--ink-60)">${gr.anzahl}× vorgemerkt</span>` : ''}<br>
+        ${gr.anzahl > 1 ? `<span style="font-size:10px;padding:1px 6px;border-radius:6px;background:var(--ink-05);color:var(--ink-60)">${gr.anzahl}× vorgemerkt</span>` : ''}${vmBewertungPill(vmGruppenSchluessel(v))}<br>
         <span style="font-size:12px;color:var(--ink-40)">${esc(v.email||'')}${v.telefon?' · '+esc(v.telefon):''} · ${esc(dt(v.zeitstempel))}</span></div>${peGelesenHTML('vm', gr.ids.find(id => !peIstNeu('vm', id)) || gr.ids[0])}
     </div>
     ${v.objektName?`<div style="font-size:12px;color:var(--ink-60);margin-top:6px"><i class="ti ti-building"></i> ${esc(v.objektName)}</div>`:''}
@@ -11375,48 +11318,14 @@ function vormerkungKarteHTML(gr){
     <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
       ${v.email && !gr.erledigt ? `<button class="btn btn-sm btn-primary" data-action-click="vormerkungLinkSenden" data-arg="${escAttr(v.email)}" data-arg2="${escAttr(v.objektName||'')}"><i class="ti ti-send"></i> Selbstauskunft-Link</button>` : ''}
       ${v.email ? `<button class="btn btn-sm" data-action-click="websiteNachrichtAntworten" data-arg="${escAttr(v.email)}" data-arg2="${escAttr(name)}"><i class="ti ti-mail-forward"></i> Antworten</button>` : ''}
+      ${vmBewertungKnoepfe(vmGruppenSchluessel(v))}${v.email ? pfVerlaufKnopf(v.email) : ''}
       <button class="btn btn-sm" data-action-click="vormerkungErledigen" data-arg="${idsArg}" data-arg2="${gr.erledigt ? '0' : '1'}">
         <i class="ti ti-${gr.erledigt ? 'arrow-back-up' : 'check'}"></i> ${gr.erledigt ? 'Wieder offen' : 'Erledigt'}</button>
     </div>
   </div>`;
 }
 
-async function vormerkungenZeichnen(key){
-  const el = document.getElementById('vmBereich'); if(!el) return;
-  const alle = !!window._vmAlle;
-  let liste = [];
-  try{
-    const res = await peAbruf(key, '/api/inbox?art=vormerkung' + (alle ? '&alle=1' : ''));   // A467
-    if(!res.ok) throw new Error('HTTP ' + res.status);
-    liste = Array.isArray(res.daten) ? res.daten : [];
-  }catch(e){
-    el.innerHTML = '<div style="font-size:12px;color:var(--ink-40);margin-top:6px"><i class="ti ti-alert-circle"></i> Vormerkungen konnten nicht geladen werden.</div>';
-    return;
-  }
-  if(!Array.isArray(liste)) liste = [];
-  /* Ein Backend vor B6 ignoriert ?art=vormerkung und liefert die Nachrichten
-     - erkennbar am fehlenden Feld 'erledigt'. */
-  const altesBackend = liste.length && liste.some(v => !Object.prototype.hasOwnProperty.call(v, 'erledigt'));
-  const kopf = `<div style="display:flex;align-items:center;gap:8px;margin:18px 0 8px">
-      <div style="font-size:14px;font-weight:700;flex:1"><i class="ti ti-clipboard-list"></i> Vormerkungen</div>
-      ${altesBackend ? '' : `<button class="btn btn-sm" data-action-click="vormerkungenUmschalten">${alle ? 'Nur offene' : 'Erledigte anzeigen'}</button>`}</div>`;
-  if(altesBackend){
-    el.innerHTML = kopf + '<div style="font-size:12px;color:var(--amber-d,#9a6b00);line-height:1.5"><i class="ti ti-info-circle"></i> '
-      + 'Vormerkungen erscheinen hier, sobald das Backend B6 (interest.js, inbox.js) eingespielt ist.</div>';
-    return;
-  }
-  const gruppen = vormerkungenGruppieren(liste);
-  await peLaden();   // A442
-  if(!alle) peListen().vm = liste.map(v => v.id);
-  setTimeout(() => peAlsGelesen('vm', liste.map(v => v.id)).catch(() => {}), 0);
-  el.innerHTML = kopf + (gruppen.length ? gruppen.map(vormerkungKarteHTML).join('')
-    : `<div class="empty" style="padding:14px 0"><i class="ti ti-clipboard-off"></i><p>${alle ? 'Keine Vormerkungen.' : 'Keine offenen Vormerkungen.'}</p></div>`);
-}
-
-function vormerkungenUmschalten(){
-  window._vmAlle = !window._vmAlle;
-  idbGet('settings','backendKey').then(k => vormerkungenZeichnen(k && k.value)).catch(() => {});
-}
+/* A522: vormerkungenZeichnen/vormerkungenUmschalten entfallen - Vormerkungen stehen in der E-Mail-Liste. */
 
 async function vormerkungErledigen(idListe, erledigt){
   const ids = String(idListe || '').split(',').filter(Boolean);
@@ -11436,7 +11345,7 @@ async function vormerkungErledigen(idListe, erledigt){
   }
   peAbrufVerwerfen('/api/inbox?art=vormerkung');   // A467
   toast(String(erledigt) === '1' ? 'Vormerkung erledigt ✓' : 'Wieder offen ✓');
-  await vormerkungenZeichnen(key);
+  renderMail();   // A522
 }
 
 /* Reiter "Link senden" mit Adresse und Objekt vorbelegen. */
@@ -13298,7 +13207,7 @@ function tmAblageGrundText(g){
 /* ── A433: Gesendete Mails ───────────────────────────────────────────── */
 function tmVerlaufMehr(){
   window._tmVerlaufAnzahl = (window._tmVerlaufAnzahl || 8) + 20;
-  renderMail();
+  if(document.getElementById('tmVerlaufBox')) tmVerlaufZeichnen(); else renderMail();   // A522: Entwurf bleibt stehen
 }
 
 const TM_STATUS_TEXT = {
@@ -13438,8 +13347,8 @@ function tmAdressenDesMieters(m){
 function mailVorbelegungAnwenden(){
   const v = window._mailVorbelegung;
   /* A472: Bezug zur Bewerbung - landet im Mailprotokoll, damit der Verlauf beim Bewerber bleibt. */
-  window._tmBezug = v && (v.interessentId || v.saId || v.objektId)
-    ? { interessentId:v.interessentId || '', saId:v.saId || '', objektId:v.objektId || '', weNr:v.weNr || '' } : null;
+  window._tmBezug = v && (v.interessentId || v.saId || v.objektId || v.antwortAuf)
+    ? { interessentId:v.interessentId || '', saId:v.saId || '', objektId:v.objektId || '', weNr:v.weNr || '', antwortAuf:v.antwortAuf || '' } : null;   // A522: antwortAuf
   if(!v) return;
   window._mailVorbelegung = null;
   const mail = document.getElementById('tmMail');
@@ -13486,12 +13395,9 @@ async function mailRenderMieterMail(body){
     const lbl=`${hauptmieterNameVoll(m)} · ${obj?.name||''} WE ${esc(String(m.weNr||''))}`;
     return `<option value="${esc(m.id)}" data-mail="${esc(_ersteMail(m))}" data-objekt="${esc(m.objektId||'')}">${esc(lbl)}</option>`;
   }).join('');
-  // letzte gesendete Mails
+  // letzte gesendete Mails - A522: gezeichnet von tmVerlaufZeichnen (Suche, „wichtig“; A433: schrittweise mehr)
   let verlauf=[]; try{ verlauf=await idbGetAll('tenant_mails'); }catch(e){ verlauf=[]; }
-  verlauf=(verlauf||[]).filter(x=>x&&!x._papierkorb).sort((a,b)=>String(b.gesendet||'').localeCompare(String(a.gesendet||'')));
-  /* A433: statt fester acht Eintraege schrittweise mehr. */
-  const _vGesamt = verlauf.length;
-  verlauf = verlauf.slice(0, window._tmVerlaufAnzahl || 8);
+  window._tmVerlaufAlle=(verlauf||[]).filter(x=>x&&!x._papierkorb).sort((a,b)=>String(b.gesendet||'').localeCompare(String(a.gesendet||'')));
 
   body.innerHTML=`
     <div style="background:var(--white);border:1px solid var(--ink-10);border-radius:var(--radius);padding:14px">
@@ -13547,26 +13453,8 @@ async function mailRenderMieterMail(body){
       </div>
       <div id="tmStatus" style="margin-top:10px"></div>
     </div>
-    ${verlauf.length?`
-    <div style="margin-top:16px">
-      <div class="f-section-title"><i class="ti ti-history"></i> Zuletzt gesendet</div>
-      ${verlauf.map(v=>`
-        <div style="background:var(--white);border:1px solid var(--ink-10);border-radius:10px;padding:10px 12px;margin-bottom:6px;cursor:pointer"
-          role="button" tabindex="0" title="Öffnen" data-action-click="tmGesendetOeffnen" data-arg="${escAttr(String(v.id))}">
-          <div style="font-size:13px;font-weight:600;display:flex;gap:6px;align-items:baseline">
-            <span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(v.betreff||'(ohne Betreff)')}</span>
-            <i class="ti ti-chevron-right" style="color:var(--ink-40)"></i></div>
-          <div style="font-size:11px;color:var(--ink-40)">an ${esc(v.empfaengerName||v.email||'')}${
-            ((v.cc||[]).length||(v.bcc||[]).length) ? ' + ' + ((v.cc||[]).length+(v.bcc||[]).length) + ' Kopie(n)' : ''} · ${v.gesendet?new Date(v.gesendet).toLocaleString('de-DE'):''} ${
-            v.status==='fehler' ? '· <span style="color:#b91c1c">nicht zugestellt</span>'
-            : v.status==='gesendet_ohne_kopien' ? '· <span style="color:#b91c1c">ohne CC/BCC zugestellt</span>'
-            : (v.status==='gesendet_ohne_anhaenge'
-                ? '· <span style="color:#b91c1c">ohne Anhänge zugestellt</span>'
-                : '· ✓' + ((v.anhaenge&&v.anhaenge.length)?' <i class="ti ti-paperclip"></i>'+v.anhaenge.length:''))}</div>
-        </div>`).join('')}
-      ${_vGesamt > verlauf.length ? `<button class="btn btn-sm btn-full" data-action-click="tmVerlaufMehr">
-        <i class="ti ti-chevron-down"></i> Weitere anzeigen (${_vGesamt - verlauf.length})</button>` : ''}
-    </div>`:''}`;
+    <div id="tmVerlaufBox"></div>`;
+  tmVerlaufZeichnen();   // A522
   tmAnhaengeWiederherstellen();
   tmSigVorschauZeichnen();   // A437
   if(typeof tmVorlagenOptionen === 'function') tmVorlagenOptionen().catch(() => {});   // A472
@@ -13721,6 +13609,7 @@ async function tenantMailSenden(){
     mieterId, objektId:(opt?.getAttribute('data-objekt'))||'',
     empfaengerName, email:mail, betreff, text,
     interessentId:(window._tmBezug && window._tmBezug.interessentId) || '', saId:(window._tmBezug && window._tmBezug.saId) || '',   // A472
+    antwortAuf:(window._tmBezug && window._tmBezug.antwortAuf) || '',   // A522
     cc, bcc,                                    // A432
     /* Nur Name, Typ und Groesse ins Protokoll - NIE die Nutzlast. Ein Anhang
        im Store liefe ueber den Sync in die OneDrive-Datei und waere derselbe
@@ -22646,40 +22535,20 @@ function pfKarteHTML(m, mitOrdner, verschiebbar){
   const _h = postfachHerkunft(m.betreff);
   const _neu = st === 'offen' && peIstNeu('mail', m.id), _wi = peIstWichtig('mail', m.id);
   return `<div class="pe-karte${_neu ? ' pe-ungelesen' : ''}${_wi ? ' pe-wichtig' : ''}" style="border:1px solid var(--line);${inboxBalken(_h)}border-radius:10px;padding:12px;margin-bottom:10px;background:${POSTFACH_TON[_h]}">
-      <div>${peGelesenHTML('mail', m.id, true)}<b>${esc(m.betreff || '(ohne Betreff)')}</b>${st === 'offen' ? peNeuHTML('mail', m.id) : ''}${peWichtigPill('mail', m.id)}${anzahl ? ` <i class="ti ti-paperclip" title="${anzahl} Anhang/Anhänge"></i>` : ''}
+      <div>${verschiebbar && st !== 'geloescht' ? pfWahlHTML(m.id) : ''}${peGelesenHTML('mail', m.id, true)}<b>${esc(m.betreff || '(ohne Betreff)')}</b>${pfBeantwortetHTML(m)}${st === 'offen' ? peNeuHTML('mail', m.id) : ''}${peWichtigPill('mail', m.id)}${anzahl ? ` <i class="ti ti-paperclip" title="${anzahl} Anhang/Anhänge"></i>` : ''}
         ${POSTFACH_LABEL[_h] ? `<span style="font-size:10px;padding:1px 6px;border-radius:6px;color:#fff;background:${INBOX_FARBE[_h]};vertical-align:middle">${POSTFACH_LABEL[_h]}</span>` : ''}
         ${mitOrdner ? `<span class="pf-ordner-chip"><i class="ti ti-folder"></i> ${esc(pfOrdnerLabel(m))}</span>` : ''}</div>
       <div style="font-size:12px;color:var(--ink-40);margin-top:2px">${esc(von)} · ${esc(dt)} · ${esc(pfGroesseText(pfMailBytes(m)))}</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
         <button class="btn btn-sm" onclick="postfachDetailZeigen('${escJs(m.id)}')"><i class="ti ti-eye"></i> Anzeigen</button>
+        ${pfVerlaufKnopf(postfachEchterAbsender(m).email)}
         ${knoepfe}
         ${verschiebbar && st !== 'geloescht' ? `<button class="btn btn-sm" data-action-click="pfVerschiebenModal" data-arg="${escAttr(m.id)}"><i class="ti ti-folders"></i> Verschieben</button>` : ''}
       </div>
       <div id="mailDetail_${esc(m.id)}"></div>
     </div>`;
 }
-/* Nur die Liste neu zeichnen - Suchfeld und Kopf bleiben stehen (der Cursor bleibt im Suchfeld). */
-function pfListeZeichnen(){
-  const ziel = document.getElementById('pfListe'); const D = window._pfDaten;
-  if(!ziel || !D) return;
-  const ordner = window._postfachOrdner || 'offen', eigen = pfEigenerName(ordner);
-  const suche = String(window._postfachSuche || '').trim();
-  let liste;
-  if(suche) liste = [...D.offen, ...(D.erledigt || [])].filter(m => pfTrifft(m, suche));
-  else if(ordner === 'erledigt') liste = [...(D.erledigt || [])];
-  else if(ordner === 'papierkorb') liste = [...(D.papierkorb || [])];
-  else if(eigen) liste = D.offen.filter(m => String(m.ordner || '').toLowerCase() === eigen.toLowerCase());
-  else liste = D.offen.filter(m => !m.ordner);
-  pfSortieren(liste, window._postfachSort || 'datum');
-  window._postfachMails = {};
-  for(const m of liste) window._postfachMails[m.id] = m;
-  const zahl = `<div id="pfZahl" style="font-size:12px;color:var(--ink-40);margin:0 0 8px">${liste.length} ${liste.length === 1 ? 'Nachricht' : 'Nachrichten'}${suche ? ' zu „' + esc(suche) + '“ in allen Ordnern (ohne Papierkorb)' : ''}</div>`;
-  if(!liste.length){
-    ziel.innerHTML = zahl + `<div class="empty"><i class="ti ti-mail-off"></i><p>${suche ? 'Keine Treffer.' : 'Keine Nachrichten in diesem Ordner.'}</p></div>`;
-    return;
-  }
-  ziel.innerHTML = zahl + liste.map(m => pfKarteHTML(m, !!suche || (ordner === 'erledigt' && !!m.ordner), D.info.verfuegbar)).join('');
-}
+/* A522: pfListeZeichnen steht im A522-Block (mit Website-Nachrichten/Vormerkungen). */
 let _pfSuchTimer = null;
 function pfSucheGeaendert(){
   const el = document.getElementById('pfSuche');
@@ -22737,9 +22606,13 @@ async function mailRenderPostfach(body){
   window._pfDaten = { key, info, offen:mit(offen.liste),
     erledigt: fest === 'erledigt' ? mit(andere.liste) : (erledigtFuerSuche && erledigtFuerSuche.ok ? mit(erledigtFuerSuche.liste) : null),
     papierkorb: fest === 'papierkorb' ? mit(andere.liste) : null };
+  const _pfD = window._pfDaten;   // A523: dieser Durchlauf - ein paralleles Neuzeichnen ersetzt window._pfDaten
 
   await peLaden();   // A442
-  peListen().mail = offen.liste.map(m => m.id);
+  await pfZusatzLaden(key);                        // A522: Website, Vormerkungen, Gesendet
+  if(window._pfDaten !== _pfD) return;              // A523: ein neuerer Durchlauf zeichnet
+  const _pfAusgeblendet = pfBenachrichtigungenFiltern(_pfD);
+  peListen().mail = _pfD.offen.map(m => m.id);
   const cnt = document.getElementById('mailCountMail');
   if(cnt) cnt.innerHTML = peZahlHTML('mail', peListen().mail);
   peBadgeAktualisieren();
@@ -22768,15 +22641,24 @@ async function mailRenderPostfach(body){
         <option value="absender" ${sort === 'absender' ? 'selected' : ''}>Absender A–Z</option>
         <option value="groesse" ${sort === 'groesse' ? 'selected' : ''}>Größte zuerst</option>
       </select></div>
+      <div class="f" style="flex:0 0 auto;margin:0">
+      <select id="pfArt" onchange="pfArtGeaendert()" aria-label="Art der Einträge">
+        <option value="alle" ${(window._postfachArt || 'alle') === 'alle' ? 'selected' : ''}>Alles</option>
+        <option value="mail" ${window._postfachArt === 'mail' ? 'selected' : ''}>Nur E-Mails</option>
+        <option value="web" ${window._postfachArt === 'web' ? 'selected' : ''}>Nur Website &amp; Vormerkungen</option>
+        <option value="vm_ja" ${window._postfachArt === 'vm_ja' ? 'selected' : ''}>Vormerkungen: interessant</option>
+      </select></div>
       ${aktEigen ? `<button class="btn btn-sm" data-action-click="pfOrdnerEntfernen" data-arg="${escAttr(aktEigen)}" title="Diesen Ordner entfernen"><i class="ti ti-x"></i> Ordner entfernen</button>` : ''}
     </div>
     <div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12px;color:var(--ink-60)">
-      <i class="ti ti-info-circle"></i> Nachrichten aus <b>info@nadigpfau.de</b>. Das Postfach wird nur gelesen –
+      <i class="ti ti-info-circle"></i> Nachrichten aus <b>info@nadigpfau.de</b> sowie <b style="color:#6D28D9">Website-Nachrichten und Vormerkungen</b> (violett). Das Postfach wird nur gelesen –
       „erledigt“ und die Ordner wirken nur hier, im IONOS-Postfach ändert sich nichts.<br>
       <span style="color:var(--ink-40)">Der Server ruft alle 10 Minuten selbstständig ab.${
         window._postfachZuletzt ? ' Zuletzt in dieser Sitzung: ' + esc(window._postfachZuletzt) + '.' : ''
-      }${info.verfuegbar ? '' : ' Eigene Ordner gibt es ab Backend B26.'}</span>
+      }${info.verfuegbar ? '' : ' Eigene Ordner gibt es ab Backend B26.'}${
+        _pfAusgeblendet ? '<br>' + _pfAusgeblendet + ' Benachrichtigungs-Mail(s) zu Vormerkungen/Website-Nachrichten ausgeblendet – der Inhalt steht als violette Karte in der Liste.' : ''}</span>
     </div>
+    <div id="pfAuswahlLeiste"></div>
     <div id="pfListe"></div>`;
   pfListeZeichnen();
 }
@@ -22822,11 +22704,12 @@ function pfVerschiebenModal(id){
       <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button></div>`);
 }
 async function pfVerschiebenNeu(id){ window._pfVerschiebeId = id; await pfOrdnerAnlegen(); if(window._pfVerschiebeId === id) window._pfVerschiebeId = null; }
-async function pfVerschieben(id, name){
+/* A522: ein Schritt ohne Meldung und ohne Neuzeichnen - auch für die Mehrfachauswahl. */
+async function pfVerschiebenEinzeln(id, name){
   name = String(name || '');
   const m = (window._postfachMails || {})[id];
   const j = await pfOrdnerSenden({ aktion:'verschieben', id, name });
-  if(!j) return;
+  if(!j) return null;
   /* Eine erledigte Mail kommt mit dem Verschieben zurück in den Umlauf - sonst läge sie unsichtbar im Ordner. */
   if(m && m.status === 'erledigt'){
     const key = (await idbGet('settings','backendKey').catch(() => null))?.value;
@@ -22837,6 +22720,11 @@ async function pfVerschieben(id, name){
     }catch(e){ console.error('Mailstatus:', e); toast('Ordner gesetzt, die Mail blieb aber in „Erledigt“.', 5000); }
     peAbrufVerwerfen('/api/mail');
   }
+  return j;
+}
+async function pfVerschieben(id, name){
+  const j = await pfVerschiebenEinzeln(id, name);
+  if(!j) return;
   try{ closeModal(); }catch(_){}
   toast(j.name ? 'In „' + j.name + '“ verschoben ✓' : 'Zurück nach „Offen“ ✓');
   renderMail();
@@ -22852,6 +22740,528 @@ async function pfOrdnerEntfernen(name){
   renderMail();
 }
 registerActions({ setPostfachOrdner, pfOrdnerNeuModal, pfOrdnerAnlegen, pfVerschiebenModal, pfVerschieben, pfVerschiebenNeu, pfOrdnerEntfernen });
+
+/* ═══════════════════════════════════════════════════════════════════════
+   A523 (02.12.2026) – Kleinreparaturen nicht mehr über die NKA.
+   Wird eine Reparatur der Wohnung als Kleinreparatur angehakt, entsteht beim
+   Speichern sofort die Kostenerstattung (A398, kr_abrechnungen) und der Brief
+   an den Mieter (brief_entwuerfe, in seiner Akte). Die Prüfungen der
+   Kleinreparaturklausel (krBewerten: Klausel vereinbart, Einzel- und
+   Jahresgrenze, gesperrte Bauteile) gelten unverändert - greift eine Sperre,
+   entsteht keine Rechnung und die Meldung nennt den Grund.
+   Das Dashboard zeigt die Briefe, bis sie als ausgedruckt abgehakt sind.
+   ═══════════════════════════════════════════════════════════════════════ */
+function krKategorieZu(bez){
+  const t = String(bez || '').toLowerCase();
+  if(!t) return '';
+  const g = KR_KATALOG.find(x => (x.ok || []).some(o => { const w = String(o).toLowerCase(); return w === t || t.includes(w) || w.includes(t); }));
+  return g ? g.gruppe : '';
+}
+async function krAusReparaturAnlegen(rep){
+  if(!rep || rep.kleinreparatur !== true || rep.krId) return { ok:false, grund:'' };
+  if(!rep.mieterId) return { ok:false, grund:'Zum Datum ist kein Mieter dieser Wohnung bekannt.' };
+  const betragVoll = Math.round((parseFloat(rep.kosten) || 0) * 100) / 100;
+  if(!(betragVoll > 0)) return { ok:false, grund:'Es sind keine Kosten eingetragen.' };
+  const m = await idbGet('mieter', rep.mieterId).catch(() => null);
+  if(!m) return { ok:false, grund:'Der Mieter wurde nicht gefunden.' };
+  const bez = rep.gegenstand || rep.titel || 'Kleinreparatur';
+  const gesperrt = krGesperrtGrund(bez);
+  if(gesperrt) return { ok:false, grund:'„' + gesperrt + '“ fällt nicht unter die Kleinreparaturklausel.' };
+  const kategorie = krKategorieZu(bez);
+  const stand = await krJahresStand(m.id, m);
+  const b = krBewerten(m, betragVoll, stand.summe, 'kleinreparatur', kategorie, true);
+  if(b.sperre) return { ok:false, grund:b.sperre };
+  let betrag = betragVoll;
+  if(b.restJahr !== null && b.restJahr !== undefined){
+    if(b.restJahr <= 0) return { ok:false, grund:b.warnung || 'Die Jahresobergrenze ist ausgeschöpft.' };
+    if(betrag > b.restJahr) betrag = Math.round(b.restJahr * 100) / 100;
+  }
+  const jahr = krJahresGrenze(m);
+  const kr = {
+    id:uid(), mieterId:m.id, objektId:rep.objektId || m.objektId || '', weNr:rep.weNr || m.weNr || '',
+    mangelId:'', reparaturId:rep.id, anlass:bez, art:'kleinreparatur', kategorie, zugriff:true,
+    fehler:'', arbeiten:rep.beschreibung || '', datum:rep.datum || today(),
+    quelle:rep.handwerker ? 'fremd' : 'eigen',
+    positionen:[{ bezeichnung:bez + (rep.handwerker ? ' (' + rep.handwerker + ')' : ''), betrag }],
+    stunden:0, satz:0, zeitNachweis:[], summe:betrag,
+    grenzeEinzel:krEinzelGrenze(m), grenzeJahr:jahr.betrag, grenzeQuelle:jahr.quelle,
+    erstellt:nowIso(), erstelltVon:CU?.id || '', versendetAm:'', geaendert:nowIso(),
+    ausReparatur:true, hinweis:betrag < betragVoll ? 'Auf den Rest der Jahresobergrenze gekürzt (Reparatur ' + fmtEur(betragVoll) + ').' : ''
+  };
+  await idbPut('kr_abrechnungen', kr);
+  const brief = krBriefDatensatz(kr, m);
+  brief.druckOffen = true;                  // Dashboard-Hinweis bis „ausgedruckt“
+  await idbPut('brief_entwuerfe', brief);
+  return { ok:true, kr, brief, betrag, gekuerzt:betrag < betragVoll };
+}
+
+/* Dashboard: Kleinreparatur-Rechnungen, die noch ausgedruckt werden müssen. */
+async function krDruckKarteHTML(){
+  if(!istVerwalter()) return '';
+  let briefe = [];
+  try{ briefe = await idbGetAll('brief_entwuerfe'); }catch(_){ return ''; }
+  const offen = briefe.filter(b => b && b.krId && b.druckOffen && !b.versendetAm && !b._geloescht)
+    .sort((a, b) => String(a.erstellt || '').localeCompare(String(b.erstellt || '')));
+  if(!offen.length) return '';
+  const zeilen = [];
+  for(const b of offen){
+    const m = await idbGet('mieter', b.mieterId).catch(() => null);
+    const kr = await idbGet('kr_abrechnungen', b.krId).catch(() => null);
+    const obj = getObj(b.objektId || (m && m.objektId));
+    zeilen.push(`<div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:6px 0;border-bottom:1px solid var(--ink-10)">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;flex-shrink:0" title="Als ausgedruckt abhaken">
+        <input type="checkbox" style="width:18px;height:18px" data-action-change="krAusgedruckt" data-arg="${escAttr(b.id)}"></label>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:600;overflow-wrap:anywhere">${esc(m ? hauptmieterNameVoll(m) : 'Mieter')} · ${esc((obj && obj.name) || '')}${m && m.weNr ? ' WE ' + esc(String(m.weNr)) : ''}</div>
+        <div style="font-size:11px;color:var(--ink-40);overflow-wrap:anywhere">${esc((kr && kr.anlass) || b.betreff || '')} · ${esc(fmtDate((kr && kr.datum) || ''))}</div>
+      </div>
+      <div style="font-weight:600;white-space:nowrap">${kr ? fmtEur(kr.summe) : ''}</div>
+      <button class="btn btn-sm" data-action-click="krBriefOeffnen" data-arg="${escAttr(b.id)}" title="Brief öffnen und drucken"><i class="ti ti-printer"></i> Drucken</button>
+    </div>`);
+  }
+  return `<div class="card">
+    <div class="card-hdr"><i class="ti ti-printer"></i> Kleinreparatur-Rechnungen ausdrucken (${offen.length})</div>
+    <div style="font-size:11px;color:var(--ink-40);margin-bottom:4px">Nach dem Ausdrucken links abhaken – der Brief gilt dann als versendet.</div>
+    ${zeilen.join('')}
+  </div>`;
+}
+async function krBriefOeffnen(briefId){
+  const b = await idbGet('brief_entwuerfe', String(briefId || '')).catch(() => null);
+  if(!b){ toast('Brief nicht gefunden'); return; }
+  modalBrief(b.mieterId, b.objektId || '', b.id);
+}
+async function krAusgedruckt(briefId){
+  const b = await idbGet('brief_entwuerfe', String(briefId || '')).catch(() => null);
+  if(!b){ toast('Brief nicht gefunden'); return; }
+  const jetzt = nowIso();
+  b.versendetAm = b.versendetAm || jetzt; b.druckOffen = false; b.geaendert = jetzt;
+  try{
+    await idbPut('brief_entwuerfe', b);
+    const kr = b.krId ? await idbGet('kr_abrechnungen', b.krId).catch(() => null) : null;
+    if(kr && !kr.versendetAm){ kr.versendetAm = jetzt; kr.geaendert = jetzt; await idbPut('kr_abrechnungen', kr); }
+  }catch(e){ console.warn('KR ausgedruckt:', e); toast('Konnte nicht gespeichert werden.', 5000); return; }
+  syncSoon();
+  toast('Als ausgedruckt abgehakt ✓');
+  await renderDash();
+}
+/* Mieterformular: Pflege-/Zusatzkontakt nur bei Bedarf zeigen. */
+function zkUmschalten(){
+  const an = !!document.getElementById('zkAn')?.checked;
+  const f = document.getElementById('zkFelder');
+  if(f) f.style.display = an ? '' : 'none';
+}
+registerActions({ krBriefOeffnen, krAusgedruckt, zkUmschalten });
+
+/* A523: bestehender Archiveintrag derselben Abrechnungseinheit und desselben Zeitraums - eine erneute
+   Erstellung ersetzt ihn, statt einen weiteren anzulegen. */
+async function nkaArchivIdFuer({ objektId, lgId, von, bis }){
+  const alle = await idbGetAll('nka_archiv').catch(() => []);
+  const t = alle.filter(a => a && a.von === von && a.bis === bis && (lgId ? (a.istLiegenschaft && a.lgId === lgId) : (!a.istLiegenschaft && a.objektId === objektId)))
+    .sort((a, b) => zeitWert(b.erstellt) - zeitWert(a.erstellt));
+  return t.length ? t[0].id : '';
+}
+/* A523: Entwurfsvorschau - Wasserzeichen und Hinweis, sonst unverändert. */
+function nkaEntwurfHtml(html){
+  const mark = '<div style="position:fixed;top:38%;left:0;right:0;text-align:center;font:700 96px Arial,sans-serif;color:rgba(192,57,43,.13);transform:rotate(-30deg);pointer-events:none;z-index:9999">ENTWURF</div>'
+    + '<div style="background:#FEF3E2;border:1px solid #9a6b00;color:#7a5300;font:12px Arial,sans-serif;padding:6px 10px;margin-bottom:10px">Entwurf – bitte nicht versenden. Die Werte sind gespeichert; „Final erstellen &amp; drucken“ legt die Abrechnung ab.</div>';
+  return /<body[^>]*>/i.test(html) ? String(html).replace(/<body([^>]*)>/i, m => m + mark) : mark + html;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   A522 (02.12.2026) – E-Mail-Bereich:
+   (1) Website-Nachrichten und Vormerkungen stehen als violette Karten in der
+       E-Mail-Liste (kein eigener Reiter mehr). Die Benachrichtigungs-Mails
+       des Backends zu Vormerkungen/Website-Nachrichten werden ausgeblendet,
+       sobald die Karten selbst geladen sind (sonst stuende alles doppelt).
+   (2) „beantwortet“ an der Mail, wenn aus der App geantwortet wurde, und ein
+       Fenster „Verlauf“ mit allen Mails von und an diese Adresse.
+   (3) Mehrere Mails anhaken und gemeinsam verschieben.
+   (4) Vormerkungen als „interessant“ / „nicht interessant“ markieren
+       (settings-Satz vormerkung_bewertung, Abgleich eintragsweise).
+   (5) Mieter-Mail „Zuletzt gesendet“: als wichtig markieren, eigene Suche.
+   ═══════════════════════════════════════════════════════════════════════ */
+const VM_BEWERTUNG = 'vormerkung_bewertung';
+let _vmBewertung = {};
+const PF_WEB_FARBE = '#6D28D9';
+
+/* Website-Nachrichten, Vormerkungen (offen + erledigt) und das Protokoll der
+   gesendeten Mails. Fehler einzelner Quellen bleiben still: die E-Mails sollen
+   auch ohne sie erscheinen. */
+async function pfZusatzLaden(key){
+  const z = { webOk:false, web:[], vmOk:false, vm:[], gesendet:[], ausgeblendet:0 };
+  const [w, v] = await Promise.all([
+    peAbruf(key, '/api/inbox').catch(() => ({ ok:false })),
+    peAbruf(key, '/api/inbox?art=vormerkung&alle=1').catch(() => ({ ok:false })),
+  ]);
+  if(w && w.ok && Array.isArray(w.daten)){ z.webOk = true; z.web = w.daten; }
+  /* Ein Backend vor B6 liefert hier die Nachrichten statt der Vormerkungen (ohne Feld 'erledigt'). */
+  if(v && v.ok && Array.isArray(v.daten) && !v.daten.some(x => !Object.prototype.hasOwnProperty.call(x, 'erledigt'))){ z.vmOk = true; z.vm = v.daten; }
+  try{ z.gesendet = (await idbGetAll('tenant_mails')).filter(x => x && !x._papierkorb); }catch(_){ z.gesendet = []; }
+  try{ _vmBewertung = (await idbGet('settings', VM_BEWERTUNG))?.value || {}; }catch(_){ _vmBewertung = {}; }
+  window._webNachrichten = {};
+  for(const n of z.web) window._webNachrichten[n.id] = n;
+  peListen().web = z.web.map(n => n.id);
+  peListen().vm = z.vm.filter(x => !x.erledigt).map(x => x.id);
+  window._pfZusatz = z;
+  return z;
+}
+/* Benachrichtigung des Backends (Absender info@nadigpfau.de) - nur ausblenden, wenn die Quelle selbst geladen ist. */
+function pfIstBenachrichtigung(m){
+  const z = window._pfZusatz;
+  if(!z || !m || !postfachEigeneAdresse(m.vonAdresse)) return false;
+  const b = String(m.betreff || '').trim();
+  if(z.vmOk && /^(neue|erneute) vormerkung:/i.test(b)) return true;
+  if(z.webOk && /^neue website-nachricht:/i.test(b)) return true;
+  return false;
+}
+function pfBenachrichtigungenFiltern(D){
+  const z = window._pfZusatz; if(!z || !D) return;
+  const vorher = D.offen.length;
+  D.offen = D.offen.filter(m => !pfIstBenachrichtigung(m));
+  z.ausgeblendet = vorher - D.offen.length;
+  if(D.erledigt) D.erledigt = D.erledigt.filter(m => !pfIstBenachrichtigung(m));
+  return z.ausgeblendet;   // A523
+}
+function pfAdresse(a){ return String(a || '').trim().toLowerCase(); }
+function pfIsoZeit(x){
+  if(!x) return '';
+  const d = typeof zeitDatum === 'function' ? zeitDatum(x) : new Date(x);
+  return d && !isNaN(d) ? d.toISOString() : String(x);
+}
+function pfBetreffKern(b){ return String(b || '').replace(/^\s*((aw|re|wg|fw|fwd)\s*:\s*)+/i, '').trim().toLowerCase(); }
+/* Gesendete Mails zu einer Adresse (Hauptempfänger, CC oder BCC). */
+function pfGesendetAn(adresse){
+  const a = pfAdresse(adresse), z = window._pfZusatz;
+  if(!a || !z) return [];
+  return z.gesendet.filter(x => pfAdresse(x.email) === a || (x.cc || []).some(c => pfAdresse(c) === a) || (x.bcc || []).some(c => pfAdresse(c) === a));
+}
+/* Wurde auf diese Mail geantwortet? Ab A522 merkt sich die Antwort die Mail (antwortAuf);
+   ältere Antworten erkennt der Betreff (AW: … an den Absender, nach Eingang der Mail). */
+function pfAntwortZu(m){
+  const z = window._pfZusatz; if(!z || !m) return null;
+  const ok = x => String(x.status || '').startsWith('gesendet');
+  const direkt = z.gesendet.filter(x => x.antwortAuf === m.id && ok(x));
+  if(direkt.length) return direkt.sort((a, b) => String(b.gesendet).localeCompare(String(a.gesendet)))[0];
+  const kern = pfBetreffKern(m.betreff), seit = String(m.datum || '');
+  if(!kern) return null;
+  return pfGesendetAn(postfachEchterAbsender(m).email)
+    .filter(x => ok(x) && pfBetreffKern(x.betreff) === kern && (!seit || String(x.gesendet || '') >= seit))
+    .sort((a, b) => String(a.gesendet).localeCompare(String(b.gesendet)))[0] || null;
+}
+function pfBeantwortetHTML(m){
+  const x = pfAntwortZu(m); if(!x) return '';
+  const d = x.gesendet ? new Date(x.gesendet) : null;
+  const wann = d && !isNaN(d) ? d.toLocaleDateString('de-DE', { day:'2-digit', month:'2-digit' }) : '';
+  return ` <span class="pf-beantwortet" role="button" tabindex="0" title="Verlauf öffnen" data-action-click="pfVerlaufOeffnen" data-arg="${escAttr(postfachEchterAbsender(m).email || '')}"`
+    + ` style="font-size:10px;padding:1px 7px;border-radius:6px;background:#E6F4EC;color:#1F6B45;cursor:pointer;vertical-align:middle;white-space:nowrap">`
+    + `<i class="ti ti-arrow-back-up"></i> beantwortet${wann ? ' ' + esc(wann) : ''}</span>`;
+}
+function pfVerlaufKnopf(adresse){
+  const a = pfAdresse(adresse);
+  if(!a || postfachEigeneAdresse(a)) return '';
+  return `<button class="btn btn-sm" data-action-click="pfVerlaufOeffnen" data-arg="${escAttr(a)}" title="Alle Mails von und an ${escAttr(a)}"><i class="ti ti-message"></i> Verlauf</button>`;
+}
+
+/* Fenster „Verlauf“: alles, was von dieser Adresse kam (Postfach in allen Ordnern,
+   Website-Nachrichten, Vormerkungen) und was an sie ging - neueste zuerst. */
+async function pfVerlaufOeffnen(adresse){
+  const a = pfAdresse(adresse), D = window._pfDaten, z = window._pfZusatz;
+  if(!a){ toast('Keine Adresse bekannt.'); return; }
+  if(D && !D.erledigt){
+    const r = await pfListeHolen(D.key, 'erledigt').catch(() => ({ ok:false }));
+    D.erledigt = r.ok ? r.liste.map(m => Object.assign(m, { ordner:D.info.zuordnung[m.id] || '' })).filter(m => !pfIstBenachrichtigung(m)) : [];
+  }
+  const eintraege = [];
+  const gesehen = new Set();
+  for(const m of [...(D ? D.offen : []), ...(D && D.erledigt || []), ...(D && D.papierkorb || [])]){
+    if(gesehen.has(m.id) || pfAdresse(postfachEchterAbsender(m).email) !== a) continue;
+    gesehen.add(m.id);
+    window._postfachMails[m.id] = m;   // „Antworten“ aus dem Fenster
+    eintraege.push({ rein:true, datum:String(m.datum || ''), betreff:m.betreff, text:m.text, art:'E-Mail · ' + pfOrdnerLabel(m), mailId:m.id, name:m.vonName });
+  }
+  for(const n of (z ? z.web : [])) if(pfAdresse(n.email) === a)
+    eintraege.push({ rein:true, datum:pfIsoZeit(n.zeitstempel || n.erstellt), betreff:n.betreff || 'Website-Nachricht', text:n.nachricht || n.text, art:'Website-Nachricht', name:n.name });
+  for(const v of (z ? z.vm : [])) if(pfAdresse(v.email) === a)
+    eintraege.push({ rein:true, datum:pfIsoZeit(v.zeitstempel), betreff:'Vormerkung' + (v.objektName ? ' – ' + v.objektName : ''), text:v.nachricht, art:'Vormerkung' + (v.erledigt ? ' (erledigt)' : ''), name:v.name });
+  for(const x of pfGesendetAn(a))
+    eintraege.push({ rein:false, datum:String(x.gesendet || ''), betreff:x.betreff, text:x.text, art:'Gesendet' + (String(x.status || '').startsWith('gesendet') ? '' : ' – nicht zugestellt'), tmId:x.id });
+  eintraege.sort((p, q) => q.datum.localeCompare(p.datum));
+  const name = (eintraege.find(e => e.rein && e.name) || {}).name || '';
+  const letzteMail = eintraege.find(e => e.rein && e.mailId);
+  const zeile = e => {
+    const d = e.datum ? new Date(e.datum) : null;
+    const wann = d && !isNaN(d) ? d.toLocaleString('de-DE', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }) : '';
+    const text = String(e.text || '').trim();
+    return `<div style="border:1px solid var(--line);border-left:4px solid ${e.rein ? (/Website|Vormerkung/.test(e.art) ? PF_WEB_FARBE : 'var(--ink-40,#6b7a89)') : 'var(--green,#1F6B45)'};border-radius:8px;padding:8px 10px;margin-bottom:8px;${e.rein ? '' : 'background:#F3FAF6;'}">
+        <div style="font-size:11px;color:var(--ink-40)"><i class="ti ti-${e.rein ? 'arrow-down-left' : 'arrow-up-right'}"></i> ${e.rein ? 'Erhalten' : 'Gesendet'} · ${esc(wann)} · ${esc(e.art)}</div>
+        <div style="font-size:13px;font-weight:600;overflow-wrap:anywhere;margin-top:2px">${esc(e.betreff || '(ohne Betreff)')}</div>
+        ${text ? `<details style="margin-top:4px"><summary style="font-size:12px;color:var(--ink-60);cursor:pointer">${esc(text.slice(0, 140))}${text.length > 140 ? ' …' : ''}</summary>
+          <div style="font-size:12px;white-space:pre-wrap;line-height:1.5;margin-top:6px;overflow-wrap:anywhere">${esc(text)}</div></details>` : ''}
+        ${e.tmId ? `<div style="margin-top:6px"><button class="btn btn-sm" data-action-click="tmGesendetOeffnen" data-arg="${escAttr(e.tmId)}"><i class="ti ti-external-link"></i> Öffnen</button></div>` : ''}
+      </div>`;
+  };
+  showModal(`
+    <div class="m-title"><i class="ti ti-message"></i> Verlauf</div>
+    <div style="font-size:13px;margin-bottom:4px;overflow-wrap:anywhere"><b>${esc(name || a)}</b>${name ? ' &lt;' + esc(a) + '&gt;' : ''}</div>
+    <div style="font-size:12px;color:var(--ink-40);margin-bottom:10px">${eintraege.filter(e => e.rein).length} erhalten · ${eintraege.filter(e => !e.rein).length} gesendet · neueste zuerst</div>
+    ${eintraege.length ? eintraege.map(zeile).join('') : '<div class="empty"><i class="ti ti-mail-off"></i><p>Keine Mails mit dieser Adresse gefunden.</p></div>'}
+    <div class="f-row" style="margin-top:8px">
+      ${letzteMail ? `<button class="btn btn-copper btn-full" data-action-click="postfachAntworten" data-arg="${escAttr(letzteMail.mailId)}"><i class="ti ti-arrow-back-up"></i> Auf die letzte Mail antworten</button>` : ''}
+      <button class="btn btn-full" data-action-click="closeModal">Schließen</button></div>`);
+}
+
+/* Karte einer Website-Nachricht (vorher im Reiter „Website-Nachrichten“). */
+function webKarteHTML(n){
+  const dt = n.zeitstempel || n.erstellt ? zeitDatum(n.zeitstempel || n.erstellt).toLocaleString('de-DE') : '';
+  const name = n.name || [n.vorname, n.nachname].filter(Boolean).join(' ') || '(ohne Namen)';
+  /* v394: Portal-Registrierungen kommen über dasselbe Kontaktformular herein. */
+  const _art = /portal[- ]?registrierung/i.test(String(n.betreff || n.nachricht || n.text || '')) ? 'portal' : 'website';
+  return `<div class="pe-karte${peIstNeu('web', n.id) ? ' pe-ungelesen' : ''}${peIstWichtig('web', n.id) ? ' pe-wichtig' : ''}" style="border:1px solid var(--line);${inboxBalken(_art)}border-radius:10px;padding:12px;margin-bottom:10px;background:${POSTFACH_TON[_art]}">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <div><b>${esc(name)}</b>${peNeuHTML('web', n.id)}${peWichtigPill('web', n.id)} <span style="font-size:10px;padding:1px 6px;border-radius:6px;color:#fff;background:${INBOX_FARBE[_art]}">${_art === 'portal' ? 'Portal' : 'Website'}</span><br><span style="font-size:12px;color:var(--ink-40)">${esc(n.email || '')}${n.telefon ? ' · ' + esc(n.telefon) : ''} · ${esc(dt)}</span></div>${peGelesenHTML('web', n.id)}
+      </div>
+      ${n.objektName || n.objekt ? `<div style="font-size:12px;color:var(--ink-60);margin-top:6px"><i class="ti ti-building"></i> ${esc(n.objektName || n.objekt)}</div>` : ''}
+      ${n.nachricht || n.text ? `<div style="font-size:13px;color:var(--ink);margin-top:8px;white-space:pre-wrap;line-height:1.5">${esc(n.nachricht || n.text)}</div>` : ''}
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+        ${n.email ? `<button class="btn btn-sm btn-primary" data-action-click="websiteNachrichtAntworten" data-arg="${escAttr(n.email)}" data-arg2="${escAttr(n.name || '')}"><i class="ti ti-mail-forward"></i> Antworten</button>` : ''}
+        ${(n.email && _art === 'website') ? `<button class="btn btn-sm" data-action-click="vormerkungLinkSenden" data-arg="${escAttr(n.email)}" data-arg2="${escAttr(n.objektName || n.objekt || '')}"><i class="ti ti-send"></i> Selbstauskunft-Link</button>` : ''}
+        ${n.email ? pfVerlaufKnopf(n.email) : ''}
+        <button class="btn btn-sm" data-action-click="webNachrichtDrucken" data-arg="${escAttr(n.id || '')}"><i class="ti ti-printer"></i> Drucken</button>
+        <button class="btn btn-sm" onclick="mailNachrichtAblegen('${escJs(n.id || '')}','erledigt',this)"><i class="ti ti-check"></i> Erledigt</button>
+        <button class="btn btn-sm" onclick="mailNachrichtAblegen('${escJs(n.id || '')}','geloescht',this)"><i class="ti ti-trash"></i> Papierkorb</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${peAktionenHTML('web', n.id)}</div>
+    </div>`;
+}
+
+/* ── Vormerkungen bewerten ── */
+function vmGruppenSchluessel(v){ return String((v && v.email) || '').toLowerCase() + '|' + ((v && (v.objektId || v.objektName)) || ''); }
+function vmBewertung(k){ const x = _vmBewertung[k]; return (x && typeof x === 'object' && x.wert) || ''; }
+function vmBewertungPill(k){
+  const w = vmBewertung(k);
+  if(w === 'ja') return ' <span style="font-size:10px;padding:1px 6px;border-radius:6px;background:#E6F4EC;color:#1F6B45"><i class="ti ti-circle-check"></i> Interessant</span>';
+  if(w === 'nein') return ' <span style="font-size:10px;padding:1px 6px;border-radius:6px;background:var(--ink-05,#eef0f2);color:var(--ink-60)"><i class="ti ti-ban"></i> Nicht interessant</span>';
+  return '';
+}
+function vmBewertungKnoepfe(k){
+  const w = vmBewertung(k);
+  return `<button class="btn btn-sm${w === 'ja' ? ' pe-an' : ''}" data-action-click="vmBewerten" data-arg="${escAttr(k)}" data-arg2="ja" title="Als interessant markieren"><i class="ti ti-circle-check"></i> Interessant${w === 'ja' ? ' ✓' : ''}</button>
+    <button class="btn btn-sm${w === 'nein' ? ' pe-an' : ''}" data-action-click="vmBewerten" data-arg="${escAttr(k)}" data-arg2="nein" title="Als nicht interessant markieren"><i class="ti ti-ban"></i> Nicht interessant${w === 'nein' ? ' ✓' : ''}</button>`;
+}
+/* Ein zweiter Klick auf dieselbe Bewertung nimmt sie zurück. */
+async function vmBewerten(k, wert){
+  if(!k) return;
+  const neu = vmBewertung(k) === wert ? '' : (wert === 'ja' || wert === 'nein' ? wert : '');
+  _vmBewertung = await peSchreiben(VM_BEWERTUNG, w => { w[k] = { am:nowIso(), wert:neu }; });
+  pfListeZeichnen();
+}
+
+/* ── Mehrfachauswahl ── */
+window._pfAuswahl = window._pfAuswahl || new Set();
+function pfWahlHTML(id){
+  return `<input type="checkbox" class="pf-wahl" aria-label="Mail auswählen" ${window._pfAuswahl.has(id) ? 'checked' : ''}
+    onchange="pfAuswahlUmschalten('${escJs(id)}', this.checked)" style="width:18px;height:18px;margin:0 8px 0 0;vertical-align:-3px;cursor:pointer">`;
+}
+function pfAuswahlUmschalten(id, an){
+  if(an) window._pfAuswahl.add(id); else window._pfAuswahl.delete(id);
+  pfAuswahlLeisteZeichnen();
+}
+function pfAuswahlLeisteZeichnen(){
+  const el = document.getElementById('pfAuswahlLeiste'); if(!el) return;
+  const D = window._pfDaten, n = window._pfAuswahl.size;
+  const sichtbar = Object.keys(window._postfachMails || {}).length;
+  if(!D || !D.info.verfuegbar || !sichtbar){ el.innerHTML = ''; return; }
+  el.innerHTML = n
+    ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px;padding:8px 10px;border:1px solid var(--copper,#B87333);border-radius:8px;background:var(--copper-bg,#EEF4FB)">
+        <b style="font-size:13px">${n} ausgewählt</b>
+        <button class="btn btn-sm btn-primary" data-action-click="pfAuswahlVerschiebenModal"><i class="ti ti-folders"></i> Verschieben</button>
+        <button class="btn btn-sm" data-action-click="pfAuswahlAlle"><i class="ti ti-checks"></i> Alle in der Liste</button>
+        <button class="btn btn-sm" data-action-click="pfAuswahlLeeren"><i class="ti ti-x"></i> Auswahl aufheben</button></div>`
+    : `<div style="margin:0 0 8px"><button class="btn btn-sm" data-action-click="pfAuswahlAlle" title="Alle Mails dieser Liste auswählen"><i class="ti ti-checks"></i> Alle auswählen</button>
+        <span style="font-size:11px;color:var(--ink-40);margin-left:6px">oder einzelne Mails links anhaken</span></div>`;
+}
+function pfAuswahlAlle(){
+  for(const [id, m] of Object.entries(window._postfachMails || {})) if(m.status !== 'geloescht') window._pfAuswahl.add(id);
+  document.querySelectorAll('#pfListe .pf-wahl').forEach(c => { c.checked = true; });
+  pfAuswahlLeisteZeichnen();
+}
+function pfAuswahlLeeren(){
+  window._pfAuswahl.clear();
+  document.querySelectorAll('#pfListe .pf-wahl').forEach(c => { c.checked = false; });
+  pfAuswahlLeisteZeichnen();
+}
+function pfAuswahlVerschiebenModal(){
+  const D = window._pfDaten, n = window._pfAuswahl.size;
+  if(!D || !n) return;
+  const ziel = (name, text) => `<button class="btn btn-full" style="margin-bottom:6px;justify-content:flex-start" data-action-click="pfAuswahlVerschieben" data-arg="${escAttr(name)}">${text}</button>`;
+  showModal(`
+    <div class="m-title"><i class="ti ti-folders"></i> ${n} ${n === 1 ? 'Mail' : 'Mails'} verschieben</div>
+    ${ziel('', '<i class="ti ti-inbox"></i> Offen (kein Ordner)')}
+    ${D.info.ordner.map(o => ziel(o.name, '<i class="ti ti-folder"></i> ' + esc(o.name))).join('')}
+    <div class="f" style="margin-top:8px"><label for="pfOrdnerName">Neuer Ordner</label>
+      <input type="text" id="pfOrdnerName" maxlength="40" placeholder="Name des neuen Ordners"></div>
+    <div class="f-row">
+      <button class="btn btn-copper btn-full" data-action-click="pfAuswahlVerschieben" data-arg="__neu"><i class="ti ti-plus"></i> Anlegen und verschieben</button>
+      <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button></div>`);
+}
+async function pfAuswahlVerschieben(name){
+  name = String(name || '');
+  if(name === '__neu'){
+    const neu = String(document.getElementById('pfOrdnerName')?.value || '').trim();
+    if(!neu){ toast('Bitte einen Namen eingeben.'); return; }
+    const j = await pfOrdnerSenden({ aktion:'anlegen', name:neu });
+    if(!j) return;
+    name = j.name;
+  }
+  const ids = [...window._pfAuswahl];
+  let ok = 0;
+  toast('Verschiebe ' + ids.length + ' …');
+  for(const id of ids){ if(await pfVerschiebenEinzeln(id, name)){ ok++; window._pfAuswahl.delete(id); } }
+  try{ closeModal(); }catch(_){}
+  toast((name ? ok + ' nach „' + name + '“ verschoben' : ok + ' zurück nach „Offen“') + (ok < ids.length ? ' · ' + (ids.length - ok) + ' nicht' : ' ✓'), 5000);
+  renderMail();
+}
+
+function pfArtGeaendert(){
+  const el = document.getElementById('pfArt');
+  window._postfachArt = el ? el.value : 'alle';
+  pfListeZeichnen();
+}
+
+/* Liste neu zeichnen - Suchfeld und Kopf bleiben stehen. A522: mit Website-Nachrichten
+   und Vormerkungen (Ordner „Offen“, erledigte Vormerkungen unter „Erledigt“, beides in der Suche). */
+function pfListeZeichnen(){
+  const ziel = document.getElementById('pfListe'); const D = window._pfDaten;
+  if(!ziel || !D) return;
+  const ordner = window._postfachOrdner || 'offen', eigen = pfEigenerName(ordner);
+  const suche = String(window._postfachSuche || '').trim();
+  const art = window._postfachArt || 'alle';
+  let mails;
+  if(suche) mails = [...D.offen, ...(D.erledigt || [])].filter(m => pfTrifft(m, suche));
+  else if(ordner === 'erledigt') mails = [...(D.erledigt || [])];
+  else if(ordner === 'papierkorb') mails = [...(D.papierkorb || [])];
+  else if(eigen) mails = D.offen.filter(m => String(m.ordner || '').toLowerCase() === eigen.toLowerCase());
+  else mails = D.offen.filter(m => !m.ordner);
+  window._postfachMails = {};
+  for(const m of mails) window._postfachMails[m.id] = m;
+  for(const id of [...window._pfAuswahl]) if(!window._postfachMails[id]) window._pfAuswahl.delete(id);
+
+  let liste = (art === 'web' || art === 'vm_ja') ? [] : mails.slice();
+  const z = window._pfZusatz;
+  if(z && !eigen && ordner !== 'papierkorb' && art !== 'mail'){
+    const passt = (felder) => !suche || pfNorm(suche).split(/\s+/).filter(Boolean).every(w => pfNorm(felder.join(' ')).includes(w));
+    if((ordner === 'offen' || suche) && art !== 'vm_ja'){
+      for(const n of z.web){
+        const name = n.name || [n.vorname, n.nachname].filter(Boolean).join(' ');
+        if(passt([name, n.email, n.betreff, n.nachricht, n.text, n.objektName, n.objekt]))
+          liste.push({ _typ:'web', id:'web:' + n.id, datum:pfIsoZeit(n.zeitstempel || n.erstellt), vonName:name, vonAdresse:n.email || '', _n:n });
+      }
+    }
+    for(const gr of vormerkungenGruppieren(z.vm)){
+      const v = gr.neu, erledigt = !!gr.erledigt;
+      if(!suche && (ordner === 'erledigt') !== erledigt) continue;
+      if(art === 'vm_ja' && vmBewertung(vmGruppenSchluessel(v)) !== 'ja') continue;
+      const name = v.name || [v.vorname, v.nachname].filter(Boolean).join(' ');
+      if(passt([name, v.email, v.telefon, v.objektName, v.nachricht, 'vormerkung']))
+        liste.push({ _typ:'vm', id:'vm:' + gr.ids[0], datum:pfIsoZeit(v.zeitstempel), vonName:name, vonAdresse:v.email || '', _gr:gr });
+    }
+  }
+  pfSortieren(liste, window._postfachSort || 'datum');
+  const nWeb = liste.filter(x => x._typ).length;
+  const zahl = `<div id="pfZahl" style="font-size:12px;color:var(--ink-40);margin:0 0 8px">${liste.length} ${liste.length === 1 ? 'Eintrag' : 'Einträge'}${
+    nWeb ? ' (davon <span style="color:' + PF_WEB_FARBE + '">' + nWeb + ' Website/Vormerkung</span>)' : ''}${suche ? ' zu „' + esc(suche) + '“ in allen Ordnern (ohne Papierkorb)' : ''}</div>`;
+  pfAuswahlLeisteZeichnen();
+  if(!liste.length){
+    ziel.innerHTML = zahl + `<div class="empty"><i class="ti ti-mail-off"></i><p>${suche ? 'Keine Treffer.' : 'Keine Nachrichten in diesem Ordner.'}</p></div>`;
+    return;
+  }
+  ziel.innerHTML = zahl + liste.map(x => x._typ === 'web' ? webKarteHTML(x._n)
+    : x._typ === 'vm' ? vormerkungKarteHTML(x._gr)
+    : pfKarteHTML(x, !!suche || (ordner === 'erledigt' && !!x.ordner), D.info.verfuegbar)).join('');
+  /* Website-Nachrichten und Vormerkungen gelten als gelesen, sobald sie einmal auf dem Schirm standen (wie bisher). */
+  const webIds = liste.filter(x => x._typ === 'web').map(x => x._n.id);
+  const vmIds = liste.filter(x => x._typ === 'vm').flatMap(x => x._gr.ids);
+  setTimeout(() => {
+    if(webIds.length) peAlsGelesen('web', webIds).catch(() => {});
+    if(vmIds.length) peAlsGelesen('vm', vmIds).catch(() => {});
+  }, 0);
+}
+
+/* ── Mieter-Mail: „Zuletzt gesendet“ mit Suche und Wichtig ── */
+function tmVerlaufZeichnen(){
+  const box = document.getElementById('tmVerlaufBox'); if(!box) return;
+  const alle = window._tmVerlaufAlle || [];
+  if(!alle.length){ box.innerHTML = ''; return; }
+  const suche = String(window._tmVerlaufSuche || '').trim();
+  const nurWichtig = !!window._tmNurWichtig;
+  let liste = alle;
+  if(nurWichtig) liste = liste.filter(v => v.wichtig);
+  if(suche){
+    const worte = pfNorm(suche).split(/\s+/).filter(Boolean);
+    liste = liste.filter(v => { const h = pfNorm([v.betreff, v.empfaengerName, v.email, (v.cc || []).join(' '), (v.bcc || []).join(' '), v.text].join(' ')); return worte.every(w => h.includes(w)); });
+  }
+  const gefiltert = !!(suche || nurWichtig);
+  const gesamt = liste.length;
+  const zeigen = liste.slice(0, gefiltert ? 200 : (window._tmVerlaufAnzahl || 8));
+  const sucheFeld = document.getElementById('tmVerlaufSuche');
+  const fokus = sucheFeld && document.activeElement === sucheFeld;
+  box.innerHTML = `
+    <div style="margin-top:16px">
+      <div class="f-section-title"><i class="ti ti-history"></i> Zuletzt gesendet</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+        <div class="f" style="flex:1 1 200px;min-width:0;margin:0">
+          <input type="search" id="tmVerlaufSuche" enterkeyhint="search" autocomplete="off" placeholder="Gesendete suchen: Empfänger, Betreff, Text"
+            value="${escAttr(window._tmVerlaufSuche || '')}" oninput="tmVerlaufSucheGeaendert()" aria-label="Gesendete Mails durchsuchen"></div>
+        <button class="btn btn-sm${nurWichtig ? ' btn-primary' : ''}" data-action-click="tmVerlaufNurWichtig"><i class="ti ti-urgent"></i> Nur wichtige${nurWichtig ? ' ✓' : ''}</button>
+      </div>
+      ${gefiltert ? `<div style="font-size:12px;color:var(--ink-40);margin:0 0 6px">${gesamt} ${gesamt === 1 ? 'Treffer' : 'Treffer'}${gesamt > zeigen.length ? ' – die ersten ' + zeigen.length + ' angezeigt' : ''}</div>` : ''}
+      ${zeigen.length ? zeigen.map(v => `
+        <div style="background:var(--white);border:1px solid ${v.wichtig ? 'var(--amber-d,#9a6b00)' : 'var(--ink-10)'};border-radius:10px;padding:10px 12px;margin-bottom:6px;cursor:pointer;display:flex;gap:8px;align-items:flex-start"
+          role="button" tabindex="0" title="Öffnen" data-action-click="tmGesendetOeffnen" data-arg="${escAttr(String(v.id))}">
+          <button class="btn btn-sm" style="padding:2px 6px;flex-shrink:0;${v.wichtig ? 'color:var(--amber-d,#9a6b00)' : 'color:var(--ink-40)'}" data-action-click="tmWichtigUmschalten" data-arg="${escAttr(String(v.id))}"
+            title="${v.wichtig ? 'Markierung „wichtig“ entfernen' : 'Als wichtig markieren'}" aria-label="${v.wichtig ? 'Wichtig entfernen' : 'Als wichtig markieren'}"><i class="ti ti-urgent"></i></button>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:13px;font-weight:600;display:flex;gap:6px;align-items:baseline">
+              <span style="flex:1;min-width:0;overflow-wrap:anywhere">${esc(v.betreff || '(ohne Betreff)')}</span>
+              <i class="ti ti-chevron-right" style="color:var(--ink-40)"></i></div>
+            <div style="font-size:11px;color:var(--ink-40)">an ${esc(v.empfaengerName || v.email || '')}${
+              ((v.cc || []).length || (v.bcc || []).length) ? ' + ' + ((v.cc || []).length + (v.bcc || []).length) + ' Kopie(n)' : ''} · ${v.gesendet ? new Date(v.gesendet).toLocaleString('de-DE') : ''} ${
+              v.status === 'fehler' ? '· <span style="color:#b91c1c">nicht zugestellt</span>'
+              : v.status === 'gesendet_ohne_kopien' ? '· <span style="color:#b91c1c">ohne CC/BCC zugestellt</span>'
+              : (v.status === 'gesendet_ohne_anhaenge'
+                  ? '· <span style="color:#b91c1c">ohne Anhänge zugestellt</span>'
+                  : '· ✓' + ((v.anhaenge && v.anhaenge.length) ? ' <i class="ti ti-paperclip"></i>' + v.anhaenge.length : ''))}</div>
+          </div>
+        </div>`).join('') : '<div style="font-size:12px;color:var(--ink-40);padding:6px 0">Keine Treffer.</div>'}
+      ${!gefiltert && gesamt > zeigen.length ? `<button class="btn btn-sm btn-full" data-action-click="tmVerlaufMehr">
+        <i class="ti ti-chevron-down"></i> Weitere anzeigen (${gesamt - zeigen.length})</button>` : ''}
+    </div>`;
+  if(fokus){ const f = document.getElementById('tmVerlaufSuche'); if(f){ f.focus(); try{ f.setSelectionRange(f.value.length, f.value.length); }catch(_){} } }
+}
+let _tmVerlaufTimer = null;
+function tmVerlaufSucheGeaendert(){
+  const el = document.getElementById('tmVerlaufSuche');
+  window._tmVerlaufSuche = el ? el.value : '';
+  clearTimeout(_tmVerlaufTimer);
+  _tmVerlaufTimer = setTimeout(tmVerlaufZeichnen, 200);
+}
+function tmVerlaufNurWichtig(){ window._tmNurWichtig = !window._tmNurWichtig; tmVerlaufZeichnen(); }
+async function tmWichtigUmschalten(id){
+  const rec = await idbGet('tenant_mails', String(id || '')).catch(() => null);
+  if(!rec){ toast('Eintrag nicht gefunden.'); return; }
+  rec.wichtig = !rec.wichtig;
+  rec.geaendert = now();
+  try{ await idbPut('tenant_mails', rec); }catch(e){ console.warn('Wichtig:', e); toast('Konnte nicht gespeichert werden.'); return; }
+  const l = window._tmVerlaufAlle || [];
+  const i = l.findIndex(x => String(x.id) === String(rec.id));
+  if(i >= 0) l[i] = rec;
+  syncSoon();
+  tmVerlaufZeichnen();
+}
+
+registerActions({ pfVerlaufOeffnen, vmBewerten, pfAuswahlVerschiebenModal, pfAuswahlVerschieben, pfAuswahlAlle, pfAuswahlLeeren,
+  tmWichtigUmschalten, tmVerlaufNurWichtig });
+
 
 /* ── Mietvertrag: Vorbelegung aus der Wohnung ── */
 function mvZahlAus(v){
@@ -27197,32 +27607,8 @@ function nkaEtageKey(m){
    Gezaehlt werden ALLE Mieter des Zeitraums einschliesslich Vormietern, weil
    der Brief das auch tut: wer im Zeitraum gewohnt hat, gehoert in den Teiler. */
 
-/* A515: Kleinreparaturen aus "Reparaturen" (als Kleinreparatur angehakt, dem Mieter
-   zugeordnet, Datum im Zeitraum) rechnet erstelleNKA/erstelleNKALiegenschaft selbst
-   hinzu. Der Dialog zeigte davon nichts - das Feld wirkte, als muesse alles von Hand
-   eingetragen werden. Gleicher Filter wie dort; nur Anzeige. */
-function nkaKrAutoSumme(reps, m, von, bis){
-  const vonDate = von ? new Date(von) : null, bisDate = bis ? new Date(bis) : null;
-  const liste = (reps || []).filter(r => {
-    if(!r || r.kleinreparatur !== true || r.mieterId !== m.id || !r.datum) return false;
-    const rd = new Date(r.datum);
-    if(vonDate && rd < vonDate) return false;
-    if(bisDate && rd > bisDate) return false;
-    return true;
-  });
-  return { n: liste.length, summe: liste.reduce((s, r) => s + (parseFloat(r.kosten) || 0), 0) };
-}
-function nkaKrAutoAnzeigen(liste, von, bis, praefix){
-  for(const m of (liste || [])){
-    const el = document.getElementById(praefix + m.id);
-    if(!el) continue;
-    const r = nkaKrAutoSumme(window._nkaReps, m, von, bis);
-    el.textContent = r.n
-      ? 'Automatisch aus „Reparaturen“: ' + fmtEur(r.summe) + ' (' + r.n + ' Kleinreparatur' + (r.n > 1 ? 'en' : '')
-        + ' im Zeitraum) – wird zum Feld addiert. Hier nur Zusätzliches eintragen.'
-      : 'Keine als Kleinreparatur markierte Reparatur im Zeitraum. Das Feld ist nur für Zusätzliches.';
-  }
-}
+/* A523: nkaKrAutoSumme/nkaKrAutoAnzeigen entfallen - Kleinreparaturen laufen nicht mehr über die NKA,
+   sondern als Kostenerstattung direkt an den Mieter (krAusReparaturAnlegen). */
 
 function nkaDivisorenSetzen(liste, von, bis){
   const alle = liste || window._nkaAlleMieter || [];
@@ -27233,7 +27619,6 @@ function nkaDivisorenSetzen(liste, von, bis){
     we: alle.reduce((s,m)=>s+weMonate(m,von,bis),0),
   };
   nkaLeerInfoZeigen('nkaLeerInfo', [...new Set(alle.map(m=>m.objektId).filter(Boolean))], alle, von, bis);   // A462
-  try{ nkaKrAutoAnzeigen(alle, von, bis, 'nkaKrAuto_'); }catch(e){ console.error('KR-Anzeige:', e && e.message); }   // A515
 }
 
 function nkaSchlInfoText(schl){
@@ -27703,7 +28088,6 @@ async function modalNKA(objektId) {
      Vormieter aus, die der Brief mitzaehlt. Zwei Quellen fuer dieselbe Zahl.
      nkaDivisorenSetzen() wird auch bei jedem Zeitraumwechsel gerufen. */
   window._nkaAlleMieter = mieter;
-  try{ window._nkaReps = await idbGetAll('reparaturen'); }catch(_){ window._nkaReps = []; }   // A515: KR-Anzeige
   nkaDivisorenSetzen(mieter, getNKAZeitraum(objektId).von, getNKAZeitraum(objektId).bis);
 
   // v294 (Nutzerbefund Mindener 23/25): Kostenarten mit perMieterOptIn (aktuell
@@ -27742,12 +28126,9 @@ async function modalNKA(objektId) {
               <input type="text" inputmode="decimal" id="nka_vz_${m.id}" value="${m.nk||''}" data-def="${m.nk||''}" onchange="if(window.nkaDatumChange)nkaDatumChange()"></div>
           </div>
           <div class="f-row">
-            <div class="f"><label for="nka_kr_${m.id}">Kleinreparaturen (€)</label>
-              <input type="text" inputmode="decimal" id="nka_kr_${m.id}" placeholder="0,00"></div>
             <div class="f"><label for="nka_so_${m.id}">Sonstiges (€)</label>
               <input type="text" inputmode="decimal" id="nka_so_${m.id}" placeholder="0,00"></div>
           </div>
-          <div id="nkaKrAuto_${m.id}" style="font-size:10px;color:var(--ink-40);margin:-2px 0 4px"></div>
           ${wmItem ? `<label style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink-60);margin:2px 0 4px;cursor:pointer">
             <input type="checkbox" id="nka_wm_${m.id}" checked style="width:14px;height:14px">
             ${esc(wmItem.name)}
@@ -27809,8 +28190,9 @@ async function modalNKA(objektId) {
     <div id="nkaSigPick"></div>
     </div>
     <div class="f-row" style="margin-top:14px">
-      <button class="btn btn-copper btn-full" onclick="erstelleNKA('${objektId}')">
-        <i class="ti ti-file-type-pdf"></i> Abrechnung erstellen
+      <button class="btn btn-full" onclick="erstelleNKA('${objektId}', null, {entwurf:true})" title="Werte speichern und als Entwurf ansehen – nichts wird abgelegt"><i class="ti ti-eye"></i> Speichern &amp; Entwurf anzeigen</button>
+      <button class="btn btn-copper btn-full" onclick="erstelleNKA('${objektId}')" title="Abrechnung ins Archiv und in die Mieterakten legen und drucken">
+        <i class="ti ti-file-type-pdf"></i> Final erstellen &amp; drucken
       </button>
       <button class="btn btn-full" onclick="nkaAbbrechen('${objektId}')">Abbrechen</button>
     </div>`,
@@ -27948,7 +28330,8 @@ async function nkaGewaehlteSignaturen(){
   return out;
 }
 
-async function erstelleNKA(objektId, korrektur) {
+async function erstelleNKA(objektId, korrektur, opts) {
+  const entwurf = !!(opts && opts.entwurf);   // A523: Vorschau ohne Archiv und Ablage
   const obj     = getObj(objektId);
   const vorlage = getNKAVorlage(objektId);
   if (!vorlage) return;
@@ -28044,34 +28427,11 @@ async function erstelleNKA(objektId, korrektur) {
   if(nkaPruefAbbrechen(mieter, von, bis)) return;   // A489
 
   // Reparaturen im Abrechnungszeitraum laden
-  const alleReps = await idbGetAll('reparaturen');
-  const vonDate = von ? new Date(von) : null;
-  const bisDate = bis ? new Date(bis) : null;
-
-  // Vorauszahlung, KR, Sonstiges, Bemerkung pro Mieter
+  // Vorauszahlung, Sonstiges, Bemerkung pro Mieter (A523: ohne KR)
   const mieterExtras = {};
   for (const m of mieter) {
-    // Manuelle KR aus Formular
-    let krManual = parseBetrag(document.getElementById('nka_kr_'+m.id)?.value);
-    // Automatische KR aus Reparaturen im Zeitraum
-    /* v323: Bis v322 lief JEDE mieterbezogene Reparatur mit Kosten in die
-       Kleinreparatur-Position - unabhaengig davon, ob sie ueberhaupt unter die
-       Klausel faellt. Ab jetzt zaehlt nur, was ausdruecklich als
-       Kleinreparatur angehakt wurde (§ 535 Abs. 1 S. 2 BGB: Instandhaltung ist
-       Vermietersache; die Klausel ist die eng auszulegende Ausnahme).
-       Bestandsdaten hat die Migration ausstattungMigration() auf
-       kleinreparatur:true gesetzt, damit sich an bereits erstellten
-       Abrechnungen nichts aendert. */
-    const repsImZeitraum = alleReps.filter(r=>{
-      if (r.kleinreparatur !== true) return false;
-      if (r.mieterId !== m.id) return false;
-      if (!r.datum) return false;
-      const rd = new Date(r.datum);
-      if (vonDate && rd < vonDate) return false;
-      if (bisDate && rd > bisDate) return false;
-      return true;
-    });
-    const krAuto = repsImZeitraum.reduce((s,r)=>s+(parseFloat(r.kosten)||0),0);
+    /* A523: Kleinreparaturen nicht mehr in der NKA - sie gehen als Kostenerstattung direkt an den Mieter. */
+    const krManual = 0, krAuto = 0, repsImZeitraum = [];
     // v294: Waschmaschine - nur wenn für diesen Mieter angehakt (Checkbox
     // existiert nur, wenn die Vorlage eine perMieterOptIn-Kostenart hat)
     const wmCb = document.getElementById('nka_wm_'+m.id);
@@ -28419,7 +28779,7 @@ async function erstelleNKA(objektId, korrektur) {
 
   // NKA im Archiv speichern
   const archivEntry = {
-    id: korrektur?.originalId || uid(),
+    id: korrektur?.originalId || (await nkaArchivIdFuer({ objektId, von, bis })) || uid(),   // A523: je Zeitraum ein Eintrag
     objektId, objektName: obj?.name||'',
     jahr, von, bis,
     erstellt: now(), ersteller: CU?.name||'',
@@ -28436,10 +28796,10 @@ async function erstelleNKA(objektId, korrektur) {
     })),
     kostenPositionen: nkaPositionen,
   };
-  await idbPut('nka_archiv', archivEntry);
+  if(!entwurf) await idbPut('nka_archiv', archivEntry);   // A523
   clearTimeout(window._syncTimer);
   window._syncTimer = setTimeout(()=>syncToOneDrive(), 3000);
-  toast(korrektur?'Korrektur gespeichert und wird gedruckt…':'NKA gespeichert und wird gedruckt...');
+  toast(entwurf ? 'Entwurf – Werte gespeichert, nichts abgelegt' : (korrektur?'Korrektur gespeichert und wird gedruckt…':'NKA gespeichert und wird gedruckt...'));
 
   const nkaHtml = `<!DOCTYPE html><html lang="de"><head><meta charset="UTF-8">
 <title>Nebenkostenabrechnung ${jahr} – ${obj?.name}</title>
@@ -28559,6 +28919,7 @@ ${briefeHTML}
      wird nichts geraten: dann bleibt es beim Gesamtdokument und der Fall wird
      protokolliert, damit er auffaellt statt still zu misslingen. */
   const nkaNichtAbgelegt = [];
+  if(!entwurf){   // A523: der Entwurf legt nichts in Akten oder Archiv
   for (const {m} of mieterErgebnisse) {
     const einzel = nkaEinzeldokument(nkaHtml, briefeJeMieter[m.id]);
     /* v373: KEIN Rueckfall auf das Gesamtdokument. */
@@ -28580,9 +28941,10 @@ ${briefeHTML}
   });
 
   if(nkaNichtAbgelegt.length) nkaAblageFehlerMelden(nkaNichtAbgelegt);
+  }
 
   // PDF-Fenster öffnen
-  druckHTML(nkaHtml);
+  druckHTML(entwurf ? nkaEntwurfHtml(nkaHtml) : nkaHtml);
 }
 
 /* v366 (F8): Meldung ueber Kostenarten, deren Verteilerschluessel der
@@ -28822,7 +29184,6 @@ async function modalNKALiegenschaft(lgId){
   const defJahr=Math.max(2025, cy-1);
   const von0=defJahr+'-01-01', bis0=defJahr+'-12-31';
   const mieter=await ladeLgMieter(lgId, von0, bis0);
-  try{ window._nkaReps = await idbGetAll('reparaturen'); }catch(_){ window._nkaReps = []; }   // A515: KR-Anzeige
 
   // Heizung/Einzeln-Block (je Mieter) – analog Ruhrtalstr.
   const heizBlock = vorlage.kosten.filter(k=>k.schluessel==='einzeln').map(k=>`
@@ -28844,10 +29205,8 @@ async function modalNKALiegenschaft(lgId){
           <div class="f"><label for="nkaLg_vz_${m.id}">NK-Vorauszahlung (€/Mon.)</label><input type="text" inputmode="decimal" id="nkaLg_vz_${m.id}" value="${m.nk||''}"></div>
         </div>
         <div class="f-row">
-          <div class="f"><label for="nkaLg_kr_${m.id}">Kleinreparaturen (€)</label><input type="text" inputmode="decimal" id="nkaLg_kr_${m.id}" placeholder="0,00"></div>
           <div class="f"><label for="nkaLg_so_${m.id}">Sonstiges (€)</label><input type="text" inputmode="decimal" id="nkaLg_so_${m.id}" placeholder="0,00"></div>
         </div>
-        <div id="nkaLgKrAuto_${m.id}" style="font-size:10px;color:var(--ink-40);margin:-2px 0 4px"></div>
         <div class="f" style="margin-top:4px">
           <textarea spellcheck="true" lang="de" id="nkaLg_bem_${m.id}" placeholder="Bemerkung für diesen Mieter (erscheint im Brief)..."
             style="width:100%;padding:6px 8px;border:1.5px solid var(--ink-10);border-radius:6px;font-size:12px;font-family:var(--font);resize:vertical;min-height:44px"></textarea>
@@ -28904,7 +29263,8 @@ async function modalNKALiegenschaft(lgId){
     <div id="nkaLgSigPick"></div>
     </div>
     <div class="f-row" style="margin-top:14px">
-      <button class="btn btn-copper btn-full" onclick="erstelleNKALiegenschaft('${lgId}')"><i class="ti ti-file-type-pdf"></i> Abrechnung erstellen</button>
+      <button class="btn btn-full" onclick="erstelleNKALiegenschaft('${lgId}', null, {entwurf:true})" title="Werte speichern und als Entwurf ansehen – nichts wird abgelegt"><i class="ti ti-eye"></i> Speichern &amp; Entwurf anzeigen</button>
+      <button class="btn btn-copper btn-full" onclick="erstelleNKALiegenschaft('${lgId}')" title="Abrechnung ins Archiv und in die Mieterakten legen und drucken"><i class="ti ti-file-type-pdf"></i> Final erstellen &amp; drucken</button>
       <button class="btn btn-full" onclick="nkaLgAbbrechen('${lgId}')">Abbrechen</button>
     </div>`);
 
@@ -28964,7 +29324,6 @@ function nkaLgUpdateWohnmonate(){
     const mTmp={...m, einzugISO:ein, auszugISO:aus, einzug:ein, auszug:aus};
     const wm=wohnMonate(mTmp,von,bis);
     el.textContent=' · '+wm+'/'+n+' Mon.'+(wm===0?' – nicht in dieser Abrechnung':(wm!==n?' (anteilig)':''));   // A516
-    try{ nkaKrAutoAnzeigen([m], von, bis, 'nkaLgKrAuto_'); }catch(_){}   // A515
     const card=document.getElementById('nkaLgCard_'+m.id);
     if(card && wm===0) card.style.opacity='0.45';   // A516
     else if(card) card.style.opacity='';
@@ -29186,7 +29545,8 @@ function nkaLgBuchUebernehmen(){
   toast(n+' Kostenfeld(er) befüllt'+(ueberschrieben?' ('+ueberschrieben+' Wert(e) ersetzt)':'')+(ohneZiel?' – '+ohneZiel+' Zeile(n) ohne Ziel übersprungen':''));
 }
 
-async function erstelleNKALiegenschaft(lgId, korrektur){
+async function erstelleNKALiegenschaft(lgId, korrektur, opts){
+  const entwurf = !!(opts && opts.entwurf);   // A523
   if (!istVerwalter()){ toast('Nur für Admins'); return; }
   const vorlage=getNKALgVorlage(lgId);
   if(!vorlage) return;
@@ -29260,24 +29620,12 @@ async function erstelleNKALiegenschaft(lgId, korrektur){
   if(nkaDeckungAbbrechen(_deckung)) return;   // A488 (SP-30)
   if(nkaPruefAbbrechen(mieter, von, bis)) return;   // A489
 
-  // Reparaturen im Zeitraum (für automatische Kleinreparaturen)
-  const alleReps=await idbGetAll('reparaturen');
-  const vonDate=von?new Date(von):null, bisDate=bis?new Date(bis):null;
 
   // Extras je Mieter
   const mieterExtras={};
   for(const m of mieter){
-    const krManual=parseBetrag(document.getElementById('nkaLg_kr_'+m.id)?.value);
-    /* v323: siehe erstelleNKA - nur angehakte Kleinreparaturen. */
-    const repsImZeitraum=alleReps.filter(r=>{
-      if (r.kleinreparatur !== true) return false;
-      if(r.mieterId!==m.id||!r.datum) return false;
-      const rd=new Date(r.datum);
-      if(vonDate&&rd<vonDate) return false;
-      if(bisDate&&rd>bisDate) return false;
-      return true;
-    });
-    const krAuto=repsImZeitraum.reduce((s,r)=>s+(parseFloat(r.kosten)||0),0);
+    /* A523: Kleinreparaturen nicht mehr in der NKA (siehe erstelleNKA). */
+    const krManual=0, krAuto=0, repsImZeitraum=[];
     mieterExtras[m.id]={
       vz: parseBetrag(document.getElementById('nkaLg_vz_'+m.id)?.value)||(parseFloat(m.nk)||0),
       kr: krManual+krAuto, krManual, krAuto, repsImZeitraum,
@@ -29605,7 +29953,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur){
   // Archiv-Eintrag (ein Eintrag je Liegenschaft+Zeitraum)
   const bkDeck=getBriefkopf(lg.objektIds[0]);
   const archivEntry={
-    id: korrektur?.originalId || uid(),
+    id: korrektur?.originalId || (await nkaArchivIdFuer({ lgId, von, bis })) || uid(),   // A523
     lgId, objektId: lg.objektIds[0], objektName: vorlage.label,
     istLiegenschaft:true,
     jahr, von, bis,
@@ -29626,7 +29974,6 @@ async function erstelleNKALiegenschaft(lgId, korrektur){
     heizBetraege: heizId?Object.fromEntries(mieter.map(m=>[m.id, document.getElementById('nkaLg_'+heizId+'_'+m.id)?.value||''])):{},
     mieterFelder: Object.fromEntries(mieter.map(m=>[m.id,{
       vz: document.getElementById('nkaLg_vz_'+m.id)?.value||'',
-      kr: document.getElementById('nkaLg_kr_'+m.id)?.value||'',
       so: document.getElementById('nkaLg_so_'+m.id)?.value||'',
       bem: document.getElementById('nkaLg_bem_'+m.id)?.value||'',
       ein: document.getElementById('nkaLg_ein_'+m.id)?.value||'',
@@ -29637,7 +29984,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur){
       gesamt, vzJahres, diff, bemerkung:ex.bem||'',
     })),
   };
-  await idbPut('nka_archiv', archivEntry);
+  if(!entwurf) await idbPut('nka_archiv', archivEntry);   // A523
   clearTimeout(window._syncTimer);
   window._syncTimer=setTimeout(()=>syncToOneDrive(),3000);
 
@@ -29722,6 +30069,7 @@ ${briefeHTML}
 
   /* v349: siehe Objektpfad - je Mieter nur der eigene Brief. */
   const nkaNichtAbgelegt = [];
+  if(!entwurf){   // A523
   for(const {m} of mieterErgebnisse){
     const einzel = nkaEinzeldokument(nkaHtml, briefeJeMieter[m.id]);
     /* v373: KEIN Rueckfall auf das Gesamtdokument. */
@@ -29746,8 +30094,9 @@ ${briefeHTML}
     html: nkaHtml
   });
   closeModal();
-  toast(korrektur?'Korrektur gespeichert und wird gedruckt…':'NKA gespeichert und wird gedruckt…');
-  druckHTML(nkaHtml);
+  }
+  toast(entwurf ? 'Entwurf – Werte gespeichert, nichts abgelegt' : (korrektur?'Korrektur gespeichert und wird gedruckt…':'NKA gespeichert und wird gedruckt…'));
+  druckHTML(entwurf ? nkaEntwurfHtml(nkaHtml) : nkaHtml);
   if(nkaNichtAbgelegt.length) nkaAblageFehlerMelden(nkaNichtAbgelegt);
 }
 
@@ -34266,13 +34615,22 @@ async function oeffneNKAGesamt(nkaId){
 }
 
 async function deleteNKA(id) {
-  if (!confirm('NKA-Eintrag wirklich löschen?')) return;
+  /* A523: mit der Abrechnung auch ihre abgelegten Dokumente löschen - die Einzelabrechnungen
+     in den Mieterakten und die Gesamtaufstellung (deterministische Ids, siehe mieterDokumentId/nkaGesamtId). */
+  const nka = await idbGet('nka_archiv', id).catch(() => null);
+  const kandidaten = nka ? [...(nka.mieterErgebnisse || []).map(e => mieterDokumentId('nka', e.mieterId, nka.von, nka.bis)), nkaGesamtId(nka.objektId, nka.von, nka.bis)] : [];
+  const vorhanden = [];
+  for (const d of [...new Set(kandidaten)]) { if (d && await idbGet('dokumente', d).catch(() => null)) vorhanden.push(d); }
+  if (!confirm('NKA-Eintrag wirklich löschen?' + (vorhanden.length
+      ? '\n\nDabei werden auch ' + vorhanden.length + ' abgelegte Dokument(e) gelöscht: die Einzelabrechnungen in den Mieterakten und die Gesamtaufstellung.' : ''))) return;
+  let fehler = 0;
+  for (const d of vorhanden) { try { await deleteMitTombstone('dokumente', d); } catch (e) { fehler++; console.warn('NKA-Dokument löschen:', d, e && e.message); } }
   await deleteMitTombstone('nka_archiv', id);
   clearTimeout(window._syncTimer);
   window._syncTimer = setTimeout(()=>syncToOneDrive(), 3000);
   const el = document.getElementById('objTabContent');
   if (el && currentObjId) await renderNKAArchiv(el, currentObjId);
-  toast('NKA gelöscht');
+  toast('NKA gelöscht' + (vorhanden.length ? ' · ' + (vorhanden.length - fehler) + ' Dokument(e) entfernt' : '') + (fehler ? ' · ' + fehler + ' nicht' : ''));
 }
 
 // Nachträgliche Korrektur einer fertigen Abrechnung (alle Objekte).
@@ -34325,7 +34683,7 @@ async function starteNKAKorrektur(nkaId){
     const heizId=(vorlage?.kosten.find(k=>k.schluessel==='einzeln')||{}).id;
     if(heizId) Object.entries(nka.heizBetraege||{}).forEach(([mid,v])=>setVal('nkaLg_'+heizId+'_'+mid, v));
     Object.entries(nka.mieterFelder||{}).forEach(([mid,f])=>{
-      setVal('nkaLg_vz_'+mid, f.vz); setVal('nkaLg_kr_'+mid, f.kr); setVal('nkaLg_so_'+mid, f.so);
+      setVal('nkaLg_vz_'+mid, f.vz); setVal('nkaLg_so_'+mid, f.so);
       const bem=document.getElementById('nkaLg_bem_'+mid); if(bem&&f.bem!=null) bem.value=f.bem;
       setVal('nkaLg_ein_'+mid, f.ein); setVal('nkaLg_aus_'+mid, f.aus);
     });
@@ -34337,7 +34695,7 @@ async function starteNKAKorrektur(nkaId){
       const btn=wrap.parentElement.querySelector('button.btn-copper[onclick^="erstelleNKALiegenschaft"]');
       if(btn) btn.setAttribute('onclick', `erstelleNKALiegenschaft('${nka.lgId}', window._nkaKorrektur)`);
     }
-    toast('Werte geladen – bitte korrigieren und „Abrechnung erstellen“');
+    toast('Werte geladen – bitte korrigieren und „Final erstellen & drucken“');
   } else {
     // Objektbasierte NKA: Maske öffnen; Zwischenstände werden über nkaLoadPositionen
     // wiederhergestellt. Hinweis: gespeicherte Beträge müssen ggf. neu eingegeben werden.
@@ -34348,7 +34706,7 @@ async function starteNKAKorrektur(nkaId){
     // Erstellen-Button auf Korrektur umbiegen
     const btn=document.querySelector('button.btn-copper[onclick^="erstelleNKA("]');
     if(btn) btn.setAttribute('onclick', `erstelleNKA('${nka.objektId}', window._nkaKorrektur)`);
-    toast('Bitte Werte prüfen/korrigieren und „Abrechnung erstellen“');
+    toast('Bitte Werte prüfen/korrigieren und „Final erstellen & drucken“');
   }
 }
 
@@ -37302,7 +37660,7 @@ registerActions({ peWichtigUmschalten, peWiedervorlageModal, peWiedervorlageSpei
                   saWiederherstellen, saEndgueltigLoeschen });   // A442
 registerActions({ saAblehnen, bwLoeschen, bwSuche });   // A444
 registerActions({ aushangVorschlaegeNeu });   // A446
-registerActions({ vormerkungenUmschalten, vormerkungErledigen, vormerkungLinkSenden, websiteNachrichtAntworten });   // A435
+registerActions({ vormerkungErledigen, vormerkungLinkSenden, websiteNachrichtAntworten });   // A435 (A522: vormerkungenUmschalten entfallen)
 
 /* Vorschlaege zur Bestaetigung. Angelegt wird als BEWOHNER, nicht als
    Vertragspartei - alles andere waere eine Aussage ueber den Mietvertrag,
@@ -38519,6 +38877,7 @@ async function ausstattungFormular(r){
     <label class="chk" style="display:flex;gap:8px;align-items:flex-start;margin:8px 0">
       <input type="checkbox" id="ausKr"${r.kleinreparatur?' checked':''}>
       <span>Als <b>Kleinreparatur</b> dem Mieter berechnen
+        <span style="display:block;font-size:11px;color:var(--ink-60)">Beim Speichern entsteht die Rechnung an den Mieter (Brief in seiner Akte, Hinweis zum Ausdrucken im Dashboard) – nicht mehr über die Nebenkostenabrechnung.</span>
         <span id="ausKrHinweis" style="display:block;font-size:11px;color:var(--ink-40)"></span></span></label>
     <div class="f"><label>Fotos</label>
       <input type="file" id="ausFotos" accept="image/*" multiple onchange="ausstattungFotosWaehlen(this)">
@@ -38605,7 +38964,7 @@ async function ausstattungSpeichern(){
   const alt = id ? (await idbGet('reparaturen', id).catch(()=>null)) : null;
   const fotos = await ausstattungFotosSichern(window._ausstattungFotos || [], objektId, weNr);
 
-  await idbPut('reparaturen', Object.assign({}, alt || {}, {
+  const repRec = Object.assign({}, alt || {}, {
     id: id || uid(),
     type: 'austausch',
     objektId, weNr,
@@ -38623,12 +38982,25 @@ async function ausstattungSpeichern(){
     erstellt: (alt && alt.erstellt) || now(),
     geaendert: now(),
     ersteller: (alt && alt.ersteller) || CU?.name || '',
-  }));
+  });
+  await idbPut('reparaturen', repRec);
+  /* A523: Kleinreparatur -> Kostenerstattung + Brief an den Mieter (einmalig je Reparatur). */
+  let krMeldung = '';
+  if(repRec.kleinreparatur === true && !repRec.krId){
+    try{
+      const k = await krAusReparaturAnlegen(repRec);
+      if(k.ok){
+        repRec.krId = k.kr.id; repRec.krBriefId = k.brief.id;
+        await idbPut('reparaturen', repRec);
+        krMeldung = ' · Rechnung an den Mieter angelegt (' + fmtEur(k.betrag) + (k.gekuerzt ? ', auf die Jahresgrenze gekürzt' : '') + ') – zum Ausdrucken im Dashboard';
+      } else if(k.grund) krMeldung = ' · Keine Rechnung an den Mieter: ' + k.grund;
+    }catch(e){ console.warn('Kleinreparatur-Rechnung:', e); krMeldung = ' · Die Rechnung an den Mieter konnte nicht angelegt werden.'; }
+  }
   window._ausstattungFotos = [];
   closeModal();
   clearTimeout(window._syncTimer);
   window._syncTimer = setTimeout(()=>syncToOneDrive(), 3000);
-  toast('Gespeichert ✓');
+  toast('Gespeichert ✓' + krMeldung, krMeldung ? 9000 : undefined);
   await modalAusstattung(objektId, weNr);
 }
 registerActions({ ausstattungSpeichern });
@@ -40907,7 +41279,10 @@ function mieterFormHTML(obj, m={}) {
       <i class="ti ti-user-plus"></i> Person hinzufügen
     </button>
     <div style="border-top:1px solid var(--ink-10);margin:4px 0 10px;padding-top:10px">
-      <div style="font-size:12px;font-weight:600;color:var(--ink-60);margin-bottom:6px"><i class="ti ti-heart-handshake"></i> Pflege-/Zusatzkontakt (optional)</div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--ink-60);margin-bottom:6px;cursor:pointer">
+        <input type="checkbox" id="zkAn" style="width:16px;height:16px" data-action-change="zkUmschalten"${(m.zusatzkontakt && (m.zusatzkontakt.name || m.zusatzkontakt.telefon || m.zusatzkontakt.email || m.zusatzkontakt.rolle)) ? ' checked' : ''}>
+        <i class="ti ti-heart-handshake"></i> Pflege-/Zusatzkontakt</label>
+      <div id="zkFelder"${(m.zusatzkontakt && (m.zusatzkontakt.name || m.zusatzkontakt.telefon || m.zusatzkontakt.email || m.zusatzkontakt.rolle)) ? '' : ' style="display:none"'}>
       <div class="f-row" style="margin-bottom:6px">
         <div class="f"><label style="font-size:10px" for="zkName">Name</label>
           <input type="text" id="zkName" value="${esc(m.zusatzkontakt?.name||'')}" spellcheck="true" lang="de" style="font-size:12px" placeholder="z. B. Tochter, Betreuer"></div>
@@ -40919,6 +41294,7 @@ function mieterFormHTML(obj, m={}) {
           <input type="tel" id="zkTel" value="${esc(m.zusatzkontakt?.telefon||'')}" style="font-size:12px"></div>
         <div class="f"><label style="font-size:10px" for="zkMail">E-Mail</label>
           <input type="email" id="zkMail" value="${esc(m.zusatzkontakt?.email||'')}" style="font-size:12px"></div>
+      </div>
       </div>
     </div>
     <div class="f-row">
@@ -61078,6 +61454,18 @@ async function krBriefErzeugen(abrId){
   const m = await idbGet('mieter', r.mieterId).catch(()=>null);
   if(!m){ toast('Mieter nicht gefunden'); return; }
 
+  const rec = krBriefDatensatz(r, m);   // A523
+  try{ await idbPut('brief_entwuerfe', rec); }
+  catch(e){ console.warn('KR-Brief:', e); toast('Entwurf konnte nicht angelegt werden.', 6000); return; }
+  toast('Briefentwurf angelegt ✓');
+  closeModal();
+  modalBrief(r.mieterId, r.objektId||'', rec.id);
+}
+
+/* A523: Brief einer Kostenerstattung als Datensatz - von krBriefErzeugen (Knopf) und
+   krAusReparaturAnlegen (Automatik) gemeinsam genutzt. */
+function krBriefDatensatz(r, m){
+  const art = r.art || 'kleinreparatur';
   const frist = new Date(Date.now() + 14*86400000).toISOString().slice(0,10);
   const wo = [r.kategorie, r.anlass].filter(Boolean).join(' – ');
   let betreff, text;
@@ -61114,11 +61502,7 @@ async function krBriefErzeugen(abrId){
     krId: r.id,                       // Verknuepfung -> Aufstellung im Druck
     erstellt: nowIso(), erstelltVon: CU?.id || '', versendetAm: '', geaendert: nowIso()
   };
-  try{ await idbPut('brief_entwuerfe', rec); }
-  catch(e){ console.warn('KR-Brief:', e); toast('Entwurf konnte nicht angelegt werden.', 6000); return; }
-  toast('Briefentwurf angelegt ✓');
-  closeModal();
-  modalBrief(r.mieterId, r.objektId||'', rec.id);
+  return rec;
 }
 
 /* Aufstellung als Tabelle fuer den Druck. Reine Ausgabe, keine Berechnung -
@@ -62951,7 +63335,9 @@ const EINMALIG_AKTIONEN = [
   /* A433: laedt Anhaenge nach - ein zweiter Tap haengte sie doppelt an. */
   'tmGesendetWeiterleiten',
   /* A435: Serveraufruf - ein zweiter Tap wuerde dieselbe Gruppe zweimal setzen. */
-  'vormerkungErledigen'
+  'vormerkungErledigen',
+  /* A522: Sammel-Verschieben - ein zweiter Tap wuerde jede Mail zweimal senden. */
+  'pfAuswahlVerschieben'
 ];
 
 /* Erst nach dem Laden umhuellen: window.<name> existiert durch Hoisting zwar
