@@ -1488,7 +1488,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=39;   // A398: +kr_abrechnungen · A466: +excel_cache
-const APP_VERSION = '2026-12-02-A523';
+const APP_VERSION = '2026-12-03-A524';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -24684,7 +24684,7 @@ let _eingangWartenGemeldet = false;   // A449: Hinweis "Sprachbenutzer fehlt" nu
 async function eingangAbholen(key){
   if(_eingangLaeuft || !key || !istVerwalter()) return { auf:0, ter:0, auftr:0, mng:0, lag:0 };
   _eingangLaeuft = true;
-  const erg = { auf:0, ter:0, auftr:0, mng:0, lag:0, vers:0, dok:0, rech:0, post:0 };   // A512: post   // A456: mng, A470: lag, A473: vers, A475: dok, A479: rech
+  const erg = { auf:0, ter:0, auftr:0, mng:0, lag:0, vers:0, dok:0, rech:0, post:0, kaut:0 };   // A524: kaut   // A512: post   // A456: mng, A470: lag, A473: vers, A475: dok, A479: rech
   const hinweise = [];
   try{
     /* A449: ?arten=alle holt auch Auftraege (erledigt, stempel). Ohne den Zusatz
@@ -24699,7 +24699,7 @@ async function eingangAbholen(key){
     /* A482: &bezahlt=1 - B24 liefert „rechnung_bezahlt“ nur an eine App, die es ausfuehrt. */
     /* A511: &papier=1 - B28 liefert Papierrechnungen (rechnung_anlegen) nur an eine App, die sie anlegt. */
     /* A512: &posten=1 - B29 liefert Posten der Monatsübersicht (finanzposten_anlegen) nur an eine App, die sie eintraegt. */
-    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1', { headers:{ 'x-functions-key':key } });
+    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1', { headers:{ 'x-functions-key':key } });
     if(!r || !r.ok) return erg;
     const liste = await r.json().catch(() => []);
     if(!Array.isArray(liste) || !liste.length) return erg;
@@ -24753,6 +24753,14 @@ async function eingangAbholen(key){
         if(a.warten) continue;   // A513: Rechnung noch nicht da - bleibt im Eingangsfach, naechster Versuch
         erledigt.push(e.id); ergebnisse[e.id] = a.text;
         if(a.ok && !a.schon) erg.auftr++; else if(!a.ok) hinweise.push('Claude-Auftrag ' + a.text);
+        continue;
+      }
+      if(e && e.art === 'kaution'){   // A524 (B32)
+        let a;
+        try{ a = await eingangKaution(e); }
+        catch(err){ console.warn('Claude-Kaution:', err && err.message); continue; }   // nicht abhaken - naechster Versuch
+        erledigt.push(e.id); ergebnisse[e.id] = a.text;
+        if(a.ok && !a.schon) erg.kaut++; else if(!a.ok) hinweise.push('Claude-Kaution ' + a.text);
         continue;
       }
       if(e && e.art === 'finanzposten'){   // A512 (B29)
@@ -24814,7 +24822,7 @@ async function eingangAbholen(key){
         if(!q || !q.ok) console.warn('Claude-Eingang: Abhaken fehlgeschlagen (' + (q ? q.status : '-') + ')');
       }catch(err){ console.warn('Claude-Eingang abhaken:', err); }
     }
-    if(erg.auf || erg.ter || erg.auftr || erg.mng || erg.lag || erg.vers || erg.dok || erg.rech || erg.post){
+    if(erg.auf || erg.ter || erg.auftr || erg.mng || erg.lag || erg.vers || erg.dok || erg.rech || erg.post || erg.kaut){   // A524: kaut
       syncSoon();
       const t = [];
       if(erg.auf) t.push(erg.auf + (erg.auf === 1 ? ' To Do' : ' To Dos'));
@@ -24825,6 +24833,7 @@ async function eingangAbholen(key){
       if(erg.dok) t.push(erg.dok + (erg.dok === 1 ? ' Dokument' : ' Dokumente'));   // A475
       if(erg.rech) t.push(erg.rech + (erg.rech === 1 ? ' Rechnung' : ' Rechnungen'));   // A479
       if(erg.post) t.push(erg.post + (erg.post === 1 ? ' Posten' : ' Posten') + ' für die Monatsübersicht');   // A512
+      if(erg.kaut) t.push(erg.kaut + (erg.kaut === 1 ? ' Kaution' : ' Kautionen'));   // A524
       if(erg.auftr) t.push(erg.auftr + (erg.auftr === 1 ? ' Auftrag' : ' Aufträge'));
       toast('Von Claude übernommen: ' + t.join(' und ') + ' ✓', 5000);
       try{
@@ -59848,6 +59857,61 @@ async function eingangFinanzPosten(e){
   const summe = finRund(ziele.reduce((s, z) => s + z.betrag, 0));
   return { ok:true, text:'eingetragen: „' + name + '“, ' + fmtEur(summe) + ' im Monat' + (ziele.length > 1 ? ' auf ' + ziele.length + ' Häuser' : (ziele[0].obj ? ', ' + ziele[0].obj.name : ''))
     + (akt ? ' (' + neu + ' neu, ' + akt + ' aktualisiert)' : '') };
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   A524 (03.12.2026) – Kaution über Claude eintragen oder berichtigen (Backend B32, kaution_eintragen)
+   Eingang art 'kaution' (nur mit &kaution=1): { objekt, wohnung, betrag, kautionArt, kautionStatus, datum?, bank?, notiz?, quelle,
+   ueberschreiben?, grenzeBestaetigt? }. Ziel ist der aktuelle Mieter der WE (wie kautionAktuelleMieter: kein Vormieter, kein
+   künftiger Mieter, kein Leerstand, kein TG-Mieter). Ganz oder gar nicht, Ergebnis an Claude:
+   - Haus/WE unbekannt, kein oder mehr als ein aktueller Mieter -> nichts eingetragen.
+   - Schon eine abweichende Kaution erfasst (oder Ratenzahlung) und nicht ueberschreiben -> nichts eingetragen.
+   - Über 3 Nettokaltmieten (kautionBefundVon) und nicht grenzeBestaetigt -> nichts eingetragen.
+   Geschrieben wird wie saveKaution: kautionDetail (art, status, betrag, eingang, kontoBank) und Altfeld m.kaution. Raten und
+   Bewegungen bleiben unberührt. Quelle und Notiz kommen als eigene Zeile in kd.notiz; kd.claudeEingang = Eingangs-ID
+   (ist sie schon gesetzt, gilt der Eintrag als übernommen).
+   ═══════════════════════════════════════════════════════════════════════ */
+async function eingangKaution(e){
+  const sauber = (v, n) => String(v || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
+  const betrag = rc(Math.abs(parseBetrag(e.betrag) || 0));
+  const we = sauber(e.wohnung, 20);
+  if(!e.id || !e.objekt || !we || !(betrag > 0) || betrag > 100000) return { ok:false, text:'nicht übernommen: Angaben unvollständig' };
+  const art = KAUTION_ARTEN.some(x => x.val === e.kautionArt) && e.kautionArt !== 'raten' ? e.kautionArt : 'bar';
+  const status = KAUTION_STATUS.some(x => x.val === e.kautionStatus) ? e.kautionStatus : 'vollstaendig';
+  const datum = /^\d{4}-\d{2}-\d{2}$/.test(String(e.datum || '')) ? e.datum : '';
+  const mieterAlle = await idbGetAll('mieter').catch(() => []);
+  if(mieterAlle.some(m => m && m.kautionDetail && m.kautionDetail.claudeEingang === e.id)) return { ok:true, schon:true, text:'bereits eingetragen' };
+  const obj = eingangObjektFinden(e.objekt);
+  if(!obj) return { ok:false, text:'nicht übernommen: Haus „' + sauber(e.objekt, 80) + '“ nicht erkannt' };
+  if(typeof darfObjekt === 'function' && !darfObjekt(obj.id)) return { ok:false, text:'nicht übernommen: kein Zugriff auf ' + obj.name };
+  const ziel = obj.name + ' WE ' + we;
+  const aktive = mieterAlle.filter(m => m && !m._deleted && m.objektId === obj.id && String(m.weNr || '').trim() === we
+    && !m._vormieter && !m._zukuenftig && !m.leerstand && !m._tgMieter);
+  if(!aktive.length) return { ok:false, text:'nicht übernommen: ' + ziel + ' hat keinen aktuellen Mieter' };
+  if(aktive.length > 1) return { ok:false, text:'nicht übernommen: ' + ziel + ' hat mehrere aktuelle Mieter-Akten – bitte in der App eintragen' };
+  const m = aktive[0];
+  const kd = kautionDetailVon(m);
+  const vorher = kautionBefundVon(m);
+  const abweichend = vorher.kaution > 0 && Math.abs(vorher.kaution - betrag) > 0.004;
+  if(!e.ueberschreiben && (abweichend || (kd.art === 'raten' && (kd.raten || []).length)))
+    return { ok:false, text:'nicht übernommen: für ' + ziel + ' ist schon ' + (kd.art === 'raten' ? 'eine Ratenzahlung' : 'eine Kaution von ' + fmtEur(vorher.kaution)) + ' erfasst – nur mit Bestätigung ersetzen' };
+  const probe = kautionBefundVon(Object.assign({}, m, { kautionDetail:Object.assign({}, kd, { art, betrag }), kaution:betrag }));
+  if(probe.befunde.includes('zu_hoch') && !e.grenzeBestaetigt)
+    return { ok:false, text:'nicht übernommen: ' + fmtEur(betrag) + ' liegt über 3 Kaltmieten (' + fmtEur(probe.grenze) + ') für ' + ziel };
+  const zeile = 'Claude ' + today().split('-').reverse().join('.') + ': ' + fmtEur(betrag)
+    + (abweichend ? ' (vorher ' + fmtEur(vorher.kaution) + ')' : '') + ' – Quelle: ' + (sauber(e.quelle, 200) || 'ohne Angabe')
+    + (e.notiz ? '; ' + sauber(e.notiz, 300) : '');
+  kd.art = art; kd.status = status; kd.betrag = betrag;
+  if(datum) kd.eingang = datum;
+  if(e.bank) kd.kontoBank = sauber(e.bank, 80);
+  kd.notiz = [kd.notiz || '', zeile].filter(Boolean).join('\n').slice(-2000);
+  kd.claudeEingang = e.id;
+  m.kautionDetail = kd;
+  m.kaution = betrag;   // Altfeld wie saveKaution (art ist nie 'raten')
+  m.geaendert = now();
+  await idbPut('mieter', m);
+  return { ok:true, text:'eingetragen: ' + ziel + ', ' + fmtEur(betrag) + ', ' + kautionArtInfo(art).label + ', ' + kautionStatusInfo(status).label
+    + (abweichend ? ' (vorher ' + fmtEur(vorher.kaution) + ')' : '') + (probe.befunde.includes('zu_hoch') ? ' – über 3 Kaltmieten, bestätigt' : '') };
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
