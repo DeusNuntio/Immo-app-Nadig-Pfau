@@ -1488,7 +1488,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=39;   // A398: +kr_abrechnungen · A466: +excel_cache
-const APP_VERSION = '2026-12-04-A525';
+const APP_VERSION = '2026-12-04-A526';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -11059,6 +11059,7 @@ async function postfachAntworten(id){
   };
   setMailTab('mieter');
 }
+registerActions({ postfachAntworten });   // A526 (GP2-01): Knopf im Verlauf-Fenster (A522) war ohne Wirkung
 
 /* ── A425: Weiterleiten ────────────────────────────────────────────────
    Gebaut auf dem vorhandenen Versandweg (Reiter "Mieter-Mail", /api/send-mail
@@ -22343,7 +22344,7 @@ async function ewTextLaden(gruppeId){
 async function ewTextSpeichern(gruppeId, betreff, text){
   const v = ewVorlage(gruppeId);
   if(betreff === v.betreff && text === v.text){   // unverändert = Vorlage, nichts Eigenes speichern
-    try{ await idbDelete('settings', 'ew_text_' + gruppeId); }catch(_){}
+    try{ await deleteMitTombstone('settings', 'ew_text_' + gruppeId); }catch(_){}   // A526 (GP2-02): sonst kommt der Text per Abgleich zurück
   } else {
     await idbPut('settings', { id:'ew_text_' + gruppeId, value:{ betreff, text }, geaendert:nowIso() });
   }
@@ -22767,8 +22768,16 @@ async function krAusReparaturAnlegen(rep){
   const bez = rep.gegenstand || rep.titel || 'Kleinreparatur';
   const gesperrt = krGesperrtGrund(bez);
   if(gesperrt) return { ok:false, grund:'„' + gesperrt + '“ fällt nicht unter die Kleinreparaturklausel.' };
-  const kategorie = krKategorieZu(bez);
-  const stand = await krJahresStand(m.id, m);
+  /* A526 (GP2-14): die Automatik fragt nicht nach dem Zugriff des Mieters - deshalb nur Gegenstände, die als
+     kleinreparaturfähig bekannt sind: Ausstattungskatalog mit kr:true oder Kleinreparatur-Katalog
+     (häufiger, unmittelbarer Zugriff, BGH VIII ZR 91/88). Alles andere über die Mieterakte (mit Zugriffsfrage). */
+  let ausKr, ausGruppe = '';
+  for(const g of AUSSTATTUNG_KATALOG){ const t = g.teile.find(x => x.n === bez); if(t){ ausKr = t.kr; ausGruppe = g.gruppe; break; } }
+  if(ausKr === false) return { ok:false, grund:'„' + bez + '“ ist üblicherweise Vermietersache (Instandhaltung) – keine Rechnung an den Mieter.' };
+  if(ausKr === null) return { ok:false, grund:'Bei „' + bez + '“ ist die Rechtsprechung uneinheitlich – keine automatische Rechnung; falls gewollt, in der Mieterakte erfassen.' };
+  const kategorie = krKategorieZu(bez) || (ausKr === true ? ausGruppe : '');
+  if(!kategorie) return { ok:false, grund:'„' + bez + '“ steht nicht im Kleinreparatur-Katalog – bitte, falls umlagefähig, in der Mieterakte erfassen.' };
+  const stand = await krJahresStand(m.id, m, rep.datum);   // A526 (GP2-11)
   const b = krBewerten(m, betragVoll, stand.summe, 'kleinreparatur', kategorie, true);
   if(b.sperre) return { ok:false, grund:b.sperre };
   let betrag = betragVoll;
@@ -24759,6 +24768,7 @@ async function eingangAbholen(key){
         let a;
         try{ a = await eingangKaution(e); }
         catch(err){ console.warn('Claude-Kaution:', err && err.message); continue; }   // nicht abhaken - naechster Versuch
+        if(a.warten) continue;   // A526 (GP2-17): bleibt im Eingangsfach
         erledigt.push(e.id); ergebnisse[e.id] = a.text;
         if(a.ok && !a.schon) erg.kaut++; else if(!a.ok) hinweise.push('Claude-Kaution ' + a.text);
         continue;
@@ -38995,7 +39005,13 @@ async function ausstattungSpeichern(){
   await idbPut('reparaturen', repRec);
   /* A523: Kleinreparatur -> Kostenerstattung + Brief an den Mieter (einmalig je Reparatur). */
   let krMeldung = '';
-  if(repRec.kleinreparatur === true && !repRec.krId){
+  /* A526 (GP2-12): nur wenn der Haken neu gesetzt wird (neue Reparatur oder vorher ohne Haken). War er schon
+     gesetzt und gibt es keinen Vorgang, ist die Reparatur bis A522 über die NKA gelaufen oder die Rechnung
+     wurde bewusst nicht angelegt - ein bloßes Speichern darf keine (Doppel-)Forderung auslösen. */
+  const krSchonGesetzt = !!(alt && alt.kleinreparatur === true);
+  if(repRec.kleinreparatur === true && !repRec.krId && krSchonGesetzt)
+    krMeldung = ' · Keine neue Rechnung an den Mieter (Haken „Kleinreparatur“ war schon gesetzt) – falls noch nicht abgerechnet, bitte in der Mieterakte erfassen';
+  if(repRec.kleinreparatur === true && !repRec.krId && !krSchonGesetzt){
     try{
       const k = await krAusReparaturAnlegen(repRec);
       if(k.ok){
@@ -59936,7 +59952,8 @@ async function eingangKaution(e){
   if(mieterAlle.some(m => m && m.kautionDetail && m.kautionDetail.claudeEingang === e.id)) return { ok:true, schon:true, text:'bereits eingetragen' };
   const obj = eingangObjektFinden(e.objekt);
   if(!obj) return { ok:false, text:'nicht übernommen: Haus „' + sauber(e.objekt, 80) + '“ nicht erkannt' };
-  if(typeof darfObjekt === 'function' && !darfObjekt(obj.id)) return { ok:false, text:'nicht übernommen: kein Zugriff auf ' + obj.name };
+  /* A526 (GP2-17): fehlt nur DIESEM Gerät das Recht, bleibt der Auftrag für ein berechtigtes Gerät liegen. */
+  if(typeof darfObjekt === 'function' && !darfObjekt(obj.id)) return { ok:false, warten:true, text:'wartet: dieses Gerät hat keinen Zugriff auf ' + obj.name };
   const ziel = obj.name + ' WE ' + we;
   const aktive = mieterAlle.filter(m => m && !m._deleted && m.objektId === obj.id && String(m.weNr || '').trim() === we
     && !m._vormieter && !m._zukuenftig && !m.leerstand && !m._tgMieter);
@@ -61083,17 +61100,26 @@ function krEinzelGrenze(m){
 
 /* Summe der bereits im laufenden Mietjahr abgerechneten Kostenerstattungen.
    Es zaehlen nur VERSENDETE - ein Entwurf ist noch keine Forderung. */
-async function krJahresStand(mieterId, m){
+async function krJahresStand(mieterId, m, stichtag){
   let liste = [];
   try{ liste = await idbGetAll('kr_abrechnungen','mieterId',mieterId); }
   catch(e){ console.warn('krJahresStand:', e); return { summe:0, posten:[] }; }
-  const ab = krMietjahrBeginn(m);
+  /* A526 (GP2-11): Mietjahr des Stichtags (Reparaturdatum), nicht immer das laufende. */
+  const st = /^\d{4}-\d{2}-\d{2}$/.test(String(stichtag || '')) ? stichtag + 'T12:00:00' : undefined;
+  const ab = krMietjahrBeginn(m, st);
+  const bis = new Date(ab); bis.setFullYear(bis.getFullYear() + 1);
   /* A399: Nur Kleinreparaturen zaehlen auf den Jahresdeckel an. Ein
      Schadensersatz nach § 280 BGB unterliegt der Klausel nicht und darf den
      Deckel weder fuellen noch von ihm begrenzt werden. */
-  const posten = liste.filter(x => x && !x._geloescht && x.versendetAm
-    && (x.art || 'kleinreparatur') === 'kleinreparatur'
-    && new Date(x.versendetAm) >= ab);
+  /* A526 (GP2-11): auch Entwürfe zählen - A523 legt jeden Vorgang als Entwurf an; bis zum Ausdrucken
+     hätte sonst jede weitere Reparatur den vollen Jahresrest erneut ausgeschöpft. Zugeordnet wird
+     nach dem Datum der Reparatur (Mietjahr, in dem sie anfiel), ersatzweise Versand-/Anlagedatum. */
+  const posten = liste.filter(x => {
+    if(!x || x._geloescht || (x.art || 'kleinreparatur') !== 'kleinreparatur') return false;
+    const roh = x.datum || x.versendetAm || x.erstellt || '';
+    const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(String(roh)) ? roh + 'T12:00:00' : roh);
+    return !isNaN(d.getTime()) && d >= ab && d < bis;
+  });
   return { summe: posten.reduce((a,x)=>a+(Number(x.summe)||0),0), posten, ab };
 }
 
@@ -61460,7 +61486,7 @@ async function krNeuBerechnen(){
     bezeichnung: p.bezeichnung,
     betrag: parseFloat(String(p.betrag||'').replace(',','.'))||0 }));
   const summe = krSumme(pos, krZahl('krStunden'), krZahl('krSatz'));
-  const stand = await krJahresStand(ctx.mieterId, ctx.m);
+  const stand = await krJahresStand(ctx.mieterId, ctx.m, document.getElementById('krDatum')?.value || '');   // A526 (GP2-11)
   // Bei Bearbeitung eines bereits versendeten Vorgangs nicht doppelt zaehlen
   const eigen = ctx.abrId ? stand.posten.filter(x=>x.id===ctx.abrId)
                              .reduce((a,x)=>a+(Number(x.summe)||0),0) : 0;
@@ -61492,6 +61518,17 @@ async function krSpeichern(){
   await krNeuBerechnen();
   const b = window._krBewertung || {};
   if(b.sperre){ toast('Nicht umlagefähig – bitte den Hinweis beachten.', 6000); return; }
+  /* A526 (GP2-15, Entscheidung 04.12.2026): wie die Automatik auf den Rest der Jahresobergrenze kürzen -
+     die App fordert nie mehr, als die Klausel deckt. */
+  const artJetzt = document.getElementById('krArt')?.value || 'kleinreparatur';
+  let summeFinal = window._krSumme || 0, krHinweis = '';
+  if(artJetzt === 'kleinreparatur' && b.restJahr !== null && b.restJahr !== undefined){
+    if(b.restJahr <= 0.004){ toast('Die Jahresobergrenze ist im Mietjahr der Reparatur ausgeschöpft – nichts mehr umlagefähig.', 7000); return; }
+    if(summeFinal > b.restJahr + 0.004){
+      krHinweis = 'Auf den Rest der Jahresobergrenze gekürzt (Kosten ' + fmtEur(summeFinal) + ').';
+      summeFinal = Math.round(b.restJahr * 100) / 100;
+    }
+  }
   const anlass = String(document.getElementById('krAnlass')?.value||'').trim();
   if(!anlass){ toast('Bitte einen Anlass angeben'); return; }
   const pos = (window._krPos||[]).filter(p=>p && (String(p.bezeichnung||'').trim() || p.betrag))
@@ -61515,7 +61552,8 @@ async function krSpeichern(){
        dem Mieter UND die Grundlage der Abgrenzung von der Hauswartposition. */
     zeitNachweis: (window._krZeiten||[]).map(z=>({
       katId:z.katId, name:z.name, umlage:z.umlage, minuten:z.minuten, tage:z.tage })),
-    summe: window._krSumme || 0,
+    summe: summeFinal,   // A526 (GP2-15)
+    hinweis: krHinweis,
     /* Grenzen MITSPEICHERN: die Miete kann sich aendern, ein spaeterer
        Jahresstand waere sonst nicht mehr nachvollziehbar. */
     grenzeEinzel: krEinzelGrenze(ctx.m), grenzeJahr: jahr.betrag, grenzeQuelle: jahr.quelle,
@@ -61526,7 +61564,7 @@ async function krSpeichern(){
   };
   try{ await idbPut('kr_abrechnungen', rec); }
   catch(e){ console.warn('KR speichern:', e); toast('Speichern fehlgeschlagen.', 6000); return; }
-  toast('Als Entwurf gespeichert ✓');
+  toast(krHinweis ? 'Als Entwurf gespeichert ✓ – ' + krHinweis : 'Als Entwurf gespeichert ✓', krHinweis ? 8000 : undefined);   // A526
   closeModal();
   if(curPage==='mieter' && ctx.mieterId && currentMieterId===ctx.mieterId) await showMieter(ctx.mieterId);   // A481 (F4)
 }
@@ -61548,6 +61586,16 @@ async function krLoeschen(id){
   const r = await idbGet('kr_abrechnungen', id).catch(()=>null);
   try{ await deleteMitTombstone('kr_abrechnungen', id); }
   catch(e){ console.warn('KR löschen:', e); toast('Löschen fehlgeschlagen.', 6000); return; }
+  /* A526 (GP2-16): nicht versendeten Brief mitlöschen (sonst bleibt „ausdrucken“ im Dashboard mit leerer
+     Aufstellung) und die Verknüpfung an der Reparatur lösen. Versendete Briefe bleiben als Nachweis. */
+  try{
+    for(const b of await idbGetAll('brief_entwuerfe').catch(() => [])){
+      if(b && b.krId === id && !b.versendetAm && !b._geloescht) await deleteMitTombstone('brief_entwuerfe', b.id);
+    }
+    for(const rp of await idbGetAll('reparaturen').catch(() => [])){
+      if(rp && rp.krId === id){ delete rp.krId; delete rp.krBriefId; rp.geaendert = now(); await idbPut('reparaturen', rp); }
+    }
+  }catch(e){ console.warn('KR löschen (Brief/Reparatur):', e); }
   toast('Gelöscht');
   closeModal();
   if(r && curPage==='mieter' && currentMieterId===r.mieterId) await showMieter(r.mieterId);   // A481 (F4)
@@ -61632,9 +61680,15 @@ function krTabelleHTML(r){
     ? `<tr><td>Arbeitszeit ${esc(String(r.stunden).replace('.',','))} Std. × ${fmtEur(r.satz||0)}</td>
          <td class="kr-r">${fmtEur(Math.round((r.stunden*r.satz)*100)/100)}</td></tr>` : '';
   if(!zeilen && !arbeit) return '';
+  /* A526 (GP2-15): auf die Jahresobergrenze gekürzt -> Abzug als eigene Zeile, damit die Aufstellung aufgeht. */
+  const kosten = Math.round(((r.positionen||[]).reduce((a,p)=>a+(Number(p && p.betrag)||0),0)
+    + (Number(r.stunden)||0)*(Number(r.satz)||0)) * 100) / 100;
+  const abzug = Math.round((kosten - (Number(r.summe)||0)) * 100) / 100;
+  const abzugZeile = abzug > 0.004
+    ? `<tr><td>abzüglich – Jahresobergrenze erreicht, trägt der Vermieter</td><td class="kr-r">−${fmtEur(abzug)}</td></tr>` : '';
   return `<table class="kr-tab">
       <tr><th>Position</th><th class="kr-r">Betrag</th></tr>
-      ${zeilen}${arbeit}
+      ${zeilen}${arbeit}${abzugZeile}
       <tr class="kr-sum"><td>Gesamtbetrag</td><td class="kr-r">${fmtEur(r.summe||0)}</td></tr>
     </table>
     ${r.quelle==='fremd'?'<p class="kr-fuss">Die Handwerkerrechnung fügen wir als Anlage bei.</p>':''}`;
