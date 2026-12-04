@@ -1488,7 +1488,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=39;   // A398: +kr_abrechnungen · A466: +excel_cache
-const APP_VERSION = '2026-12-03-A524';
+const APP_VERSION = '2026-12-04-A525';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -24699,7 +24699,7 @@ async function eingangAbholen(key){
     /* A482: &bezahlt=1 - B24 liefert „rechnung_bezahlt“ nur an eine App, die es ausfuehrt. */
     /* A511: &papier=1 - B28 liefert Papierrechnungen (rechnung_anlegen) nur an eine App, die sie anlegt. */
     /* A512: &posten=1 - B29 liefert Posten der Monatsübersicht (finanzposten_anlegen) nur an eine App, die sie eintraegt. */
-    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1', { headers:{ 'x-functions-key':key } });
+    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1&onedrive=1', { headers:{ 'x-functions-key':key } });
     if(!r || !r.ok) return erg;
     const liste = await r.json().catch(() => []);
     if(!Array.isArray(liste) || !liste.length) return erg;
@@ -24789,7 +24789,7 @@ async function eingangAbholen(key){
       }
       if(e && e.art === 'ablage'){   // A475 (B19)
         let a;
-        try{ a = await eingangAblage(e, tomb, absender, key); }
+        try{ a = e.zielordner ? await eingangAblageOneDrive(e, key) : await eingangAblage(e, tomb, absender, key); }   // A525: zielordner
         catch(err){ console.warn('Claude-Ablage:', err && err.message); continue; }   // nicht abhaken - naechster Versuch
         erledigt.push(e.id); ergebnisse[e.id] = a.text;
         if(a.ok) erg.dok += a.anzahl; else hinweise.push('Claude-Ablage ' + a.text);
@@ -49589,7 +49589,7 @@ async function odDateiLaden(token, contentUrl){
    Graph-Upload-Sitzung (segmentiert, je Segment wiederholbar).
    Prueft in beiden Faellen die tatsaechlich gespeicherte Groesse. */
 async function odDateiSchreiben(token, contentUrl, json, opts){   // A484: opts.ifMatch = eTag (412 -> Fehler mit status)
-  const bytes = new TextEncoder().encode(json);     // einmal kodieren, dann Bytes schneiden
+  const bytes = (json instanceof Uint8Array) ? json : new TextEncoder().encode(json);     // einmal kodieren, dann Bytes schneiden; A525: auch Binaerdaten
   const gesamt = bytes.length;
   const kopf = {'Authorization':'Bearer ' + token};
   const bedingung = (opts && opts.ifMatch) ? {'If-Match': opts.ifMatch} : {};   // A484 (Fahrplan 5)
@@ -49597,7 +49597,7 @@ async function odDateiSchreiben(token, contentUrl, json, opts){   // A484: opts.
   if (gesamt <= OD_EINFACH_MAX){
     const r = await odFetchWiederholt(contentUrl, {
       method:'PUT',
-      headers: Object.assign({}, kopf, bedingung, {'Content-Type':'application/json'}),
+      headers: Object.assign({}, kopf, bedingung, {'Content-Type':(opts && opts.mime) || 'application/json'}),   // A525: opts.mime
       body: bytes,
     }, OD_SYNC_TIMEOUT);
     if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
@@ -59857,6 +59857,59 @@ async function eingangFinanzPosten(e){
   const summe = finRund(ziele.reduce((s, z) => s + z.betrag, 0));
   return { ok:true, text:'eingetragen: „' + name + '“, ' + fmtEur(summe) + ' im Monat' + (ziele.length > 1 ? ' auf ' + ziele.length + ' Häuser' : (ziele[0].obj ? ', ' + ziele[0].obj.name : ''))
     + (akt ? ' (' + neu + ' neu, ' + akt + ' aktualisiert)' : '') };
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   A525 (04.12.2026) – GMX-Mails als PDF samt Anhängen in einen OneDrive-Ordner (Backend B33, gmx_nach_onedrive)
+   Ablage-Eintrag mit zielordner (nur mit &onedrive=1), z. B. 'NadigPfau/Buchhaltung/Rechnungen'. Keine Akte, kein Objekt:
+   jede Datei wird direkt in den Ordner geladen (fehlende Ordner werden angelegt). Anhänge bekommen das Maildatum
+   vorangestellt („2026-11-19 Rechnung.pdf“), die Mail-PDF heißt schon „E-Mail <Datum> <Betreff>.pdf“.
+   Gleichnamige Datei mit gleicher Größe = schon gespeichert (früherer Versuch); sonst „ (2)“, „ (3)“ … – nie überschreiben.
+   Nicht angemeldet / Hausmeister-Freigabe / Netzfehler -> Fehler werfen: der Eintrag bleibt offen und wird beim
+   nächsten Öffnen (ggf. auf einem anderen Gerät) erneut versucht.
+   ═══════════════════════════════════════════════════════════════════════ */
+function odAblageOrdnerSauber(s){
+  const p = String(s || '').replace(/\\/g, '/').split('/').map(x => x.trim()).filter(Boolean);
+  if(!p.length || p[0].toLowerCase() !== 'nadigpfau' || p.some(x => x === '.' || x === '..' || x.length > 80)) return '';
+  p[0] = 'NadigPfau';
+  return p.map(x => x.replace(/[\u0000-\u001f"*:<>?|#%]/g, '_')).join('/');
+}
+async function eingangAblageOneDrive(e, key){
+  const liste = claudeDateiListe(e);
+  if(!liste.length) return { ok:false, anzahl:0, text:'nicht übernommen: keine Dateien' };
+  const ordner = odAblageOrdnerSauber(e.zielordner);
+  if(!ordner) return { ok:false, anzahl:0, text:'nicht übernommen: Ordner „' + String(e.zielordner || '').slice(0, 80) + '“ ungültig' };
+  if(hmFreigabeAktiv()) throw new Error('OneDrive-Ablage nicht auf dem Hausmeister-Gerät');   // offen lassen
+  const token = await odGetToken();
+  if(!token) throw new Error('OneDrive nicht angemeldet');                                     // offen lassen
+  await odEnsureFolder(ordner);
+  let anzahl = 0, schon = 0, fehlend = 0;
+  const namen = [];
+  for(const d of liste){
+    const roh = await claudeDateiHolen(key, e, d.n);
+    if(!roh){ fehlend++; continue; }
+    const bytes = new Uint8Array(roh);
+    let name = odSafeName(String(d.name || 'Datei').slice(0, 120)).replace(/[#%\u0000-\u001f]/g, '-') || 'Datei';   // # und % brechen die Graph-Adresse
+    if(d.art !== 'mail' && /^\d{4}-\d{2}-\d{2}/.test(String(d.mailDatum || '')) && !name.startsWith(String(d.mailDatum).slice(0, 10)))
+      name = String(d.mailDatum).slice(0, 10) + ' ' + name;
+    const dot = name.lastIndexOf('.');
+    const stamm = dot > 0 ? name.slice(0, dot) : name, endung = dot > 0 ? name.slice(dot) : '';
+    let ziel = null, gleich = false;
+    for(let k = 1; k <= 20 && !ziel; k++){
+      const kandidat = ordner + '/' + (k === 1 ? name : stamm + ' (' + k + ')' + endung);
+      const ex = await odGraph(odPfadAdresse(kandidat)).catch(err => { throw err; });
+      if(!ex || ex.__notfound){ ziel = kandidat; break; }
+      if(typeof ex.size === 'number' && ex.size === bytes.length){ ziel = kandidat; gleich = true; break; }
+    }
+    if(!ziel) throw new Error('Kein freier Dateiname für ' + name);
+    if(gleich){ schon++; anzahl++; namen.push(ziel.slice(ordner.length + 1)); continue; }
+    const contentUrl = OD_GRAPH + odPfadAdresse(ziel) + ':/content';
+    await odDateiSchreiben(token, contentUrl, bytes, { mime:String(d.mime || 'application/octet-stream') });
+    anzahl++; namen.push(ziel.slice(ordner.length + 1));
+  }
+  if(!anzahl) return { ok:false, anzahl:0, text:'nicht übernommen: Dateien nicht mehr vorhanden' };
+  return { ok:true, anzahl:anzahl - schon, text:'in OneDrive gespeichert (' + ordner + '): ' + namen.join(', ').slice(0, 400)
+    + (schon ? '; ' + schon + ' war(en) schon dort' : '') + (fehlend ? '; ' + fehlend + ' nicht mehr vorhanden' : '') };
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
