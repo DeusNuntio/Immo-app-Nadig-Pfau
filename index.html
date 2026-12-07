@@ -1263,6 +1263,7 @@ body.printing-active #printRoot{display:block!important}
     <div id="page-zeit" class="page"></div>
     <div id="page-urlaub" class="page"></div>
     <div id="page-rechnungen" class="page"></div>
+    <div id="page-bargeld" class="page"></div>
     <div id="page-mail" class="page"></div>
     <div id="page-settings" class="page"></div>
     <div id="page-branchenbuch" class="page"><div id="branchenbuchView" data-view="branchenbuch"></div></div>
@@ -1481,14 +1482,18 @@ const STORE_DEFS = {
      ist die Excel-Datei in OneDrive; jedes Gerät liest sie selbst. Ein Abgleich würde nur eine zweite Wahrheit
      erzeugen und die Sync-Datei um Tausende Zeilen mit Namen aufblähen. */
   excel_cache:         { sync:false },                                                   // A466
+  /* A527: Hausmeisterkasse je Standort - Bargeldübergaben und Bareinkäufe. Bewusst NICHT 'rechnungen':
+     die Rechnungsverwaltung ist kaufmännisch und erreicht Hausmeister-Geräte nicht. Geprüfte Einkäufe
+     werden zusätzlich als Rechnung angelegt (bargeldId). */
+  bargeld:             { sync:true, merge:true, index:['kasse','datum'] },               // A527
 };
 /* Abgeleitete Listen – NIE separat pflegen. */
 const STORES_ALLE  = Object.keys(STORE_DEFS);                                     // DB-Anlage
 const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);                 // Backup + Sync + Snapshot
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
-const DB_NAME='immo_v2', DB_VER=39;   // A398: +kr_abrechnungen · A466: +excel_cache
-const APP_VERSION = '2026-12-04-A526';
+const DB_NAME='immo_v2', DB_VER=40;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld
+const APP_VERSION = '2026-12-05-A528';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -4211,7 +4216,7 @@ function nav(id,title,sub,push=true){
   const TITLES={dash:'Dashboard',aufgaben:'Aufgaben & Mängel',settings:'Einstellungen',
                 objekt:'Objekt',mieter:'Mieter',protokoll:'Übergabeprotokoll',
                 'protokoll-archiv':'Protokoll-Archiv','mail':'Posteingang',
-                'kalender':'Kalender','wartung':'Wartungsfristen','lager':'Lager & Material','urlaub':'Urlaub','rechnungen':'Rechnungen','branchenbuch':'Branchenbuch'};
+                'kalender':'Kalender','wartung':'Wartungsfristen','lager':'Lager & Material','urlaub':'Urlaub','rechnungen':'Rechnungen','branchenbuch':'Branchenbuch','bargeld':'Bargeldbuch'};
   document.getElementById('hdrTitle').textContent=title||TITLES[id]||id;
   document.getElementById('hdrSub').textContent=sub||'';
   document.getElementById('hdrBack').classList.toggle('vis',push&&id!=='dash');
@@ -4551,6 +4556,7 @@ async function renderDash() {
     <button class="qa-btn" data-action-click="nav" data-arg="branchenbuch"><i class="ti ti-address-book"></i> Branchenbuch</button>
     <button class="qa-btn" data-action-click="modalPacklistenTermine"><i class="ti ti-backpack"></i> Packliste</button>
     ${istVerwalter()?`<button class="qa-btn" data-action-click="nav" data-arg="rechnungen"><i class="ti ti-file-invoice"></i> Rechnungen</button>`:''}
+    ${bgKassenSichtbar().length?`<button class="qa-btn" data-action-click="bgOeffnen"><i class="ti ti-cash"></i> Bargeld</button>`:''}
   </div>`;
 
   // v181 (Punkt 5): Zähler-Schnellsuche – Nummer (auch Teilstück) oder Bezeichnung
@@ -4626,6 +4632,7 @@ async function renderDash() {
     try{ html += await rechnungKarteHTML(); }catch(e){ console.warn('Rechnungs-Karte:', e); }   // A482
     try{ html += await krDruckKarteHTML(); }catch(e){ console.warn('KR-Druck-Karte:', e); }   // A523
   }
+  try{ html += await bgDashKarteHTML(); }catch(e){ console.warn('Bargeld-Karte:', e); }   // A527: Hausmeister und Verwalter
 
   // Admin: offene Urlaubsanträge
   if (istVerwalter()) {
@@ -16264,7 +16271,7 @@ function nowIso(){ return new Date().toISOString(); }
    unbegrenzt „in Arbeit" zu lassen. Wird in den Backend-/OneDrive-Pfaden genutzt. */
 /* ── v180 (Review H2): settings-Datensätze, die als Geheimnis gelten und das
    Gerät nie verlassen dürfen (kein Sync-Push, kein Backup-Export). ── */
-const SETTINGS_GEHEIM = ['backendKey','saEncKey','portalEncKey'];   // v299: +portalEncKey (R23)
+const SETTINGS_GEHEIM = ['backendKey','saEncKey','portalEncKey','belegKiKey'];   // A528: +belegKiKey   // v299: +portalEncKey (R23)
 
 /* A418 (B12): Schluessel, die zu EINEM Geraet gehoeren und es nie verlassen
    duerfen. Der Unterschied zu SETTINGS_GEHEIM: Die dort gelisteten sind
@@ -24708,7 +24715,7 @@ async function eingangAbholen(key){
     /* A482: &bezahlt=1 - B24 liefert „rechnung_bezahlt“ nur an eine App, die es ausfuehrt. */
     /* A511: &papier=1 - B28 liefert Papierrechnungen (rechnung_anlegen) nur an eine App, die sie anlegt. */
     /* A512: &posten=1 - B29 liefert Posten der Monatsübersicht (finanzposten_anlegen) nur an eine App, die sie eintraegt. */
-    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1&onedrive=1', { headers:{ 'x-functions-key':key } });
+    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1&onedrive=1&bargeld=1', { headers:{ 'x-functions-key':key } });
     if(!r || !r.ok) return erg;
     const liste = await r.json().catch(() => []);
     if(!Array.isArray(liste) || !liste.length) return erg;
@@ -24771,6 +24778,14 @@ async function eingangAbholen(key){
         if(a.warten) continue;   // A526 (GP2-17): bleibt im Eingangsfach
         erledigt.push(e.id); ergebnisse[e.id] = a.text;
         if(a.ok && !a.schon) erg.kaut++; else if(!a.ok) hinweise.push('Claude-Kaution ' + a.text);
+        continue;
+      }
+      if(e && e.art === 'bargeld'){   // A528 (B35)
+        let a;
+        try{ a = await eingangBargeld(e); }
+        catch(err){ console.warn('Claude-Bargeld:', err && err.message); continue; }   // nicht abhaken - naechster Versuch
+        erledigt.push(e.id); ergebnisse[e.id] = a.text;
+        if(a.ok && !a.schon) erg.auftr++; else if(!a.ok) hinweise.push('Claude-' + a.text);
         continue;
       }
       if(e && e.art === 'finanzposten'){   // A512 (B29)
@@ -25118,7 +25133,8 @@ async function spiegelBauen(modus){
   }).slice(0, 3000);
   const rechnungen = rechnungenSpiegel(await idbGetAll('rechnungen').catch(() => []), modus, privat, name, kurz);   // A482 (B24)
   const zahl = await zahlungenFuerSpiegel(modus).catch(err => { console.warn('Spiegel Zahlungen:', err && err.message); return {}; });   // A513 (B30)
-  return Object.assign({ version:1, stand:nowIso(), modus, aufgaben, termine, wohnungen, vertraege, taetigkeiten, stempeluhr, maengel, kisten, lager, rechnungen }, zahl);
+  const bargeld = await bargeldSpiegel(modus).catch(() => undefined);   // A528 (B35)
+  return Object.assign({ version:1, stand:nowIso(), modus, aufgaben, termine, wohnungen, vertraege, taetigkeiten, stempeluhr, maengel, kisten, lager, rechnungen }, bargeld ? { bargeld } : {}, zahl);
 }
 
 /* Rueckgabe { status, grund } - status: geschoben | unveraendert | geloescht | aus |
@@ -49236,13 +49252,13 @@ const HM_SYNC = {
   stores: ['users','mieter','aufgaben','maengel','protokolle','fotos','reparaturen',
            'lager','lager_anforderung','einkaufsliste','termine','wartung','zaehler',
            'zaehlerstaende','arbeitszeit','abwesenheit','taetigkeit_kat','taetigkeit_log',
-           'packliste','ventile','ventilpruefung','objekt_stamm','branchenbuch','od_dateien'],
+           'packliste','ventile','ventilpruefung','objekt_stamm','branchenbuch','od_dateien','bargeld'],   // A527: +bargeld
   // Stores, die ein HM-Geraet SCHREIBT (users/mieter/objekt_stamm bewusst NICHT:
   // verhindert Rechteausweitung und Rueckfluss feldreduzierter Records)
   schreibStores: ['aufgaben','maengel','protokolle','fotos','reparaturen','lager',
                   'lager_anforderung','einkaufsliste','termine','wartung','zaehler',
                   'zaehlerstaende','arbeitszeit','abwesenheit','taetigkeit_kat',
-                  'taetigkeit_log','packliste','ventile','ventilpruefung','branchenbuch','od_dateien'],
+                  'taetigkeit_log','packliste','ventile','ventilpruefung','branchenbuch','od_dateien','bargeld'],   // A527: +bargeld
   // Mieter-Whitelist: nur was der Hausmeister fuer Terminabsprachen/Protokolle braucht
   mieterFelder: ['id','objektId','weNr','mieter','telefon','email','etage','personen',
                  'einzug','auszug','_vormieter','_zukuenftig','_tgMieter','geloescht',
@@ -49307,6 +49323,7 @@ function hmDateiRegel(hmUser){
         if (r.gruppe) return gruppen.has(r.gruppe);
         return !r.objektId || istAllgemein(r.objektId) || !getObj(r.objektId) || objOk.has(r.objektId);
       }
+      if (st === 'bargeld') return gruppen.has(r.kasse);   // A527: nur die Kassen der Standorte der Hausmeister
       if (HM_PERSON_STORES.includes(st)) return !r.userId || ids.has(r.userId);
       if (HM_DATEI_OBJEKT.includes(st)){
         const oid = r.objektId || (st === 'objekt_stamm' ? String(r.id||'').replace(/^wohnungen_/, '') : '');
@@ -49327,7 +49344,7 @@ async function hmAltbestandBereinigen(backup){
     const regel = hmDateiRegel(backup.users.filter(u => u && u.role === 'hm' && u.aktiv !== false));
     if (!regel.aktiv) return 0;
     let n = 0; const protWeg = new Set();
-    for (const st of HM_DATEI_OBJEKT.concat(HM_PERSON_STORES, ['od_dateien'])){
+    for (const st of HM_DATEI_OBJEKT.concat(HM_PERSON_STORES, ['od_dateien', 'bargeld'])){   // A527: +bargeld
       const imFile = new Set((backup[st] || []).map(r => r && r.id));
       for (const r of await idbGetAll(st).catch(()=>[])){
         if (!r || imFile.has(r.id) || regel.behalten(st, r)) continue;
@@ -49422,6 +49439,7 @@ async function hmRueckwegPruefer(){
   const users = await idbGetAll('users').catch(()=>[]);
   const hmU = users.filter(u => u && u.role === 'hm');
   const ids = new Set(hmU.map(u => u.id)), namen = new Set(hmU.map(u => u.name).filter(Boolean));
+  const hmKassen = new Set(hmU.flatMap(u => Array.isArray(u.objekte) ? u.objekte : []));   // A527
   const vonHm = d => !!(d && ((d.erstellerId && ids.has(d.erstellerId)) || (d.ersteller && namen.has(d.ersteller))
     || (d.userId && ids.has(d.userId)) || (d.erfasstVon && namen.has(d.erfasstVon))));
   const protOffen = d => !!(d && d.status === 'draft' && !d.sigMieter && !d.sigMieter2);
@@ -49437,10 +49455,20 @@ async function hmRueckwegPruefer(){
         return !p || protOffen(p);
       }
       if (HM_SCHUTZ_STORES.includes(st) || HM_PERSON_STORES.includes(st)) return vonHm(d);
+      if (st === 'bargeld') return d.art === 'einkauf' && !d.geprueft && !d.rechnungId && vonHm(d);   // A527
       return true;
     },
     aenderungVerboten(st, local, item){
       if (gleich(local, item)) return '';
+      if (st === 'bargeld'){   // A527: Übergaben und Prüfung nur durch den Verwalter
+        if (local && !(recZeit(item) > recZeit(local))) return '';   // älterer Stand - mergeRecord behält den lokalen
+        if ((local && local.art !== 'einkauf') || item.art !== 'einkauf') return 'Bargeldübergaben nur durch den Verwalter';
+        if (local && (local.geprueft || local.rechnungId)) return 'geprüfter Einkauf bleibt unverändert';
+        if (item.geprueft || item.rechnungId) return 'Prüfung nur durch den Verwalter';
+        if (!hmKassen.has(item.kasse)) return 'Kasse eines anderen Standorts';
+        if (!vonHm(item)) return 'Einkauf ohne Hausmeister als Ersteller';
+        return '';
+      }
       if (st === 'protokolle' && local && local.status && local.status !== 'draft') return 'abgeschlossenes Protokoll bleibt unverändert';
       if (HM_PERSON_STORES.includes(st)){
         const uid = (local && local.userId) || item.userId;
@@ -60897,7 +60925,7 @@ async function _safeRender(label, fn){
     console.error('Render-Fehler in '+label+':', e);
     const ids={aufgaben:'page-aufgaben',wartung:'page-wartung',settings:'page-settings',
       'protokoll-archiv':'page-protokoll-archiv',kalender:'page-kalender',lager:'page-lager',
-      zeit:'page-zeit',urlaub:'page-urlaub',rechnungen:'page-rechnungen'};
+      zeit:'page-zeit',urlaub:'page-urlaub',rechnungen:'page-rechnungen',bargeld:'page-bargeld'};
     const el=document.getElementById(ids[label]);
     if(el) el.innerHTML='<div class="empty" style="padding:30px"><i class="ti ti-alert-triangle" style="color:var(--orange)"></i>'
       +'<p>Diese Ansicht konnte nicht geladen werden.<br><span style="font-size:12px;color:var(--ink-40)">'
@@ -60918,6 +60946,758 @@ window.nav=async function(id,title,sub,push=true){
   if(id==='urlaub')            await _safeRender('urlaub', renderUrlaub);
   if(id==='rechnungen')        await _safeRender('rechnungen', renderRechnungen);
 };
+
+/* ═══════════════════════════════════════════════════════════════════════
+   A527 (05.12.2026) – Bargeldbuch je Standort (Hausmeisterkasse)
+   Nutzerwunsch 05.12.2026: Der Hausmeister kauft bar ein (keine Karte). Er soll sehen, wie viel Bargeld er
+   noch hat; der Verwalter sieht, was wofür gekauft wurde und wann er Geld übergeben hat.
+   Entscheidungen des Nutzers (05.12.2026): eine Kasse je Standort; der Hausmeister erfasst selbst in der App;
+   Reparatur beim Mieter -> Kleinreparatur-Vorgang vorschlagen, sonst nur Objekt (z. B. Benzin Rasenmäher);
+   Anfangsbestand wird eingetragen.
+   Aufbau:
+   - Store 'bargeld' (eine Quelle für den Kassenstand): art 'uebergabe' | 'anfang' | 'rueckgabe' | 'einkauf'.
+     Bewusst NICHT 'rechnungen': die Rechnungsverwaltung ist kaufmännisch (nur Verwalter) und erreicht
+     Hausmeister-Geräte nicht; der Hausmeister bekäme sonst alle Rechnungen.
+   - Prüfen durch den Verwalter legt die Rechnung an (bezahlt, zahlkonto 'Barkasse KR', bargeldId).
+   - Rechnungen mit zahlkonto „Barkasse …“ (z. B. über Claude erfasst) erscheinen von selbst in der Kasse
+     (bgAbgleich, deterministische Id 'bgr_<Rechnungs-Id>', nur auf Verwalter-Geräten).
+   ═══════════════════════════════════════════════════════════════════════ */
+const BG_KASSEN = [
+  { id:'krefeld',     name:'Krefeld' },
+  { id:'duesseldorf', name:'Düsseldorf' },
+  { id:'mg',          name:'Mönchengladbach' },
+];
+const BG_ARTEN = {
+  uebergabe: { label:'Bargeld übergeben',            vorzeichen: 1 },
+  anfang:    { label:'Anfangsbestand',               vorzeichen: 1 },
+  rueckgabe: { label:'Rückgabe an die Verwaltung',   vorzeichen:-1 },
+  einkauf:   { label:'Einkauf',                      vorzeichen:-1 },
+};
+function bgKasseName(k){ const x = BG_KASSEN.find(b => b.id === k); return x ? x.name : (k || '–'); }
+function bgKasseKuerzel(k){ return (typeof STANDORT_KUERZEL === 'object' && STANDORT_KUERZEL[k]) || String(k || '').toUpperCase(); }
+/* Kassen, die der angemeldete Benutzer sieht: Verwalter alle, Hausmeister die seiner Standorte. */
+function bgKassenSichtbar(){
+  if(!CU) return [];
+  if(istVerwalter()) return BG_KASSEN.slice();
+  const g = Array.isArray(CU.objekte) ? CU.objekte : [];
+  return BG_KASSEN.filter(k => g.includes(k.id));
+}
+function bgBetragZahl(t){
+  const s = String(t == null ? '' : t).trim().replace(/\s|€/g, '');
+  if(!s) return NaN;
+  const n = parseFloat(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s);
+  return isFinite(n) ? Math.round(n * 100) / 100 : NaN;
+}
+function bgWirkung(b){ const a = BG_ARTEN[b && b.art]; return a ? a.vorzeichen * (Number(b.betrag) || 0) : 0; }
+function bgSortiert(liste){
+  return liste.slice().sort((a, b) => String(a.datum || '').localeCompare(String(b.datum || ''))
+    || zeitWert(a.erstellt) - zeitWert(b.erstellt) || String(a.id).localeCompare(String(b.id)));
+}
+/* Laufender Kassenstand je Eintrag (chronologisch) und Endstand. */
+function bgKassenstand(liste){
+  let s = 0; const nach = {};
+  for(const b of bgSortiert(liste)){ s = rc(s + bgWirkung(b)); nach[b.id] = s; }
+  return { saldo: s, nach };
+}
+async function bgAlle(){ return (await idbGetAll('bargeld').catch(() => [])).filter(b => b && !b._deleted && BG_ARTEN[b.art]); }
+
+/* Kasse einer Rechnung, die aus der Hausmeisterkasse bezahlt wurde: zahlkonto enthält „Kasse“
+   (z. B. „Barkasse KR“). Ein bloßes „bar“ bleibt außen vor - das kann auch der Verwalter selbst sein. */
+function bgKasseAusZahlkonto(r){
+  const z = String((r && r.zahlkonto) || '');
+  if(!/kasse/i.test(z)) return '';
+  const o = r.objektId ? getObj(r.objektId) : null;
+  if(o && BG_KASSEN.some(k => k.id === o.gruppe)) return o.gruppe;
+  for(const k of BG_KASSEN){
+    const kz = bgKasseKuerzel(k.id);
+    if(new RegExp('(^|[^a-z])' + kz + '([^a-z]|$)', 'i').test(z) || z.toLowerCase().includes(k.name.toLowerCase())) return k.id;
+  }
+  if(/d(ü|ue|u)sseldorf/i.test(z)) return 'duesseldorf';
+  return '';
+}
+
+/* Verwalter-Gerät: Rechnungen „Barkasse …“ in die Kasse spiegeln, verwaiste Spiegel entfernen,
+   Hausmeister-Einkäufe ohne (noch vorhandene) Rechnung wieder auf „zu prüfen“ setzen. */
+async function bgAbgleich(){
+  if(!istVerwalter() || (typeof istHmSyncGeraet === 'function' && istHmSyncGeraet())) return 0;
+  const rech = (await idbGetAll('rechnungen').catch(() => [])).filter(r => r && !r._deleted);
+  const rMap = new Map(rech.map(r => [r.id, r]));
+  const bg = await bgAlle();
+  let n = 0;
+  for(const r of rech){
+    if(r.bargeldId) continue;                       // aus einem Einkauf entstanden - steht schon in der Kasse
+    const kasse = bgKasseAusZahlkonto(r);
+    if(!kasse) continue;
+    const id = 'bgr_' + r.id;
+    const alt = bg.find(b => b.id === id);
+    const soll = { kasse, datum: r.datum || '', betrag: Math.abs(Number(r.betrag) || 0), lieferant: r.lieferant || '',
+                   objektId: r.objektId || '', notiz: (r.positionen && r.positionen[0] && (r.positionen[0].klartext || r.positionen[0].bezeichnung)) || r.notiz || '' };
+    if(!alt){
+      await idbPut('bargeld', Object.assign({ id, art:'einkauf', quelle:'rechnung', rechnungId: r.id, zweck:'objekt',
+        geprueft: true, geprueftAm: nowIso(), erstellt: nowIso(), ersteller: r.ersteller || '' }, soll));
+      n++;
+    } else if(Object.keys(soll).some(k => String(alt[k] ?? '') !== String(soll[k]))){
+      await idbPut('bargeld', Object.assign({}, alt, soll, { geaendert: nowIso() })); n++;
+    }
+  }
+  for(const b of bg){
+    if(b.quelle === 'rechnung'){
+      const r = rMap.get(b.rechnungId);
+      if(!r || r.bargeldId || !bgKasseAusZahlkonto(r)){ await deleteMitTombstone('bargeld', b.id); n++; }
+    } else if(b.art === 'einkauf' && b.rechnungId && !rMap.has(b.rechnungId)){
+      await idbPut('bargeld', Object.assign({}, b, { rechnungId: null, geprueft: false, geprueftAm: null, geaendert: nowIso() })); n++;
+    }
+  }
+  if(n) syncSoon();
+  return n;
+}
+
+async function bgOeffnen(){ await window.nav('bargeld', 'Bargeldbuch'); }
+
+async function renderBargeld(){
+  const el = document.getElementById('page-bargeld');
+  if(!el) return;
+  const kassen = bgKassenSichtbar();
+  if(!kassen.length){ el.innerHTML = '<div class="empty"><i class="ti ti-lock"></i><p>Kein Standort zugeordnet</p></div>'; return; }
+  try{ await bgAbgleich(); }catch(e){ console.warn('Bargeld-Abgleich:', e); }
+  const alle = await bgAlle();
+  const verw = istVerwalter();
+  window._bgAlleZeigen = window._bgAlleZeigen || {};
+  let h = `<div class="s-hdr"><div class="s-title"><i class="ti ti-cash"></i> Bargeldbuch</div></div>
+    <p style="font-size:12px;color:var(--ink-60);margin:-4px 0 12px;line-height:1.45">${verw
+      ? 'Je Standort eine Kasse: Bargeld an den Hausmeister und seine Einkäufe. Einkäufe prüfen und in die Rechnungen übernehmen.'
+      : 'Deine Kasse: Bargeld von der Verwaltung und deine Einkäufe. Bitte jeden Einkauf mit Foto vom Kassenbon eintragen.'}</p>`;
+  try{ h += await bgKiStatusHTML(); }catch(_){}   // A528
+  for(const k of kassen){
+    const liste = alle.filter(b => b.kasse === k.id);
+    if(verw && !liste.length && kassen.length > 1 && !window._bgAlleZeigen['leer_' + k.id]){
+      h += `<div class="card" style="margin-bottom:10px;display:flex;align-items:center;gap:8px">
+        <i class="ti ti-cash" style="color:var(--ink-40)"></i><div style="flex:1;font-size:13px"><b>${esc(k.name)}</b> <span style="color:var(--ink-40)">· noch keine Einträge</span></div>
+        <button class="btn btn-sm" data-action-click="modalBgUebergabe" data-arg="${escAttr(k.id)}"><i class="ti ti-plus"></i> Bargeld</button></div>`;
+      continue;
+    }
+    const st = bgKassenstand(liste);
+    const offen = liste.filter(b => b.art === 'einkauf' && !b.geprueft);
+    const farbe = st.saldo < 0 ? 'var(--red,#C0392B)' : 'var(--green,#2E7D52)';
+    h += `<div class="card" style="margin-bottom:12px">
+      <div style="display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap">
+        <div style="flex:1;min-width:150px">
+          <div style="font-size:12px;color:var(--ink-40)">Kasse ${esc(k.name)}</div>
+          <div style="font-size:24px;font-weight:700;color:${farbe}">${fmtEur(st.saldo)}</div>
+          <div style="font-size:11px;color:var(--ink-60)">${st.saldo < 0
+            ? (verw ? 'Der Hausmeister hat ' + fmtEur(-st.saldo) + ' vorgestreckt.' : 'Du hast ' + fmtEur(-st.saldo) + ' vorgestreckt – du bekommst es bei der nächsten Übergabe.')
+            : (verw ? 'noch beim Hausmeister' : 'hast du noch')}${offen.length ? ` · <b>${offen.length} zu prüfen</b>` : ''}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-sm btn-copper" data-action-click="modalBgEinkauf" data-arg="" data-arg2="${escAttr(k.id)}"><i class="ti ti-shopping-cart"></i> Einkauf</button>
+          ${verw ? `<button class="btn btn-sm" data-action-click="modalBgUebergabe" data-arg="${escAttr(k.id)}"><i class="ti ti-cash"></i> Bargeld</button>` : ''}
+          <button class="btn btn-sm" data-action-click="bgDrucken" data-arg="${escAttr(k.id)}" title="Kassenbuch drucken oder als PDF speichern"><i class="ti ti-printer"></i></button>
+        </div>
+      </div>`;
+    const sortiert = bgSortiert(liste).reverse();
+    const zeigeAlle = !!window._bgAlleZeigen[k.id];
+    const sicht = zeigeAlle ? sortiert : sortiert.slice(0, 25);
+    if(!sicht.length) h += `<div style="font-size:12px;color:var(--ink-40);padding-top:8px">Noch keine Einträge.</div>`;
+    for(const b of sicht) h += bgZeileHTML(b, st.nach[b.id]);
+    if(sortiert.length > sicht.length || zeigeAlle && sortiert.length > 25){
+      h += `<div style="text-align:center;padding-top:6px"><button class="btn btn-sm" data-action-click="bgAlleUmschalten" data-arg="${escAttr(k.id)}">${zeigeAlle ? 'Weniger anzeigen' : 'Alle ' + sortiert.length + ' anzeigen'}</button></div>`;
+    }
+    h += `</div>`;
+  }
+  el.innerHTML = h;
+}
+function bgAlleUmschalten(k){ window._bgAlleZeigen = window._bgAlleZeigen || {}; window._bgAlleZeigen[k] = !window._bgAlleZeigen[k]; renderBargeld(); }
+
+function bgZeileHTML(b, stand){
+  const w = bgWirkung(b);
+  const ek = b.art === 'einkauf';
+  const o = b.objektId ? getObj(b.objektId) : null;
+  const titel = ek ? (b.lieferant || 'Einkauf') : BG_ARTEN[b.art].label;
+  const unter = [fmtDatumKurz(b.datum), o ? o.name : '', b.weNr ? 'WE ' + b.weNr : '', b.notiz || ''].filter(Boolean).join(' · ');
+  let chips = '';
+  if(ek){
+    chips += b.geprueft
+      ? `<span class="chip" style="font-size:9px;background:#E8F5E9;color:#2E7D52">${b.quelle === 'rechnung' ? 'aus Rechnung' : 'geprüft'}</span>`
+      : `<span class="chip" style="font-size:9px;background:var(--amber-l);color:var(--amber)">zu prüfen</span>`;
+    if(b.zweck === 'mieter') chips += `<span class="chip" style="font-size:9px;background:var(--copper-bg);color:var(--copper-d)">Reparatur Mieter</span>`;
+    if(b.beleg) chips += `<span class="chip" style="font-size:9px;background:#F0F0F0;color:#666"><i class="ti ti-paperclip"></i> Bon</span>`;
+  }
+  return `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--ink-10);cursor:pointer" data-action-click="modalBgDetail" data-arg="${escAttr(b.id)}">
+    <i class="ti ${ek ? 'ti-shopping-cart' : 'ti-cash'}" style="color:${w < 0 ? 'var(--ink-40)' : 'var(--green,#2E7D52)'};flex-shrink:0"></i>
+    <div style="flex:1;min-width:0">
+      <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(titel)}</div>
+      <div style="font-size:11px;color:var(--ink-40);overflow-wrap:anywhere">${esc(unter)}</div>
+      ${chips ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:3px">${chips}</div>` : ''}
+    </div>
+    <div style="text-align:right;flex-shrink:0">
+      <div style="font-size:13px;font-weight:700;color:${w < 0 ? 'var(--ink)' : 'var(--green,#2E7D52)'}">${w < 0 ? '−' : '+'}${fmtEur(Math.abs(w))}</div>
+      <div style="font-size:10px;color:var(--ink-40)">Stand ${fmtEur(stand || 0)}</div>
+    </div></div>`;
+}
+
+/* Dashboard: Hausmeister sieht seinen Kassenstand, Verwalter offene Prüfungen und vorgestreckte Beträge. */
+async function bgDashKarteHTML(){
+  const kassen = bgKassenSichtbar();
+  if(!kassen.length) return '';
+  if(istVerwalter()){ try{ await bgAbgleich(); }catch(_){} }
+  const alle = await bgAlle();
+  const zeilen = [];
+  let offenGesamt = 0;
+  for(const k of kassen){
+    const liste = alle.filter(b => b.kasse === k.id);
+    if(!liste.length) continue;
+    const st = bgKassenstand(liste);
+    const offen = liste.filter(b => b.art === 'einkauf' && !b.geprueft).length;
+    offenGesamt += offen;
+    if(istVerwalter() && !offen && st.saldo >= 0) continue;
+    zeilen.push(`<div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;padding:4px 0">
+      <span>${esc(k.name)}${offen ? ` · <b>${offen} zu prüfen</b>` : ''}</span>
+      <b style="color:${st.saldo < 0 ? 'var(--red,#C0392B)' : 'var(--green,#2E7D52)'}">${fmtEur(st.saldo)}</b></div>`);
+  }
+  if(!zeilen.length) return '';
+  return `<div class="card" style="margin-bottom:10px;border-left:4px solid ${offenGesamt ? 'var(--amber)' : 'var(--green,#2E7D52)'};cursor:pointer" data-action-click="bgOeffnen">
+    <div class="card-hdr" style="gap:8px"><i class="ti ti-cash" style="font-size:18px"></i><b style="flex:1;font-size:13px">${istVerwalter() ? 'Bargeld Hausmeister' : 'Meine Kasse'}</b><i class="ti ti-chevron-right" style="color:var(--ink-40)"></i></div>
+    ${zeilen.join('')}</div>`;
+}
+
+/* ── Einkauf erfassen / bearbeiten ─────────────────────────────────── */
+function bgDarfBearbeiten(b){
+  if(!b || b.art !== 'einkauf') return istVerwalter();
+  if(b.quelle === 'rechnung') return false;      // wird in der Rechnung geändert
+  if(istVerwalter()) return !b.geprueft;
+  return !b.geprueft && (b.erstellerId === CU?.id || (!b.erstellerId && b.ersteller === CU?.name));
+}
+async function bgObjekteFuer(kasse){ return (await getMyObjekte()).filter(o => o.gruppe === kasse && !o.privat); }
+
+async function modalBgEinkauf(id, kasse){
+  const alt = id ? await idbGet('bargeld', id).catch(() => null) : null;
+  if(alt && !bgDarfBearbeiten(alt)){ toast('Dieser Einkauf ist geprüft und lässt sich nicht mehr ändern'); return; }
+  const kassen = bgKassenSichtbar();
+  kasse = (alt && alt.kasse) || kasse || (kassen[0] && kassen[0].id);
+  if(!kassen.some(k => k.id === kasse)){ toast('Kein Zugriff auf diese Kasse'); return; }
+  window._bgEkBeleg = alt && alt.beleg ? alt.beleg : null;
+  window._bgEkCtx = { id: alt ? alt.id : null, mieterId: alt ? (alt.mieterId || '') : '' };
+  window._bgEkPos = alt && Array.isArray(alt.positionen) ? alt.positionen.slice() : [];   // A528
+  const kiDa = !!(await bgKiSchluessel());   // A528
+  const verw = istVerwalter();
+  const zweck = (alt && alt.zweck) || 'objekt';
+  showModal(`
+    <div class="m-title"><i class="ti ti-shopping-cart"></i> ${alt ? 'Einkauf bearbeiten' : 'Einkauf eintragen'}</div>
+    <div class="f"><label>Foto vom Kassenbon${verw ? '' : ' *'}</label>
+      <input type="file" id="bgEkFotoIn" accept="image/*" capture="environment" style="display:none" data-action-change="bgEkFoto">
+      <button type="button" class="btn btn-copper btn-full" onclick="document.getElementById('bgEkFotoIn').click()"><i class="ti ti-camera"></i> Kassenbon fotografieren${kiDa ? ' – KI füllt aus' : ''}</button>
+      <div id="bgEkFotoVorschau" style="margin-top:6px"></div>
+      <div id="bgEkKiStatus" style="font-size:11px;color:var(--ink-60);margin-top:4px">${kiDa ? '' : 'KI-Erkennung auf diesem Gerät nicht eingerichtet – bitte selbst eintragen.'}</div>
+      ${kiDa ? `<button type="button" class="btn btn-sm" id="bgEkKiBtn" style="margin-top:4px" data-action-click="bgEkKiErkennen"><i class="ti ti-sparkles"></i> Erneut lesen</button>` : ''}</div>
+    ${kassen.length > 1 ? `<div class="f"><label for="bgEkKasse">Kasse</label>
+      <select id="bgEkKasse" data-action-change="bgEkKasseWechsel">${kassen.map(k => `<option value="${escAttr(k.id)}"${k.id === kasse ? ' selected' : ''}>${esc(k.name)}</option>`).join('')}</select></div>`
+      : `<input type="hidden" id="bgEkKasse" value="${escAttr(kasse)}">`}
+    <div class="f-row">
+      <div class="f"><label for="bgEkDatum">Datum *</label><input type="date" id="bgEkDatum" max="${escAttr(today())}" value="${escAttr(alt ? alt.datum : today())}"></div>
+      <div class="f"><label for="bgEkBetrag">Betrag (€) *</label><input type="text" inputmode="decimal" id="bgEkBetrag" placeholder="0,00" value="${escAttr(alt ? String(alt.betrag).replace('.', ',') : '')}"></div>
+    </div>
+    <div class="f"><label for="bgEkLieferant">Geschäft *</label><input type="text" id="bgEkLieferant" maxlength="80" placeholder="z. B. Bauhaus, Tankstelle" value="${escAttr(alt ? alt.lieferant : '')}"></div>
+    <div class="f"><label for="bgEkNotiz">Was wurde gekauft? *</label><input type="text" id="bgEkNotiz" maxlength="200" placeholder="z. B. Benzin Rasenmäher, Silikon Bad" value="${escAttr(alt ? alt.notiz : '')}"></div>
+    <div id="bgEkPos"></div>
+    <div class="f"><label for="bgEkObjekt">Objekt *</label><select id="bgEkObjekt" data-action-change="bgEkMieterLaden"></select></div>
+    <div class="f"><label>Wofür?</label>
+      <div style="display:flex;flex-direction:column;gap:6px;font-size:13px">
+        <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="radio" name="bgEkZweck" value="objekt" style="width:16px;height:16px;margin-top:2px" data-action-change="bgEkZweckWechsel"${zweck === 'objekt' ? ' checked' : ''}><span>Für das Objekt <span style="color:var(--ink-40)">(z. B. Benzin Rasenmäher, Streusalz, Leuchtmittel Treppenhaus)</span></span></label>
+        <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="radio" name="bgEkZweck" value="mieter" style="width:16px;height:16px;margin-top:2px" data-action-change="bgEkZweckWechsel"${zweck === 'mieter' ? ' checked' : ''}><span>Kleine Reparatur in einer Wohnung</span></label>
+      </div></div>
+    <div class="f" id="bgEkMieterWrap" style="display:none"><label for="bgEkMieter">Wohnung *</label><select id="bgEkMieter"></select></div>
+    ${verw ? `<div class="f"><label for="bgEkZuordnung">Art in den Rechnungen</label>
+      <select id="bgEkZuordnung">${RECHN_ZUORDNUNG.filter(z => z.id !== 'heizextern').map(z => `<option value="${escAttr(z.id)}">${esc(z.name)}</option>`).join('')}</select></div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer"><input type="checkbox" id="bgEkUebernehmen" style="width:16px;height:16px" checked> gleich als geprüft in die Rechnungen übernehmen</label>` : ''}
+    <div id="bgEkHinweis" style="font-size:11px;color:var(--ink-60);margin-bottom:8px"></div>
+    <div class="f-row" style="margin-top:8px">
+      <button class="btn btn-copper btn-full" data-action-click="bgEinkaufSpeichern"><i class="ti ti-check"></i> Speichern</button>
+      <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
+    </div>`);
+  await bgEkObjekteLaden(alt ? alt.objektId : '');
+  bgEkZweckWechsel();
+  bgEkFotoZeigen();
+  bgEkPosZeigen();   // A528
+  if(verw){
+    const z = document.getElementById('bgEkZuordnung');
+    if(z) z.value = zweck === 'mieter' ? 'mieter' : 'reparatur';
+  }
+}
+async function bgEkKasseWechsel(){ await bgEkObjekteLaden(''); }
+async function bgEkObjekteLaden(vorwahl){
+  const kasse = document.getElementById('bgEkKasse')?.value;
+  const sel = document.getElementById('bgEkObjekt');
+  if(!sel) return;
+  const obj = await bgObjekteFuer(kasse);
+  sel.innerHTML = obj.map(o => `<option value="${escAttr(o.id)}"${o.id === vorwahl ? ' selected' : ''}>${esc(o.name)}</option>`).join('');
+  await bgEkMieterLaden();
+}
+async function bgEkMieterLaden(){
+  const oid = document.getElementById('bgEkObjekt')?.value;
+  const sel = document.getElementById('bgEkMieter');
+  if(!sel) return;
+  const heute = today();
+  const ms = (await idbGetAll('mieter').catch(() => [])).filter(m => m && m.objektId === oid && !m.geloescht && !m._vormieter && !m._zukuenftig
+    && (!m.auszug || String(m.auszug) >= heute))
+    .sort((a, b) => (parseInt(a.weNr, 10) || 0) - (parseInt(b.weNr, 10) || 0) || String(a.weNr || '').localeCompare(String(b.weNr || '')));
+  const vor = window._bgEkCtx && window._bgEkCtx.mieterId;
+  sel.innerHTML = '<option value="">– Wohnung wählen –</option>' + ms.map(m => `<option value="${escAttr(m.id)}"${m.id === vor ? ' selected' : ''}>WE ${esc(m.weNr || '?')} · ${esc(m.mieter || '')}</option>`).join('');
+}
+function bgEkZweckWechsel(){
+  const z = document.querySelector('input[name="bgEkZweck"]:checked')?.value || 'objekt';
+  const w = document.getElementById('bgEkMieterWrap'); if(w) w.style.display = z === 'mieter' ? '' : 'none';
+  const zu = document.getElementById('bgEkZuordnung'); if(zu) zu.value = z === 'mieter' ? 'mieter' : (zu.value === 'mieter' ? 'reparatur' : zu.value);
+  const h = document.getElementById('bgEkHinweis');
+  if(h) h.textContent = z === 'mieter' ? 'Die Verwaltung prüft, ob die Kosten als Kleinreparatur an den Mieter gehen.' : '';
+}
+async function bgEkFoto(){
+  const inp = document.getElementById('bgEkFotoIn');
+  const f = inp && inp.files && inp.files[0];
+  if(!f) return;
+  try{ window._bgEkBeleg = await compressFoto(f, 1400, 0.7); }catch(e){ toast('Foto konnte nicht gelesen werden'); return; }
+  bgEkFotoZeigen();
+  await bgEkKiErkennen(true);   // A528: gleich auslesen; ohne Schlüssel still
+}
+function bgEkFotoZeigen(){
+  const v = document.getElementById('bgEkFotoVorschau');
+  if(!v) return;
+  v.innerHTML = window._bgEkBeleg ? `<img src="${escAttr(window._bgEkBeleg)}" alt="Kassenbon" style="max-width:100%;max-height:220px;border-radius:8px;border:1px solid var(--ink-10);display:block">
+    <button type="button" class="btn btn-sm btn-danger" style="margin-top:4px" data-action-click="bgEkFotoWeg"><i class="ti ti-trash"></i> Foto entfernen</button>` : '';
+}
+function bgEkFotoWeg(){ window._bgEkBeleg = null; bgEkFotoZeigen(); }
+
+async function bgEinkaufSpeichern(){
+  const ctx = window._bgEkCtx || {};
+  const alt = ctx.id ? await idbGet('bargeld', ctx.id).catch(() => null) : null;
+  if(alt && !bgDarfBearbeiten(alt)){ toast('Dieser Einkauf lässt sich nicht mehr ändern'); return; }
+  const kasse = document.getElementById('bgEkKasse')?.value || '';
+  const datum = document.getElementById('bgEkDatum')?.value || '';
+  const betrag = bgBetragZahl(document.getElementById('bgEkBetrag')?.value);
+  const lieferant = (document.getElementById('bgEkLieferant')?.value || '').trim().slice(0, 80);
+  const notiz = (document.getElementById('bgEkNotiz')?.value || '').trim().slice(0, 200);
+  const objektId = document.getElementById('bgEkObjekt')?.value || '';
+  const zweck = document.querySelector('input[name="bgEkZweck"]:checked')?.value === 'mieter' ? 'mieter' : 'objekt';
+  const mieterId = zweck === 'mieter' ? (document.getElementById('bgEkMieter')?.value || '') : '';
+  const verw = istVerwalter();
+  if(!bgKassenSichtbar().some(k => k.id === kasse)){ toast('Kein Zugriff auf diese Kasse'); return; }
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(datum) || datum > today()){ toast('Bitte ein Datum bis heute angeben'); return; }
+  if(!(betrag > 0)){ toast('Bitte einen Betrag über 0 € angeben'); return; }
+  if(!lieferant){ toast('Bitte das Geschäft angeben'); return; }
+  if(!notiz){ toast('Bitte angeben, was gekauft wurde'); return; }
+  if(!objektId || !(await bgObjekteFuer(kasse)).some(o => o.id === objektId)){ toast('Bitte das Objekt wählen'); return; }
+  if(zweck === 'mieter' && !mieterId){ toast('Bitte die Wohnung wählen'); return; }
+  if(!verw && !window._bgEkBeleg){ toast('Bitte ein Foto vom Kassenbon aufnehmen'); return; }
+  const m = mieterId ? await idbGet('mieter', mieterId).catch(() => null) : null;
+  const rec = Object.assign({}, alt || {}, {
+    id: alt ? alt.id : uid(),
+    kasse, art: 'einkauf', datum, betrag, lieferant, notiz, objektId, zweck,
+    mieterId: m ? m.id : '', weNr: m ? String(m.weNr || '') : '',
+    beleg: window._bgEkBeleg || null, belegMime: window._bgEkBeleg ? 'image/jpeg' : null,
+    positionen: Array.isArray(window._bgEkPos) && window._bgEkPos.length ? window._bgEkPos.slice(0, 60) : null,   // A528
+    quelle: (alt && alt.quelle) || (verw ? 'verwalter' : 'hm'),
+    geprueft: false,
+    erstellt: (alt && alt.erstellt) || nowIso(),
+    erstellerId: (alt && alt.erstellerId) || CU?.id || '',
+    ersteller: (alt && alt.ersteller) || CU?.name || '',
+    geaendert: nowIso(),
+  });
+  // Vorher-Stand der Kasse, um auf ein Minus hinzuweisen
+  const vorher = bgKassenstand((await bgAlle()).filter(b => b.kasse === kasse && b.id !== rec.id)).saldo;
+  await idbPut('bargeld', rec);
+  let meldung = 'Einkauf gespeichert ✓';
+  if(verw && document.getElementById('bgEkUebernehmen')?.checked){
+    const z = document.getElementById('bgEkZuordnung')?.value || (zweck === 'mieter' ? 'mieter' : 'reparatur');
+    try{ await bgRechnungAnlegen(rec, z); meldung = 'Einkauf gespeichert und in die Rechnungen übernommen ✓'; }
+    catch(e){ console.warn('Bargeld -> Rechnung:', e); meldung = 'Einkauf gespeichert – die Rechnung konnte nicht angelegt werden'; }
+  }
+  window._bgEkBeleg = null; window._bgEkPos = [];
+  closeModal();
+  syncSoon();
+  const nachher = rc(vorher - betrag);
+  toast(nachher < 0 ? meldung + ' · Kasse jetzt ' + fmtEur(nachher) + (verw ? '' : ' – du bekommst den Betrag bei der nächsten Übergabe') : meldung, nachher < 0 ? 8000 : undefined);
+  if(curPage === 'bargeld') renderBargeld();
+}
+
+/* ── Bargeld übergeben (nur Verwalter) ─────────────────────────────── */
+async function modalBgUebergabe(kasse, id){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const alt = id ? await idbGet('bargeld', id).catch(() => null) : null;
+  if(alt && alt.art === 'einkauf') return modalBgEinkauf(id);
+  kasse = (alt && alt.kasse) || kasse || BG_KASSEN[0].id;
+  window._bgUbCtx = { id: alt ? alt.id : null };
+  showModal(`
+    <div class="m-title"><i class="ti ti-cash"></i> ${alt ? 'Eintrag bearbeiten' : 'Bargeld eintragen'}</div>
+    <div class="f"><label for="bgUbKasse">Kasse</label><select id="bgUbKasse">${BG_KASSEN.map(k => `<option value="${escAttr(k.id)}"${k.id === kasse ? ' selected' : ''}>${esc(k.name)}</option>`).join('')}</select></div>
+    <div class="f"><label for="bgUbArt">Art</label><select id="bgUbArt">${['uebergabe', 'anfang', 'rueckgabe'].map(a => `<option value="${a}"${(alt ? alt.art : 'uebergabe') === a ? ' selected' : ''}>${esc(BG_ARTEN[a].label)}</option>`).join('')}</select></div>
+    <div class="f-row">
+      <div class="f"><label for="bgUbDatum">Datum *</label><input type="date" id="bgUbDatum" max="${escAttr(today())}" value="${escAttr(alt ? alt.datum : today())}"></div>
+      <div class="f"><label for="bgUbBetrag">Betrag (€) *</label><input type="text" inputmode="decimal" id="bgUbBetrag" placeholder="0,00" value="${escAttr(alt ? String(alt.betrag).replace('.', ',') : '')}"></div>
+    </div>
+    <div class="f"><label for="bgUbNotiz">Notiz</label><input type="text" id="bgUbNotiz" maxlength="200" placeholder="z. B. an Dirk übergeben" value="${escAttr(alt ? alt.notiz || '' : '')}"></div>
+    <div class="f-row" style="margin-top:8px">
+      <button class="btn btn-copper btn-full" data-action-click="bgUebergabeSpeichern"><i class="ti ti-check"></i> Speichern</button>
+      <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
+    </div>`);
+}
+async function bgUebergabeSpeichern(){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const ctx = window._bgUbCtx || {};
+  const alt = ctx.id ? await idbGet('bargeld', ctx.id).catch(() => null) : null;
+  const kasse = document.getElementById('bgUbKasse')?.value || '';
+  const art = document.getElementById('bgUbArt')?.value || '';
+  const datum = document.getElementById('bgUbDatum')?.value || '';
+  const betrag = bgBetragZahl(document.getElementById('bgUbBetrag')?.value);
+  const notiz = (document.getElementById('bgUbNotiz')?.value || '').trim().slice(0, 200);
+  if(!BG_KASSEN.some(k => k.id === kasse) || !['uebergabe', 'anfang', 'rueckgabe'].includes(art)){ toast('Bitte Kasse und Art wählen'); return; }
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(datum) || datum > today()){ toast('Bitte ein Datum bis heute angeben'); return; }
+  if(!(betrag > 0)){ toast('Bitte einen Betrag über 0 € angeben'); return; }
+  await idbPut('bargeld', Object.assign({}, alt || {}, {
+    id: alt ? alt.id : uid(), kasse, art, datum, betrag, notiz, quelle: 'verwalter',
+    erstellt: (alt && alt.erstellt) || nowIso(), erstellerId: (alt && alt.erstellerId) || CU?.id || '',
+    ersteller: (alt && alt.ersteller) || CU?.name || '', geaendert: nowIso(),
+  }));
+  closeModal(); syncSoon();
+  toast(BG_ARTEN[art].label + ' gespeichert ✓');
+  if(curPage === 'bargeld') renderBargeld();
+}
+
+/* ── Detail, Prüfen, Kleinreparatur, Löschen ─────────────────────── */
+async function modalBgDetail(id){
+  const b = await idbGet('bargeld', id).catch(() => null);
+  if(!b || !bgKassenSichtbar().some(k => k.id === b.kasse)){ toast('Eintrag nicht gefunden'); return; }
+  const verw = istVerwalter();
+  const ek = b.art === 'einkauf';
+  const o = b.objektId ? getObj(b.objektId) : null;
+  const zeile = (l, v) => v ? `<div style="display:flex;gap:8px;font-size:13px;padding:3px 0"><span style="color:var(--ink-40);min-width:96px">${esc(l)}</span><span style="flex:1;overflow-wrap:anywhere">${esc(v)}</span></div>` : '';
+  const rechnung = b.rechnungId ? await idbGet('rechnungen', b.rechnungId).catch(() => null) : null;
+  const zuDefault = b.zweck === 'mieter' ? 'mieter' : 'reparatur';
+  showModal(`
+    <div class="m-title"><i class="ti ${ek ? 'ti-shopping-cart' : 'ti-cash'}"></i> ${esc(ek ? (b.lieferant || 'Einkauf') : BG_ARTEN[b.art].label)}</div>
+    ${zeile('Kasse', bgKasseName(b.kasse))}
+    ${zeile('Datum', fmtDatumKurz(b.datum))}
+    ${zeile('Betrag', fmtEur(b.betrag))}
+    ${ek ? zeile('Gekauft', b.notiz) : zeile('Notiz', b.notiz)}
+    ${zeile('Objekt', o ? o.name : '')}
+    ${ek ? zeile('Wofür', b.zweck === 'mieter' ? 'Reparatur in WE ' + (b.weNr || '?') : 'Objekt') : ''}
+    ${zeile('Erfasst von', b.ersteller || '')}
+    ${ek && Array.isArray(b.positionen) && b.positionen.length ? `<details style="font-size:12px;margin:4px 0"><summary style="cursor:pointer;color:var(--ink-60)">${b.positionen.length} Position${b.positionen.length === 1 ? '' : 'en'} vom Bon</summary>${b.positionen.map(p => `<div style="display:flex;justify-content:space-between;gap:8px;padding:2px 0;border-bottom:1px solid var(--ink-10)"><span style="overflow-wrap:anywhere">${esc(p.klartext || p.bezeichnung)}</span><span>${p.gesamtpreis != null ? esc(fmtEur(p.gesamtpreis)) : ''}</span></div>`).join('')}</details>` : ''}
+    ${ek ? zeile('Status', b.geprueft ? (b.quelle === 'rechnung' ? 'aus der Rechnungserfassung' : 'geprüft' + (b.geprueftVon ? ' von ' + b.geprueftVon : '') + (b.geprueftAm ? ' am ' + fmtDatumKurz(String(b.geprueftAm).slice(0, 10)) : '')) : 'zu prüfen') : ''}
+    ${b.beleg ? `<img src="${escAttr(b.beleg)}" alt="Kassenbon" style="max-width:100%;max-height:320px;border-radius:8px;border:1px solid var(--ink-10);margin:8px 0;display:block;cursor:zoom-in" data-action-click="bgBelegZeigen" data-arg="${escAttr(b.id)}">`
+      : (ek && rechnung ? `<div style="font-size:12px;color:var(--ink-60);margin:6px 0">Der Kassenbon liegt bei der Rechnung.</div>` : '')}
+    ${verw && ek && !b.geprueft ? `<div class="f" style="margin-top:8px"><label for="bgPrZuordnung">Art in den Rechnungen</label>
+      <select id="bgPrZuordnung">${RECHN_ZUORDNUNG.filter(z => z.id !== 'heizextern').map(z => `<option value="${escAttr(z.id)}"${z.id === zuDefault ? ' selected' : ''}>${esc(z.name)}</option>`).join('')}</select></div>
+      <button class="btn btn-copper btn-full" style="margin-bottom:6px" data-action-click="bgUebernehmen" data-arg="${escAttr(b.id)}"><i class="ti ti-checks"></i> Geprüft – in die Rechnungen übernehmen</button>` : ''}
+    ${verw && ek && b.zweck === 'mieter' && b.mieterId ? `<button class="btn btn-full" style="margin-bottom:6px" data-action-click="bgKrAnlegen" data-arg="${escAttr(b.id)}"><i class="ti ti-receipt"></i> Als Kleinreparatur beim Mieter anlegen${b.krGeoeffnet ? ' (schon geöffnet)' : ''}</button>` : ''}
+    ${ek && b.quelle !== 'rechnung' ? `<button class="btn btn-full" style="margin-bottom:6px" data-action-click="modalBgLager" data-arg="${escAttr(b.id)}"><i class="ti ti-package"></i> Ins Lager übernehmen</button>` : ''}
+    ${verw && rechnung ? `<button class="btn btn-full" style="margin-bottom:6px" data-action-click="bgRechnungOeffnen" data-arg="${escAttr(rechnung.id)}"><i class="ti ti-file-invoice"></i> Rechnung öffnen</button>` : ''}
+    ${bgDarfBearbeiten(b) ? `<button class="btn btn-full" style="margin-bottom:6px" data-action-click="${ek ? 'modalBgEinkauf' : 'modalBgUebergabe'}" data-arg="${escAttr(ek ? b.id : b.kasse)}"${ek ? '' : ` data-arg2="${escAttr(b.id)}"`}><i class="ti ti-pencil"></i> Bearbeiten</button>` : ''}
+    ${bgDarfLoeschen(b) ? `<button class="btn btn-full btn-danger" style="margin-bottom:6px" data-action-click="bgLoeschen" data-arg="${escAttr(b.id)}"><i class="ti ti-trash"></i> Löschen</button>` : ''}
+    <button class="btn btn-full" data-action-click="closeModal">Schließen</button>`);
+}
+function bgDarfLoeschen(b){
+  if(!b || b.quelle === 'rechnung') return false;
+  if(istVerwalter()) return true;
+  return b.art === 'einkauf' && bgDarfBearbeiten(b);
+}
+async function bgBelegZeigen(id){ const b = await idbGet('bargeld', id).catch(() => null); if(b && b.beleg) openFoto(b.beleg, 'Kassenbon ' + (b.lieferant || '')); }
+async function bgRechnungOeffnen(rid){ closeModal(); await modalRechnungDetail(rid); }
+
+/* Rechnung zu einem Einkauf anlegen (bezahlt aus der Kasse). Der Bon wandert in die Rechnung. */
+async function bgRechnungAnlegen(b, zuordnung){
+  if(!istVerwalter()) throw new Error('Nur für Verwalter');
+  if(b.rechnungId && await idbGet('rechnungen', b.rechnungId).catch(() => null)) return b.rechnungId;
+  const z = RECHN_ZUORDNUNG.some(x => x.id === zuordnung) ? zuordnung : 'reparatur';
+  const m = b.mieterId ? await idbGet('mieter', b.mieterId).catch(() => null) : null;
+  const rid = uid();
+  await idbPut('rechnungen', {
+    id: rid, lieferant: b.lieferant, rechnungsnr: '', datum: b.datum, faellig: null, betrag: Number(b.betrag) || 0,
+    zuordnung: z, objektId: b.objektId || null,
+    mieterId: z === 'mieter' && m ? m.id : null,
+    mieterName: z === 'mieter' && m ? ('WE ' + (m.weNr || '') + ' · ' + ((typeof hauptmieterNameVoll === 'function' && hauptmieterNameVoll(m)) || m.mieter || '')) : null,
+    kostenartId: null, kostenartName: null, reparaturId: null, reparaturTitel: null,
+    bezahlt: true, bezahltAm: b.datum, zahlkonto: 'Barkasse ' + bgKasseKuerzel(b.kasse),
+    notiz: 'Hausmeisterkasse ' + bgKasseName(b.kasse) + ': ' + (b.notiz || '') + (b.ersteller ? ' (gekauft von ' + b.ersteller + ')' : ''),
+    beleg: b.beleg || null, belegMime: b.beleg ? (b.belegMime || 'image/jpeg') : null, belegName: b.beleg ? 'Kassenbon.jpg' : null,
+    positionen: Array.isArray(b.positionen) && b.positionen.length ? b.positionen.map(p => Object.assign({ markiert:true }, p)) : null,   // A528
+    bargeldId: b.id, quelle: 'bargeld',
+    erstelltIso: nowIso(), ersteller: CU?.name || '', geaendert: nowIso(),
+  });
+  await idbPut('bargeld', Object.assign({}, b, { rechnungId: rid, geprueft: true, geprueftAm: nowIso(), geprueftVon: CU?.name || '',
+    beleg: null, belegMime: null, geaendert: nowIso() }));
+  return rid;
+}
+async function bgUebernehmen(id){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const b = await idbGet('bargeld', id).catch(() => null);
+  if(!b || b.art !== 'einkauf' || b.geprueft){ toast('Nichts zu übernehmen'); return; }
+  const z = document.getElementById('bgPrZuordnung')?.value || (b.zweck === 'mieter' ? 'mieter' : 'reparatur');
+  try{ await bgRechnungAnlegen(b, z); }
+  catch(e){ console.warn('Bargeld übernehmen:', e); toast('Die Rechnung konnte nicht angelegt werden'); return; }
+  syncSoon();
+  toast('Geprüft und in die Rechnungen übernommen ✓');
+  if(b.zweck === 'mieter' && b.mieterId){ await modalBgDetail(id); }
+  else { closeModal(); }
+  if(curPage === 'bargeld') renderBargeld();
+}
+/* Kleinreparatur-Vorgang mit dem Material aus dem Einkauf vorbelegen - entscheiden und speichern
+   tut der Verwalter im gewohnten Dialog (Jahresgrenze, Zugriff des Mieters, Sperrliste). */
+async function bgKrAnlegen(id){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const b = await idbGet('bargeld', id).catch(() => null);
+  if(!b || !b.mieterId){ toast('Keine Wohnung zugeordnet'); return; }
+  await idbPut('bargeld', Object.assign({}, b, { krGeoeffnet: nowIso() }));
+  syncSoon();
+  closeModal();
+  await modalKrAbrechnung(b.mieterId);
+  if(!document.getElementById('krAnlass')) return;
+  window._krPos = [{ bezeichnung: b.notiz || ('Material ' + (b.lieferant || '')), betrag: String(b.betrag).replace('.', ',') }];
+  const setze = (eid, v) => { const e = document.getElementById(eid); if(e && !e.readOnly && !e.disabled) e.value = v; };
+  setze('krAnlass', b.notiz || '');
+  setze('krDatum', b.datum || today());
+  setze('krQuelle', 'eigen');
+  setze('krArbeiten', 'Material: ' + (b.notiz || '') + ' (' + (b.lieferant || '') + ', ' + fmtDatumKurz(b.datum) + ', ' + fmtEur(b.betrag) + ', Kassenbon liegt vor)');
+  krPosZeichnen();
+  try{ krNeuBerechnen(); }catch(_){}
+}
+async function bgLoeschen(id){
+  const b = await idbGet('bargeld', id).catch(() => null);
+  if(!b || !bgDarfLoeschen(b)){ toast('Löschen nicht möglich'); return; }
+  const rechnung = b.rechnungId ? await idbGet('rechnungen', b.rechnungId).catch(() => null) : null;
+  if(!confirm('Eintrag „' + (b.art === 'einkauf' ? b.lieferant : BG_ARTEN[b.art].label) + '“ über ' + fmtEur(b.betrag) + ' löschen?'
+    + (rechnung ? '\n\nDie daraus angelegte Rechnung bleibt in der Rechnungsverwaltung – bitte dort selbst prüfen.' : ''))) return;
+  await deleteMitTombstone('bargeld', id);
+  if(rechnung){ try{ await idbPut('rechnungen', Object.assign({}, rechnung, { bargeldId: null, geaendert: nowIso() })); }catch(_){} }
+  closeModal();
+  toast('Gelöscht');
+  if(curPage === 'bargeld') renderBargeld();
+}
+
+/* Kassenbuch einer Kasse drucken / als PDF speichern. */
+async function bgDrucken(kasse){
+  if(!bgKassenSichtbar().some(k => k.id === kasse)) return;
+  const liste = bgSortiert((await bgAlle()).filter(b => b.kasse === kasse));
+  let s = 0;
+  const zeilen = liste.map(b => {
+    s = rc(s + bgWirkung(b));
+    const o = b.objektId ? getObj(b.objektId) : null;
+    const w = bgWirkung(b);
+    return `<tr><td>${esc(fmtDatumKurz(b.datum))}</td><td>${esc(b.art === 'einkauf' ? (b.lieferant || '') : BG_ARTEN[b.art].label)}</td>
+      <td>${esc([b.notiz, o ? o.name : '', b.weNr ? 'WE ' + b.weNr : ''].filter(Boolean).join(' · '))}</td>
+      <td class="r">${w > 0 ? esc(fmtEur(w)) : ''}</td><td class="r">${w < 0 ? esc(fmtEur(-w)) : ''}</td><td class="r">${esc(fmtEur(s))}</td>
+      <td>${b.art === 'einkauf' ? (b.geprueft ? 'geprüft' : 'offen') : ''}</td></tr>`;
+  }).join('');
+  const html = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Kassenbuch ${esc(bgKasseName(kasse))}</title>
+    <style>body{font:11px Arial,sans-serif;margin:16mm 12mm}h1{font-size:16px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:10px}
+    th,td{border-bottom:1px solid #ccc;padding:4px 5px;text-align:left;vertical-align:top}th{background:#f2f2f2}.r{text-align:right;white-space:nowrap}</style></head>
+    <body><h1>Kassenbuch Hausmeisterkasse ${esc(bgKasseName(kasse))}</h1>
+    <div>Stand ${esc(fmtDatumKurz(today()))} · Kassenstand <b>${esc(fmtEur(s))}</b></div>
+    <table><thead><tr><th>Datum</th><th>Vorgang</th><th>Zweck / Objekt</th><th class="r">Eingang</th><th class="r">Ausgabe</th><th class="r">Stand</th><th>Prüfung</th></tr></thead>
+    <tbody>${zeilen || '<tr><td colspan="7">Keine Einträge</td></tr>'}</tbody></table></body></html>`;
+  druckHTML(html);
+}
+
+registerActions({ bgOeffnen, bgAlleUmschalten, modalBgEinkauf, bgEkKasseWechsel, bgEkMieterLaden, bgEkZweckWechsel, bgEkFoto, bgEkFotoWeg,
+  bgEinkaufSpeichern, modalBgUebergabe, bgUebergabeSpeichern, modalBgDetail, bgBelegZeigen, bgRechnungOeffnen, bgUebernehmen, bgKrAnlegen,
+  bgLoeschen, bgDrucken });
+
+/* Seite 'bargeld' an die Navigation hängen (window.nav ist hier schon gesetzt). */
+(function bgNavHaken(){
+  const vorher = window.nav;
+  window.nav = async function(id, title, sub, push){
+    await vorher.apply(this, arguments);
+    if(id === 'bargeld') await _safeRender('bargeld', renderBargeld);
+  };
+})();
+
+/* ═══════════════════════════════════════════════════════════════════════
+   A528 (05.12.2026) – Bargeldbuch: KI-Erkennung des Kassenbons, Lager, Claude-Anbindung (App-Seite)
+   Nutzerwunsch 05.12.2026, 16:55: Der Hausmeister macht nur ein Foto, die KI trägt alles ein, er kann
+   noch ändern, das Bild wird gespeichert. Dazu die offenen Punkte aus A527.
+   - KI: derselbe Endpunkt wie die Rechnungserfassung (/api/rechnung-ocr). Hausmeister-Geräte haben den
+     Backend-Schlüssel nie (R-04) - sie nutzen einen eigenen Azure-Funktionsschlüssel, der NUR für die
+     Funktion rechnungOcr gilt (settings 'belegKiKey', geheim: kein Abgleich, keine Sicherung).
+   - Lager: Positionen eines Einkaufs ins Lager übernehmen (Lagerartikel-Dialog vorbelegt).
+   - Claude: Eingang art 'bargeld' (&bargeld=1) und Kassenstand im Spiegel (nur „mit Beträgen“).
+     Wirksam erst mit Backend B35; ältere Backends ignorieren beides.
+   ═══════════════════════════════════════════════════════════════════════ */
+async function bgKiSchluessel(){
+  const b = (await idbGet('settings', 'backendKey').catch(() => null))?.value;
+  if(b) return b;
+  return (await idbGet('settings', 'belegKiKey').catch(() => null))?.value || '';
+}
+async function bgKiStatusHTML(){
+  const voll = !!(await idbGet('settings', 'backendKey').catch(() => null))?.value;
+  if(voll) return '';
+  const eigen = !!(await idbGet('settings', 'belegKiKey').catch(() => null))?.value;
+  return `<div style="font-size:11px;color:var(--ink-60);margin:-6px 0 12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+    <i class="ti ti-sparkles"></i> KI-Erkennung der Kassenbons: <b>${eigen ? 'eingerichtet' : 'nicht eingerichtet'}</b>
+    <button class="btn btn-sm" data-action-click="modalBgKiEinrichten">${eigen ? 'ändern' : 'einrichten'}</button></div>`;
+}
+function modalBgKiEinrichten(){
+  showModal(`
+    <div class="m-title"><i class="ti ti-sparkles"></i> KI-Erkennung einrichten</div>
+    <p style="font-size:12px;color:var(--ink-60);line-height:1.5;margin-bottom:10px">Den <b>Beleg-Schlüssel</b> bekommst du von der Verwaltung.
+      Er erlaubt nur das Auslesen von Kassenbons und bleibt auf diesem Gerät (kein Abgleich, keine Sicherung).</p>
+    <div class="f"><label for="bgKiKey">Beleg-Schlüssel</label><input type="password" id="bgKiKey" autocomplete="off" spellcheck="false"></div>
+    <div class="f-row" style="margin-top:8px">
+      <button class="btn btn-copper btn-full" data-action-click="bgKiSpeichern"><i class="ti ti-check"></i> Speichern</button>
+      <button class="btn btn-full" data-action-click="bgKiEntfernen"><i class="ti ti-trash"></i> Entfernen</button>
+    </div>
+    <button class="btn btn-full" style="margin-top:6px" data-action-click="closeModal">Abbrechen</button>`);
+}
+async function bgKiSpeichern(){
+  const v = String(document.getElementById('bgKiKey')?.value || '').trim();
+  if(!/^[A-Za-z0-9_\-=]{20,200}$/.test(v)){ toast('Das sieht nicht wie ein Schlüssel aus'); return; }
+  await idbPut('settings', { id:'belegKiKey', value:v });
+  closeModal(); toast('KI-Erkennung eingerichtet ✓');
+  if(curPage === 'bargeld') renderBargeld();
+}
+async function bgKiEntfernen(){
+  await idbDelete('settings', 'belegKiKey').catch(() => {});
+  closeModal(); toast('Beleg-Schlüssel entfernt');
+  if(curPage === 'bargeld') renderBargeld();
+}
+
+/* Foto des Kassenbons auswerten und die Maske vorbelegen. Felder, die schon etwas enthalten, bleiben. */
+async function bgEkKiErkennen(still){
+  if(!window._bgEkBeleg){ if(!still) toast('Bitte zuerst den Kassenbon fotografieren'); return; }
+  const key = await bgKiSchluessel();
+  if(!key){ if(!still) toast('KI-Erkennung ist auf diesem Gerät nicht eingerichtet – bitte selbst eintragen'); return; }
+  const st = document.getElementById('bgEkKiStatus');
+  const knopf = document.getElementById('bgEkKiBtn');
+  if(st) st.innerHTML = '<i class="ti ti-loader"></i> Kassenbon wird gelesen …';
+  if(knopf) knopf.disabled = true;
+  try{
+    const kasse = document.getElementById('bgEkKasse')?.value;
+    const obj = await bgObjekteFuer(kasse);
+    const res = await fetchMitTimeout(BACKEND_AZURE + '/api/rechnung-ocr', {
+      method:'POST', headers:{ 'Content-Type':'application/json', 'x-functions-key':key },
+      body: JSON.stringify({ fileBase64: String(window._bgEkBeleg).split(',')[1] || '', mimeType:'image/jpeg',
+        objekte: obj.map(o => ({ id:o.id, name:o.name, adresse:o.adresse || '' })) })
+    }, 45000);
+    if(res.status === 401 || res.status === 403){ if(st) st.textContent = 'Schlüssel abgelehnt – bitte selbst eintragen.'; return; }
+    if(!res.ok){ if(st) st.textContent = 'Lesen nicht möglich (' + res.status + ') – bitte selbst eintragen.'; return; }
+    const v = await res.json().catch(() => null);
+    if(!v || v.error){ if(st) st.textContent = 'Nichts erkannt – bitte selbst eintragen.'; return; }
+    const n = bgEkKiAnwenden(v, obj);
+    if(st) st.innerHTML = n ? '<i class="ti ti-sparkles"></i> Von der KI eingetragen – bitte kurz prüfen.' : 'Nichts erkannt – bitte selbst eintragen.';
+  }catch(e){
+    if(st) st.textContent = (e && e.name === 'AbortError') ? 'Zeitüberschreitung – bitte selbst eintragen.' : 'Keine Verbindung – bitte selbst eintragen.';
+  }finally{ if(knopf) knopf.disabled = false; }
+}
+function bgEkKiAnwenden(v, obj){
+  let n = 0;
+  const leer = id => { const e = document.getElementById(id); return e && !String(e.value || '').trim(); };
+  const setze = (id, wert) => { const e = document.getElementById(id); if(e && wert != null && wert !== '' && leer(id)){ e.value = wert; n++; } };
+  setze('bgEkLieferant', String(v.lieferant || '').slice(0, 80));
+  if(/^\d{4}-\d{2}-\d{2}$/.test(v.datum || '') && v.datum <= today()){
+    const d = document.getElementById('bgEkDatum'); if(d && d.value !== v.datum){ d.value = v.datum; n++; }
+  }
+  if(v.betrag != null && isFinite(Number(v.betrag)) && Number(v.betrag) > 0) setze('bgEkBetrag', String(Math.round(Number(v.betrag) * 100) / 100).replace('.', ','));
+  const pos = Array.isArray(v.positionen) ? v.positionen.map(p => ({
+    bezeichnung: String(p && p.bezeichnung || '').slice(0, 200),
+    klartext: p && p.klartext ? String(p.klartext).slice(0, 200) : undefined,
+    artikelnr: p && p.artikelnr != null ? String(p.artikelnr).slice(0, 60) : undefined,
+    menge: typeof (p && p.menge) === 'number' ? p.menge : undefined,
+    einheit: p && p.einheit != null ? String(p.einheit).slice(0, 16) : undefined,
+    einzelpreis: typeof (p && p.einzelpreis) === 'number' ? p.einzelpreis : undefined,
+    gesamtpreis: typeof (p && p.gesamtpreis) === 'number' ? p.gesamtpreis : undefined,
+  })).filter(p => p.bezeichnung).slice(0, 60) : [];
+  if(pos.length){
+    window._bgEkPos = pos;
+    const text = pos.slice(0, 4).map(p => p.klartext || p.bezeichnung).join(', ') + (pos.length > 4 ? ' …' : '');
+    setze('bgEkNotiz', text.slice(0, 200));
+    bgEkPosZeigen();
+  } else if(v.notizVorschlag) setze('bgEkNotiz', String(v.notizVorschlag).slice(0, 200));
+  const ov = v.objektVorschlag;
+  if(ov && ov.objektId && (ov.konfidenz === 'hoch' || ov.konfidenz === 'mittel') && obj.some(o => o.id === ov.objektId)){
+    const s = document.getElementById('bgEkObjekt'); if(s && s.value !== ov.objektId){ s.value = ov.objektId; bgEkMieterLaden(); n++; }
+  }
+  return n;
+}
+function bgEkPosZeigen(){
+  const w = document.getElementById('bgEkPos');
+  if(!w) return;
+  const pos = window._bgEkPos || [];
+  w.innerHTML = pos.length ? `<details style="font-size:12px;margin:-4px 0 8px"><summary style="cursor:pointer;color:var(--ink-60)">${pos.length} Position${pos.length === 1 ? '' : 'en'} vom Bon</summary>`
+    + pos.map(p => `<div style="display:flex;justify-content:space-between;gap:8px;padding:2px 0;border-bottom:1px solid var(--ink-10)"><span style="overflow-wrap:anywhere">${esc(p.klartext || p.bezeichnung)}${p.menge && p.menge !== 1 ? ' × ' + esc(String(p.menge)) : ''}</span><span>${p.gesamtpreis != null ? esc(fmtEur(p.gesamtpreis)) : ''}</span></div>`).join('')
+    + `</details>` : '';
+}
+
+/* Positionen eines Einkaufs ins Lager übernehmen - Auswahl, dann der gewohnte Lagerartikel-Dialog vorbelegt. */
+async function modalBgLager(id){
+  const b = await idbGet('bargeld', id).catch(() => null);
+  if(!b){ toast('Eintrag nicht gefunden'); return; }
+  const rech = b.rechnungId ? await idbGet('rechnungen', b.rechnungId).catch(() => null) : null;
+  const pos = (Array.isArray(b.positionen) && b.positionen.length) ? b.positionen : ((rech && Array.isArray(rech.positionen)) ? rech.positionen : []);
+  window._bgLagerCtx = { id, pos };
+  showModal(`
+    <div class="m-title"><i class="ti ti-package"></i> Ins Lager übernehmen</div>
+    <p style="font-size:12px;color:var(--ink-60);margin-bottom:8px">Welcher Artikel kommt ins Lager? Der Lagerdialog öffnet sich vorbelegt.</p>
+    ${pos.map((p, i) => `<button class="btn btn-full" style="margin-bottom:6px;justify-content:flex-start;text-align:left" data-action-click="bgLagerOeffnen" data-arg="${i}" data-argnum>
+      <i class="ti ti-plus"></i> ${esc(p.klartext || p.bezeichnung)}${p.gesamtpreis != null ? ' · ' + esc(fmtEur(p.gesamtpreis)) : ''}</button>`).join('')}
+    <button class="btn btn-full" style="margin-bottom:6px" data-action-click="bgLagerOeffnen" data-arg="-1" data-argnum><i class="ti ti-plus"></i> ${pos.length ? 'Anderer Artikel' : 'Artikel anlegen'}</button>
+    <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>`);
+}
+async function bgLagerOeffnen(i){
+  const ctx = window._bgLagerCtx || {};
+  const b = await idbGet('bargeld', ctx.id).catch(() => null);
+  if(!b) return;
+  const p = (i >= 0 && ctx.pos && ctx.pos[i]) || null;
+  const menge = p && typeof p.menge === 'number' && p.menge > 0 ? p.menge : 1;
+  const preis = p ? (typeof p.einzelpreis === 'number' ? p.einzelpreis : (typeof p.gesamtpreis === 'number' ? Math.round(p.gesamtpreis / menge * 100) / 100 : null)) : null;
+  closeModal();
+  await renderLagerArtikelForm({
+    bezeichnung: p ? (p.klartext || p.bezeichnung) : (b.notiz || ''),
+    bestand: menge, preis, neupreis: preis, kaufdatum: b.datum || '', standort: b.kasse,
+    verwendungszweck: 'Gekauft bei ' + (b.lieferant || '') + ' am ' + fmtDatumKurz(b.datum) + ' (Hausmeisterkasse)',
+  }, null);
+}
+
+/* ── Claude (Backend B35): Eingang art 'bargeld' und Kassenstand im Spiegel ── */
+function bgKasseAusText(t){
+  const s = String(t || '').trim().toLowerCase();
+  if(!s) return '';
+  for(const k of BG_KASSEN){ if(s === k.id || s === k.name.toLowerCase() || s === bgKasseKuerzel(k.id).toLowerCase()) return k.id; }
+  if(/d(ü|ue|u)sseldorf|^dus$/.test(s)) return 'duesseldorf';
+  if(/m(ö|oe|o)nchengladbach/.test(s)) return 'mg';
+  const o = OBJEKTE.find(x => !x.privat && x.name.toLowerCase() === s);   // auch ein Objektname führt zur Kasse seines Standorts
+  return o && BG_KASSEN.some(k => k.id === o.gruppe) ? o.gruppe : '';
+}
+/* e: { id, kasse, bewegung: uebergabe|anfang|rueckgabe, datum, betrag, notiz } - nur Verwalter-Gerät. */
+async function eingangBargeld(e){
+  const kasse = bgKasseAusText(e && e.kasse);
+  const art = ['uebergabe', 'anfang', 'rueckgabe'].includes(e && e.bewegung) ? e.bewegung : '';
+  const betrag = Math.round(Number(e && e.betrag) * 100) / 100;
+  if(!kasse) return { ok:false, text:'Bargeld: unbekannte Kasse „' + String(e && e.kasse || '').slice(0, 40) + '“' };
+  if(!art) return { ok:false, text:'Bargeld: unbekannte Art' };
+  if(!(betrag > 0) || betrag > 100000) return { ok:false, text:'Bargeld: ungültiger Betrag' };
+  const datum = /^\d{4}-\d{2}-\d{2}$/.test(e.datum || '') && e.datum <= today() ? e.datum : today();
+  const id = 'cl_' + String(e.id || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 80);
+  if(id === 'cl_') return { ok:false, text:'Bargeld: ohne Kennung' };
+  const tomb = ((await idbGet('settings', 'tombstones').catch(() => null)) || {}).value || {};
+  if((tomb.bargeld && tomb.bargeld[id]) || await idbGet('bargeld', id).catch(() => null)) return { ok:true, schon:true, text:'schon eingetragen' };
+  await idbPut('bargeld', { id, kasse, art, datum, betrag, notiz: String(e.notiz || '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 200),
+    quelle:'claude', erstellt: nowIso(), ersteller:'Claude', geaendert: nowIso() });
+  syncSoon();
+  return { ok:true, text: BG_ARTEN[art].label + ' ' + fmtEur(betrag) + ' · Kasse ' + bgKasseName(kasse) };
+}
+/* Kassenstand je Kasse für bargeld_anzeigen (nur Spiegel „mit Beträgen“). */
+async function bargeldSpiegel(modus){
+  if(modus !== 'mit') return undefined;
+  const alle = await bgAlle();
+  return BG_KASSEN.map(k => {
+    const l = alle.filter(b => b.kasse === k.id);
+    if(!l.length) return null;
+    const st = bgKassenstand(l);
+    return { kasse:k.name, stand:st.saldo, zuPruefen:l.filter(b => b.art === 'einkauf' && !b.geprueft).length,
+      letzte: bgSortiert(l).reverse().slice(0, 15).map(b => ({ datum:b.datum, art:BG_ARTEN[b.art].label,
+        betrag:bgWirkung(b), text:String((b.art === 'einkauf' ? (b.lieferant || '') + ': ' : '') + (b.notiz || '')).slice(0, 160),
+        objekt:b.objektId ? (getObj(b.objektId)?.name || '') : '', we:b.weNr || '', geprueft:b.art === 'einkauf' ? !!b.geprueft : null })) };
+  }).filter(Boolean);
+}
+
+registerActions({ modalBgKiEinrichten, bgKiSpeichern, bgKiEntfernen, bgEkKiErkennen, modalBgLager, bgLagerOeffnen });
 
 
 
