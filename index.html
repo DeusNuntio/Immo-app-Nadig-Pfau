@@ -1493,7 +1493,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=40;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld
-const APP_VERSION = '2026-12-08-A530';
+const APP_VERSION = '2026-12-08-A531';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -22831,7 +22831,7 @@ async function krDruckKarteHTML(){
   if(!istVerwalter()) return '';
   let briefe = [];
   try{ briefe = await idbGetAll('brief_entwuerfe'); }catch(_){ return ''; }
-  const offen = briefe.filter(b => b && b.krId && b.druckOffen && !b.versendetAm && !b._geloescht)
+  const offen = briefe.filter(b => b && (b.krId || b.quelle === 'claude') && b.druckOffen && !b.versendetAm && !b._geloescht)   // A531: Briefe über Claude
     .sort((a, b) => String(a.erstellt || '').localeCompare(String(b.erstellt || '')));
   if(!offen.length) return '';
   const zeilen = [];
@@ -22844,14 +22844,14 @@ async function krDruckKarteHTML(){
         <input type="checkbox" style="width:18px;height:18px" data-action-change="krAusgedruckt" data-arg="${escAttr(b.id)}"></label>
       <div style="flex:1;min-width:0">
         <div style="font-weight:600;overflow-wrap:anywhere">${esc(m ? hauptmieterNameVoll(m) : 'Mieter')} · ${esc((obj && obj.name) || '')}${m && m.weNr ? ' WE ' + esc(String(m.weNr)) : ''}</div>
-        <div style="font-size:11px;color:var(--ink-40);overflow-wrap:anywhere">${esc((kr && kr.anlass) || b.betreff || '')} · ${esc(fmtDate((kr && kr.datum) || ''))}</div>
+        <div style="font-size:11px;color:var(--ink-40);overflow-wrap:anywhere">${b.quelle === 'claude' && !b.krId ? '<i class="ti ti-microphone"></i> Entwurf über Claude · ' : ''}${esc((kr && kr.anlass) || b.betreff || '')} · ${esc(fmtDate((kr && kr.datum) || b.datum || ''))}</div>
       </div>
       <div style="font-weight:600;white-space:nowrap">${kr ? fmtEur(kr.summe) : ''}</div>
       <button class="btn btn-sm" data-action-click="krBriefOeffnen" data-arg="${escAttr(b.id)}" title="Brief öffnen und drucken"><i class="ti ti-printer"></i> Drucken</button>
     </div>`);
   }
   return `<div class="card">
-    <div class="card-hdr"><i class="ti ti-printer"></i> Kleinreparatur-Rechnungen ausdrucken (${offen.length})</div>
+    <div class="card-hdr"><i class="ti ti-printer"></i> ${offen.every(b => b.krId) ? 'Kleinreparatur-Rechnungen' : 'Briefe'} ausdrucken (${offen.length})</div>
     <div style="font-size:11px;color:var(--ink-40);margin-bottom:4px">Nach dem Ausdrucken links abhaken – der Brief gilt dann als versendet.</div>
     ${zeilen.join('')}
   </div>`;
@@ -24451,7 +24451,7 @@ function eingangObjektFinden(text){
   const teil = alle.filter(o => eingangNorm(o.name).startsWith(n) || n.startsWith(eingangNorm(o.name)));
   return teil.length === 1 ? teil[0] : null;
 }
-function eingangZuDatensatz(e, absender){   // A457: absender = claudeAbsender()
+function eingangZuDatensatz(e, absender, benutzer){   // A457: absender = claudeAbsender(); A531: benutzer fuer „zustaendig“
   if(!e || !e.id || !String(e.titel||'').trim()) return null;
   const obj = e.objekt ? eingangObjektFinden(e.objekt) : null;
   const objHinweis = (!obj && e.objekt) ? 'Objekt: ' + e.objekt : '';
@@ -24471,12 +24471,27 @@ function eingangZuDatensatz(e, absender){   // A457: absender = claudeAbsender()
       objektId: obj ? obj.id : ALLGEMEIN_ID, mieterId:null, weNr: obj ? String(e.wohnung || '') : '',
       prio: ['hoch','mittel','niedrig'].includes(e.prio) ? e.prio : 'mittel',
       datum: /^\d{4}-\d{2}-\d{2}$/.test(String(e.faellig||'')) ? e.faellig : '',
-      beschreibung:[e.beschreibung || '', objHinweis, (!obj && e.wohnung) ? 'WE ' + e.wohnung : ''].filter(Boolean).join('\n'),
-      erstellerId:'claude', zugewiesen:'', zugewiesenName:''
+      beschreibung:[e.beschreibung || '', objHinweis, (!obj && e.wohnung) ? 'WE ' + e.wohnung : '',
+        (e.zustaendig && !eingangBenutzer(e.zustaendig, benutzer)) ? 'Zuständig (laut Claude): ' + e.zustaendig : ''].filter(Boolean).join('\n'),
+      erstellerId:'claude', ...eingangZuweisung(e.zustaendig, benutzer)   // A531
     }) };
   }
   return null;
 }
+/* A531 (B36): „zustaendig“ eines To Dos - Benutzer per ganzem Namen, Vor- oder Nachnamen (eindeutig, aktiv). */
+function eingangBenutzer(name, benutzer){
+  const n = eingangNorm(name);
+  if(!n || !Array.isArray(benutzer)) return null;
+  const aktiv = benutzer.filter(u => u && u.aktiv !== false && u.name);
+  const genau = aktiv.filter(u => eingangNorm(u.name) === n);
+  const t = genau.length ? genau : aktiv.filter(u => String(u.name).split(/\s+/).some(w => eingangNorm(w) === n));
+  return t.length === 1 ? t[0] : null;
+}
+function eingangZuweisung(name, benutzer){
+  const u = eingangBenutzer(name, benutzer);
+  return u ? { zugewiesen:u.id, zugewiesenName:u.name } : { zugewiesen:'', zugewiesenName:'' };
+}
+
 /* A456: Mangel aus dem Claude-Eingang (B12, mangel_anlegen). Datensatz 'cl_' + Eingangs-ID wie bei
    Aufgaben: holen zwei Geraete gleichzeitig ab, entsteht EIN Mangel. Erkennt die App das Objekt
    nicht, wird ein To Do angelegt statt den Eintrag zu verwerfen; das Ergebnis geht an Claude zurueck. */
@@ -24778,7 +24793,7 @@ async function eingangAbholen(key){
     /* A482: &bezahlt=1 - B24 liefert „rechnung_bezahlt“ nur an eine App, die es ausfuehrt. */
     /* A511: &papier=1 - B28 liefert Papierrechnungen (rechnung_anlegen) nur an eine App, die sie anlegt. */
     /* A512: &posten=1 - B29 liefert Posten der Monatsübersicht (finanzposten_anlegen) nur an eine App, die sie eintraegt. */
-    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1&onedrive=1&bargeld=1', { headers:{ 'x-functions-key':key } });
+    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1&onedrive=1&bargeld=1&zaehler=1&brief=1&beilage=1', { headers:{ 'x-functions-key':key } });   // A531: zaehler, brief, beilage (B36)
     if(!r || !r.ok) return erg;
     const liste = await r.json().catch(() => []);
     if(!Array.isArray(liste) || !liste.length) return erg;
@@ -24788,6 +24803,7 @@ async function eingangAbholen(key){
     const erledigt = [];
     const ergebnisse = {};
     const absender = await claudeAbsender();   // A457
+    const benutzer = await idbGetAll('users').catch(() => []);   // A531: To Do „zustaendig“
     for(const e of liste){
       if(e && (e.art === 'erledigt' || e.art === 'stempel')){
         let a;
@@ -24832,6 +24848,15 @@ async function eingangAbholen(key){
         if(a.warten) continue;   // A513: Rechnung noch nicht da - bleibt im Eingangsfach, naechster Versuch
         erledigt.push(e.id); ergebnisse[e.id] = a.text;
         if(a.ok && !a.schon) erg.auftr++; else if(!a.ok) hinweise.push('Claude-Auftrag ' + a.text);
+        continue;
+      }
+      if(e && (e.art === 'zaehlerstand' || e.art === 'brief' || e.art === 'gmx_beilage')){   // A531 (B36)
+        let a;
+        try{ a = e.art === 'zaehlerstand' ? await eingangZaehlerstand(e, absender) : e.art === 'brief' ? await eingangBrief(e) : await eingangGmxBeilage(e, key); }
+        catch(err){ console.warn('Claude-' + e.art + ':', err && err.message); continue; }   // nicht abhaken - naechster Versuch
+        if(a.warten) continue;
+        erledigt.push(e.id); ergebnisse[e.id] = a.text;
+        if(a.ok && !a.schon) erg.auftr++; else if(!a.ok) hinweise.push('Claude-' + (e.art === 'zaehlerstand' ? 'Zählerstand' : e.art === 'brief' ? 'Brief' : 'Anhang') + ' ' + a.text);
         continue;
       }
       if(e && e.art === 'kaution'){   // A524 (B32)
@@ -24891,7 +24916,7 @@ async function eingangAbholen(key){
         if(a.mangel) erg.mng++; else if(a.aufgabe){ erg.auf++; hinweise.push('Claude-Mangel ' + a.text); }
         continue;
       }
-      const z = eingangZuDatensatz(e, absender);
+      const z = eingangZuDatensatz(e, absender, benutzer);   // A531: benutzer
       if(z){
         const begraben = tomb[z.store] && tomb[z.store][z.rec.id];
         const da = await idbGet(z.store, z.rec.id).catch(() => null);
@@ -25197,7 +25222,23 @@ async function spiegelBauen(modus){
   const rechnungen = rechnungenSpiegel(await idbGetAll('rechnungen').catch(() => []), modus, privat, name, kurz);   // A482 (B24)
   const zahl = await zahlungenFuerSpiegel(modus).catch(err => { console.warn('Spiegel Zahlungen:', err && err.message); return {}; });   // A513 (B30)
   const bargeld = await bargeldSpiegel(modus).catch(() => undefined);   // A528 (B35)
-  return Object.assign({ version:1, stand:nowIso(), modus, aufgaben, termine, wohnungen, vertraege, taetigkeiten, stempeluhr, maengel, kisten, lager, rechnungen }, bargeld ? { bargeld } : {}, zahl);
+  /* A531 (B36): Zähler mit letztem Stand, Wartungsfristen, Benutzer (Name, Rolle) - keine Mieterdaten. */
+  const _staende = await idbGetAll('zaehlerstaende').catch(() => []);
+  const _letzter = new Map();
+  for(const s of _staende){ if(!s || !s.zaehlerId) continue; const v = _letzter.get(s.zaehlerId);
+    if(!v || String(s.datumISO || '') > String(v.datumISO || '')) _letzter.set(s.zaehlerId, s); }
+  const zaehler = [..._zaehlerMap.values()].filter(z => z && !z._deleted && !privat.has(z.objektId) && !z.ausgebaut).map(z => {
+    const s = _letzter.get(z.id);
+    return { id:z.id, objekt:name(z.objektId), we:String(z.weNr || ''), art:z.art || '', name:kurz(z.name, 80), nummer:kurz(z.zaehlernummer, 40),
+      einheit:kurz(z.einheit, 10), letzter:s ? spiegelZahl(s.wert) : null, letztesDatum:s && /^\d{4}-\d{2}-\d{2}$/.test(s.datumISO || '') ? s.datumISO : '' };
+  }).slice(0, 1500);
+  const wartung = (await idbGetAll('wartung').catch(() => [])).filter(w => w && !w._deleted && !privat.has(w.objektId) && /^\d{4}-\d{2}-\d{2}$/.test(w.faellig || ''))
+    .map(w => ({ id:w.id, titel:kurz(w.titel, 200), typ:w.typ || '', objekt:w.objektId ? name(w.objektId) : '', faellig:w.faellig, intervall:Number(w.intervall) || 0 })).slice(0, 500);
+  const ROLLE = { admin:'Verwalter', eigentuemer:'Eigentümer', hm:'Hausmeister' };
+  const personen = (await idbGetAll('users').catch(() => [])).filter(u => u && u.aktiv !== false && u.name)
+    .map(u => ({ name:kurz(u.name, 80), rolle:ROLLE[u.role] || '' })).slice(0, 60);
+  return Object.assign({ version:1, stand:nowIso(), modus, aufgaben, termine, wohnungen, vertraege, taetigkeiten, stempeluhr, maengel, kisten, lager, rechnungen,
+    zaehler, wartung, personen }, bargeld ? { bargeld } : {}, zahl);
 }
 
 /* Rueckgabe { status, grund } - status: geschoben | unveraendert | geloescht | aus |
@@ -60017,6 +60058,91 @@ async function eingangAblageOneDrive(e, key){
   if(!anzahl) return { ok:false, anzahl:0, text:'nicht übernommen: Dateien nicht mehr vorhanden' };
   return { ok:true, anzahl:anzahl - schon, text:'in OneDrive gespeichert (' + ordner + '): ' + namen.join(', ').slice(0, 400)
     + (schon ? '; ' + schon + ' war(en) schon dort' : '') + (fehlend ? '; ' + fehlend + ' nicht mehr vorhanden' : '') };
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   A531 (08.12.2026) – Ausbau des Claude-Connectors (Backend B36)
+   (1) Zählerstand per Sprache (art 'zaehlerstand'): Ablesung beim Zähler, Prüfung „kleiner als letzter Stand“.
+   (2) Briefentwurf per Diktat (art 'brief'): Entwurf beim aktuellen Mieter der WE, Dashboard „Briefe ausdrucken“.
+   (3) Dateien aus OneDrive für einen GMX-Entwurf (art 'gmx_beilage'): aus OneDrive laden und ans Backend geben.
+   (4) To Dos mit „zustaendig“ (Hausmeister) - eingangZuweisung.
+   (5) Spiegel: zaehler, wartung, personen (zaehler_anzeigen, fristen_anzeigen, Zuweisung).
+   ═══════════════════════════════════════════════════════════════════════ */
+async function eingangZaehlerstand(e, absender){
+  const sauber = (v, n) => String(v || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
+  const wert = Number(e.wert);
+  const datumISO = /^\d{4}-\d{2}-\d{2}$/.test(String(e.datum || '')) ? e.datum : today();
+  if(!e.id || !Number.isFinite(wert) || wert < 0) return { ok:false, text:'nicht übernommen: Wert fehlt' };
+  if(datumISO > today()) return { ok:false, text:'nicht übernommen: Datum liegt in der Zukunft' };
+  const alleStaende = await idbGetAll('zaehlerstaende').catch(() => []);
+  if(alleStaende.some(s => s && s.claudeEingang === e.id)) return { ok:true, schon:true, text:'bereits eingetragen' };
+  let z = e.zaehlerId ? await idbGet('zaehler', String(e.zaehlerId)).catch(() => null) : null;
+  if(!z){
+    const obj = eingangObjektFinden(e.objekt);
+    if(!obj) return { ok:false, text:'nicht übernommen: Haus „' + sauber(e.objekt, 80) + '“ nicht erkannt' };
+    if(typeof darfObjekt === 'function' && !darfObjekt(obj.id)) return { ok:false, warten:true, text:'wartet: dieses Gerät hat keinen Zugriff auf ' + obj.name };
+    let kand = (await idbGetAll('zaehler', 'objektId', obj.id).catch(() => [])).filter(x => x && !x._deleted);
+    if(e.zaehlernummer){ const nr = kand.filter(x => eingangNorm(x.zaehlernummer) === eingangNorm(e.zaehlernummer)); if(nr.length) kand = nr; }
+    kand = kand.filter(x => String(x.weNr || '').trim() === String(e.wohnung || '').trim());
+    if(e.zaehlerArt) kand = kand.filter(x => x.art === e.zaehlerArt);
+    if(kand.length !== 1) return { ok:false, text:'nicht übernommen: ' + (kand.length ? 'mehrere' : 'kein') + ' passender Zähler in ' + obj.name + (e.wohnung ? ' WE ' + e.wohnung : '') };
+    z = kand[0];
+  }
+  if(typeof darfObjekt === 'function' && !darfObjekt(z.objektId)) return { ok:false, warten:true, text:'wartet: dieses Gerät hat keinen Zugriff auf das Objekt' };
+  const bisher = alleStaende.filter(s => s && s.zaehlerId === z.id).sort((a, b) => String(b.datumISO || '').localeCompare(String(a.datumISO || '')));
+  const letzter = bisher[0];
+  if(letzter && wert < parseFloat(letzter.wert) && !e.kleinerBestaetigt)
+    return { ok:false, text:'nicht übernommen: ' + wert + ' ist kleiner als der letzte Stand ' + letzter.wert + ' (' + (letzter.datum || '') + ')' };
+  if(bisher.some(s => s.datumISO === datumISO && parseFloat(s.wert) === wert)) return { ok:true, schon:true, text:'Ablesung war schon erfasst' };
+  const von = absender ? absender.name + ' über Claude' : 'Claude (Sprachbefehl)';
+  await idbPut('zaehlerstaende', { id:uid(), zaehlerId:z.id, objektId:z.objektId, wert, einheit:z.einheit, datum:new Date(datumISO).toLocaleDateString('de-DE'),
+    datumISO, nummer:z.zaehlernummer || sauber(e.zaehlernummer, 40), foto:'', bemerkung:[sauber(e.notiz, 200), 'per Sprache (Claude)'].filter(Boolean).join(' · '),
+    erfasst:now(), erfasstVon:von, quelle:'claude', claudeEingang:e.id });
+  if(e.zaehlernummer && !z.zaehlernummer){ z.zaehlernummer = sauber(e.zaehlernummer, 40); z.updatedAt = nowIso(); await idbPut('zaehler', z); }
+  return { ok:true, text:'eingetragen: ' + (getObj(z.objektId)?.name || '') + (z.weNr ? ' WE ' + z.weNr : '') + ' ' + (z.name || z.art || '') + ' = ' + wert + ' ' + (z.einheit || '') };
+}
+async function eingangBrief(e){
+  const sauber = (v, n) => String(v || '').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, n);
+  const we = sauber(e.wohnung, 20), betreff = sauber(e.betreff || e.titel, 200), text = sauber(e.text, 8000);
+  if(!e.id || !e.objekt || !we || !betreff || !text) return { ok:false, text:'nicht übernommen: Angaben unvollständig' };
+  const alle = await idbGetAll('brief_entwuerfe').catch(() => []);
+  if(alle.some(b => b && b.claudeEingang === e.id)) return { ok:true, schon:true, text:'bereits angelegt' };
+  const obj = eingangObjektFinden(e.objekt);
+  if(!obj) return { ok:false, text:'nicht übernommen: Haus „' + sauber(e.objekt, 80) + '“ nicht erkannt' };
+  if(typeof darfObjekt === 'function' && !darfObjekt(obj.id)) return { ok:false, warten:true, text:'wartet: dieses Gerät hat keinen Zugriff auf ' + obj.name };
+  const aktive = (await idbGetAll('mieter').catch(() => [])).filter(m => m && !m._deleted && m.objektId === obj.id && String(m.weNr || '').trim() === we
+    && !m._vormieter && !m._zukuenftig && !m.leerstand && !m._tgMieter);
+  if(aktive.length !== 1) return { ok:false, text:'nicht übernommen: ' + obj.name + ' WE ' + we + (aktive.length ? ' hat mehrere Mieter-Akten' : ' hat keinen aktuellen Mieter') };
+  const m = aktive[0];
+  const datum = /^\d{4}-\d{2}-\d{2}$/.test(String(e.datum || '')) ? e.datum : today();
+  await idbPut('brief_entwuerfe', { id:uid(), mieterId:m.id, objektId:obj.id, empfSel:'', betreff, datum,
+    anrede:sauber(e.anrede, 120) || getAnredeVertragNachname(m) || 'Sehr geehrte Damen und Herren', text, gruss:sauber(e.gruss, 80) || 'Mit freundlichen Grüßen',
+    sigUserIds:[], druckOffen:true, quelle:'claude', claudeEingang:e.id, erstellt:nowIso(), erstelltVon:CU?.id || '', versendetAm:'', geaendert:nowIso() });
+  return { ok:true, text:'Entwurf angelegt für ' + hauptmieterNameVoll(m) + ', ' + obj.name + ' WE ' + we + ' (Dashboard „Briefe ausdrucken“)' };
+}
+async function eingangGmxBeilage(e, key){
+  const pfade = Array.isArray(e.pfade) ? e.pfade.slice(0, 5) : [];
+  if(!e.id || !e.entwurfId || !pfade.length) return { ok:false, text:'nicht ausgeführt: Angaben fehlen' };
+  if(hmFreigabeAktiv()) return { ok:false, warten:true, text:'wartet auf das Verwalter-Gerät' };
+  const token = await odGetToken();
+  if(!token) throw new Error('OneDrive nicht angemeldet');   // offen lassen
+  const namen = [];
+  for(let n = 0; n < pfade.length; n++){
+    const pfad = String(pfade[n] || '');
+    if(!/^NadigPfau\//.test(pfad) || pfad.split('/').includes('..')) return { ok:false, text:'nicht ausgeführt: ungültiger Pfad ' + pfad.slice(0, 80) };
+    const r = await fetchMitTimeout(OD_GRAPH + '/me/drive/root:/' + encodeURI(pfad) + ':/content', { headers:{ 'Authorization':'Bearer ' + token } }, 120000);
+    if(r && r.status === 404) return { ok:false, text:'nicht ausgeführt: „' + pfad.slice(0, 120) + '“ gibt es in OneDrive nicht' };
+    if(!r || !r.ok) throw new Error('OneDrive ' + (r ? r.status : '-'));   // offen lassen - naechster Versuch
+    const blob = await r.blob();
+    if(blob.size > 25 * 1048576) return { ok:false, text:'nicht ausgeführt: ' + pfad.split('/').pop() + ' ist größer als 25 MB' };
+    const name = pfad.split('/').pop();
+    const q = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang-beilage?id=' + encodeURIComponent(e.id) + '&n=' + n + '&name=' + encodeURIComponent(name),
+      { method:'POST', headers:{ 'x-functions-key':key, 'Content-Type':'application/octet-stream' }, body:blob }, 180000);
+    if(q && (q.status === 404 || q.status === 410)) return { ok:false, text:'nicht ausgeführt: Entwurf nicht mehr offen' };
+    if(!q || !q.ok) throw new Error('Backend ' + (q ? q.status : '-'));   // offen lassen
+    namen.push(name);
+  }
+  return { ok:true, text:'hochgeladen: ' + namen.join(', ').slice(0, 300) + ' – Entwurf kann jetzt gesendet werden' };
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
