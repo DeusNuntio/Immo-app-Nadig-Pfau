@@ -1486,14 +1486,17 @@ const STORE_DEFS = {
      die Rechnungsverwaltung ist kaufmännisch und erreicht Hausmeister-Geräte nicht. Geprüfte Einkäufe
      werden zusätzlich als Rechnung angelegt (bargeldId). */
   bargeld:             { sync:true, merge:true, index:['kasse','datum'] },               // A527
+  /* A532: Mail-Entwürfe der Mieter-Mail-Maske. Eigener Store - 'tenant_mails' ist das Versandprotokoll;
+     ein Entwurf dort würde in jedem Verlauf als „gesendet“ zählen. Gelöscht wird beim Senden oder von Hand. */
+  mail_entwuerfe:      { sync:true, merge:true, index:['mieterId','objektId','interessentId'] }, // A532
 };
 /* Abgeleitete Listen – NIE separat pflegen. */
 const STORES_ALLE  = Object.keys(STORE_DEFS);                                     // DB-Anlage
 const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);                 // Backup + Sync + Snapshot
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
-const DB_NAME='immo_v2', DB_VER=40;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld
-const APP_VERSION = '2026-12-08-A531';
+const DB_NAME='immo_v2', DB_VER=41;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
+const APP_VERSION = '2026-12-09-A533';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -4208,6 +4211,9 @@ function showScreen(id){
 }
 
 function nav(id,title,sub,push=true){
+  if(curPage==='mail' && id!=='mail' && typeof tmEntwurfSichern==='function'){   // A532
+    tmEntwurfSichern().then(()=>{ if(window._tmEntwurfId) syncSoon(); }).catch(()=>{});
+  }
   if(id!=='protokoll'){ try { localStorage.removeItem('openProtokoll'); } catch(e){} }
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   document.getElementById('page-'+id)?.classList.add('active');
@@ -10409,6 +10415,12 @@ async function renderMail(){
     el.innerHTML = '<div class="empty"><i class="ti ti-lock"></i><p>Der Posteingang ist nur für Verwalter verfügbar.</p></div>';
     return;
   }
+  /* A532: Die Maske wird gleich neu gebaut - was darin steht, vorher als Entwurf sichern.
+     Die Werte liest tmEntwurfSichern sofort (synchron); abgewartet wird erst
+     dort, wo der Entwurf wieder gelesen wird. Ein await hier oben würde den
+     Reiter erst nach dem Speichern bestimmen - zwei schnell folgende Aufrufe
+     (nav + setMailTab) bauten dann beide die Maske und die Vorbelegung ginge verloren. */
+  const _entwurfGesichert = tmEntwurfSichern().catch(e => console.warn('Entwurf sichern:', e));
   /* v389: Reihenfolge nach Nutzungshaeufigkeit - das Postfach zuerst, dann
      die Website-Nachrichten, dann die Selbstauskuenfte. Startreiter ist
      jetzt das Postfach; 'sa' bleibt als Wert gueltig. */
@@ -10419,6 +10431,7 @@ async function renderMail(){
       <button class="tab-btn ${tab==='postfach'?'active':''}" onclick="setMailTab('postfach')"><i class="ti ti-mail"></i> E-Mail <span id="mailCountMail"></span></button>
       <button class="tab-btn ${tab==='sa'?'active':''}" onclick="setMailTab('sa')"><i class="ti ti-file-description"></i> Selbstauskünfte <span id="mailCountSa"></span></button>
       <button class="tab-btn ${tab==='mieter'?'active':''}" onclick="setMailTab('mieter')"><i class="ti ti-mail-fast"></i> Mieter-Mail</button>
+      <button class="tab-btn ${tab==='entwuerfe'?'active':''}" onclick="setMailTab('entwuerfe')"><i class="ti ti-file-pencil"></i> Entwürfe <span id="mailCountEntw"></span></button>
       <button class="tab-btn ${tab==='token'?'active':''}" onclick="setMailTab('token')"><i class="ti ti-send"></i> Link senden</button>
       <button class="tab-btn ${tab==='papierkorb'?'active':''}" onclick="setMailTab('papierkorb')"><i class="ti ti-archive"></i> Ablage</button>
     </div>
@@ -10437,10 +10450,32 @@ async function renderMail(){
   else if(tab==='postfach')    await mailRenderPostfach(body);
   else if(tab==='mieter'){     await mailRenderMieterMail(body);
                                /* v362: NACH dem Aufbau - vorher stehen die
-                                  Felder nicht im Dokument. */
-                               mailVorbelegungAnwenden();
-                               window._tmAutoAnrede = '';   // A438: neue Maske
-                               tmAnredeAktualisieren();
+                                  Felder nicht im Dokument.
+                                  A532: drei Wege - einen Entwurf öffnen, eine
+                                  neue Mail mit Vorbelegung, oder den zuletzt
+                                  bearbeiteten Entwurf wieder einsetzen. */
+                               const _v = window._mailVorbelegung;
+                               await _entwurfGesichert;
+                               if(_v && _v.art === 'entwurfOeffnen'){
+                                 window._mailVorbelegung = null;
+                                 await tmEntwurfWechseln(_v.entwurfId);
+                                 await tmEntwurfLaden(_v.entwurfId);
+                               } else if(_v){
+                                 if(!_v.anhaengeVorbereitet) await tmEntwurfWechseln(null);
+                                 else window._tmEntwurfId = null;
+                                 mailVorbelegungAnwenden();
+                                 window._tmAutoAnrede = '';   // A438: neue Maske
+                                 tmAnredeAktualisieren();
+                                 tmMaskeMarkieren(_v);
+                                 tmEmpfaengerAktualisieren(_v.empfaengerName || '').catch(() => {});
+                               } else if(window._tmEntwurfId){
+                                 await tmEntwurfLaden(window._tmEntwurfId);
+                               } else {
+                                 window._tmAutoAnrede = '';
+                                 tmAnredeAktualisieren();
+                                 tmMaskeMarkieren(null);
+                               }
+                               tmEntwurfLeisteZeichnen().catch(() => {});
                                /* A434: Ergebnis des letzten Versands, einmalig. */
                                if(window._tmLetzterStatus){
                                  const _s = document.getElementById('tmStatus');
@@ -10448,7 +10483,9 @@ async function renderMail(){
                                  window._tmLetzterStatus = '';
                                } }
   else if(tab==='papierkorb')  await mailRenderPapierkorb(body);
+  else if(tab==='entwuerfe')   await mailRenderEntwuerfe(body);   // A532
   else                         await mailRenderToken(body);
+  if(tab !== 'entwuerfe') tmEntwurfZaehler().catch(() => {});   // A532
 }
 
 function setMailTab(t){ window._mailTab = t; renderMail(); }
@@ -10792,9 +10829,21 @@ async function mailRenderSA(body){
   _papier.forEach(p => { window._saInbox[p.id] = p; });
   if(!liste.length){ body.innerHTML='<div class="empty"><i class="ti ti-inbox"></i><p>Keine neuen Selbstauskünfte.</p></div>' + saPapierkorbHTML(_papier) + bwAblageHTML(_bw) + (await saArchivHTML()); return; }   // A486
   const _notizen = await saNotizenLaden(liste.map(e => e.id));   // A438
-  let html='';
+  /* A533: Sortierung nach Eingang, Objekt oder Standort; bei Objekt/Standort mit Zwischenüberschriften. */
+  const _sort = saSortierung();
+  liste = saSortieren(liste, _sort);
+  let html = saSortLeisteHTML(_sort, liste.length);
+  let _gruppe = null;
   for(const e of liste){
     window._saInbox[e.id]=e;
+    if(_sort === 'objekt' || _sort === 'standort'){
+      const g = _sort === 'objekt' ? e._saObjekt : e._saStandort;
+      if(g !== _gruppe){
+        _gruppe = g;
+        const n = liste.filter(x => (_sort === 'objekt' ? x._saObjekt : x._saStandort) === g).length;
+        html += `<div style="font-size:12px;font-weight:700;color:var(--ink-60);text-transform:uppercase;letter-spacing:.04em;margin:14px 0 6px;display:flex;align-items:center;gap:6px"><i class="ti ti-${_sort === 'objekt' ? 'building' : 'map-pin'}"></i> ${esc(g)} <span style="font-weight:400;color:var(--ink-40)">(${n})</span></div>`;
+      }
+    }
     const dt=e.zeitstempel?new Date(e.zeitstempel).toLocaleString('de-DE'):'';
     /* v394 (C): Alter der Selbstauskunft. Bewerberdaten, die nicht zu einem
        Vertrag gefuehrt haben, sind nach Art. 5 Abs. 1 lit. e DSGVO zu
@@ -10829,6 +10878,52 @@ async function mailRenderSA(body){
   body.innerHTML=html + saPapierkorbHTML(_papier) + bwAblageHTML(_bw) + (await saArchivHTML());   // A442, A444, A486
   if(typeof saKartenErgaenzen === 'function') saKartenErgaenzen(liste).catch(err => console.warn('Selbstauskunft-Kontakt:', err));   // A472
 }
+
+/* ═══ A533 (09.12.2026) – Selbstauskünfte sortieren ═══════════════════════
+   Eingang (neueste/älteste zuerst), Objekt, Standort (Ort aus OBJEKTE).
+   Zuordnung über saWohnungAufloesen - dieselbe Logik wie die Kontaktzeile
+   der Karte. Nicht zuordenbare stehen am Ende unter „Ohne Zuordnung“.
+   Die Wahl gilt je Gerät (localStorage), sie ist reine Ansichtssache. */
+const SA_SORTIERUNGEN = { neu:'Eingang – neueste zuerst', alt:'Eingang – älteste zuerst', objekt:'Objekt', standort:'Standort' };
+const SA_OHNE = 'Ohne Zuordnung';
+function saSortierung(){
+  let v = window._saSort;
+  if(!v){ try{ v = localStorage.getItem('saSortierung'); }catch(_){} }
+  return SA_SORTIERUNGEN[v] ? v : 'neu';
+}
+function saSortSetzen(v){
+  if(typeof v !== 'string' && this && this.value != null) v = String(this.value);
+  window._saSort = SA_SORTIERUNGEN[v] ? v : 'neu';
+  try{ localStorage.setItem('saSortierung', window._saSort); }catch(_){}
+  const body = document.getElementById('mailBody');
+  if(window._mailTab === 'sa' && body) mailRenderSA(body); else renderMail();
+}
+function saSortieren(liste, art){
+  const zeit = e => { const t = e.zeitstempel ? new Date(e.zeitstempel).getTime() : 0; return isNaN(t) ? 0 : t; };
+  const kopie = (liste || []).map(e => {
+    let o = null;
+    try{ const w = saWohnungAufloesen(e.objektId, e.objektName); o = w ? OBJEKTE.find(x => x.id === w.objektId) : null; }catch(_){}
+    const ort = o ? String(o.ort || '').replace(/^\d{5}\s*/, '').trim() : '';
+    return Object.assign(e, { _saObjekt: o ? o.name : (String(e.objektName || '').trim() || SA_OHNE),
+                              _saStandort: ort || SA_OHNE, _saObjNr: o ? OBJEKTE.indexOf(o) : 9999 });
+  });
+  const ohneZuletzt = (a, b) => (a === SA_OHNE) - (b === SA_OHNE);
+  if(art === 'alt') return kopie.sort((a, b) => zeit(a) - zeit(b));
+  if(art === 'objekt') return kopie.sort((a, b) => ohneZuletzt(a._saObjekt, b._saObjekt)
+    || a._saObjNr - b._saObjNr || a._saObjekt.localeCompare(b._saObjekt, 'de') || zeit(b) - zeit(a));
+  if(art === 'standort') return kopie.sort((a, b) => ohneZuletzt(a._saStandort, b._saStandort)
+    || a._saStandort.localeCompare(b._saStandort, 'de') || a._saObjNr - b._saObjNr || zeit(b) - zeit(a));
+  return kopie.sort((a, b) => zeit(b) - zeit(a));
+}
+function saSortLeisteHTML(art, anzahl){
+  return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+    <label for="saSortWahl" style="font-size:12px;color:var(--ink-40)"><i class="ti ti-arrows-sort"></i> Sortieren</label>
+    <select id="saSortWahl" data-action-change="saSortSetzen" style="flex:0 1 240px;min-width:0">
+      ${Object.entries(SA_SORTIERUNGEN).map(([k, t]) => `<option value="${k}"${k === art ? ' selected' : ''}>${esc(t)}</option>`).join('')}
+    </select>
+    <span style="font-size:12px;color:var(--ink-40)">${anzahl} Selbstauskunft${anzahl === 1 ? '' : 'e'}</span></div>`;
+}
+registerActions({ saSortSetzen });
 
 /* v347 (R59): Herkunftszeile. Dieser Reiter zeigt ausschliesslich das
    Kontaktformular der Website (Tabelle 'requests' ueber /api/interest). Es gibt
@@ -11061,6 +11156,7 @@ async function postfachAntworten(id){
     antwortAuf: m.id,   // A522: „beantwortet“ an der Mail
     email: String(ab.email),
     mieterId: mieter ? mieter.id : '',
+    empfaengerName: String(ab.name || ''),   // A532: Anrede auch ohne Mieterakte
     betreff: postfachAntwortBetreff(m.betreff),
     text: '\n\n' + postfachZitat(m),
   };
@@ -11078,6 +11174,7 @@ async function postfachWeiterleiten(id){
   const m = (window._postfachMails||{})[id];
   if(!m){ toast('Nachricht nicht gefunden'); return; }
 
+  await tmEntwurfWechseln(null);   // A532: Anhänge gehören zur neuen Mail, nicht zum offenen Entwurf
   const anh = (m.anhaenge||[]);
   let mitAnhang = false;
   if(anh.length){
@@ -11131,6 +11228,7 @@ async function postfachWeiterleiten(id){
     email: '',
     betreff: /^(fwd|wg)[:.]/i.test(String(m.betreff||'')) ? String(m.betreff) : 'Fwd: ' + (m.betreff||''),
     text: kopf + mailTextLesbar(m.text || ''),
+    anhaengeVorbereitet: true,   // A532
   };
   setMailTab('mieter');
 }
@@ -12021,6 +12119,11 @@ async function kontaktVerlaufSammeln(bz){
     if(!((bz.mieterId && v.mieterId === bz.mieterId) || em.has(a472Mail(v.email)) || (v.interessentId && iIds.has(v.interessentId)) || (v.saId && sIds.has(v.saId)))) return;
     raus.push({ art:'mail', id:v.id, zeit:v.gesendet, titel:'E-Mail: ' + (v.betreff || '(ohne Betreff)'), zeile:'an ' + (v.email || ''), icon:'ti-mail' });
   });
+  (await idbGetAll('mail_entwuerfe').catch(() => [])).forEach(v => {   // A532
+    if(!v) return;
+    if(!((bz.mieterId && v.mieterId === bz.mieterId) || em.has(a472Mail(v.email)) || (v.interessentId && iIds.has(v.interessentId)) || (v.saId && sIds.has(v.saId)))) return;
+    raus.push({ art:'entwurf', id:v.id, zeit:v.geaendert, titel:'Entwurf: ' + (v.betreff || '(ohne Betreff)'), zeile:v.email ? 'an ' + v.email : 'noch ohne Empfänger', icon:'ti-file-pencil' });
+  });
   (await idbGetAll('termine').catch(() => [])).forEach(t => {
     if(!t || t._deleted) return;
     if(!((t.quelle === 'selbstauskunft' && sIds.has(t.quelleId)) || (t.quelle === 'interessent' && iIds.has(t.quelleId)))) return;
@@ -12045,6 +12148,7 @@ function kontaktVerlaufHTML(liste, zurueck){
       <div style="color:var(--ink-40)">${esc(x.art === 'termin' ? x.zeile : a472DatumZeit(x.zeit) + (x.zeile ? ' · ' + x.zeile : ''))}</div></div>
     ${x.art === 'mail' ? `<button class="btn btn-sm" data-action-click="archivMailOeffnen" data-arg="${escAttr(x.id)}" data-arg2="${escAttr(zurueck || '')}" title="Öffnen"><i class="ti ti-eye"></i></button>
       <button class="btn btn-sm" data-action-click="tmGesendetDrucken" data-arg="${escAttr(x.id)}" title="Drucken"><i class="ti ti-printer"></i></button>` : ''}
+    ${x.art === 'entwurf' ? `<button class="btn btn-sm" data-action-click="tmEntwurfOeffnen" data-arg="${escAttr(x.id)}" title="Weiterschreiben"><i class="ti ti-pencil"></i></button>` : ''}
     ${x.art === 'dok' && x.istHtml ? `<button class="btn btn-sm" data-action-click="openArchivDok" data-arg="${escAttr(x.id)}" title="Öffnen"><i class="ti ti-eye"></i></button>` : ''}
     ${x.art === 'dok' && !x.istHtml ? `<button class="btn btn-sm" data-action-click="downloadDok" data-arg="${escAttr(x.id)}" title="Herunterladen"><i class="ti ti-download"></i></button>` : ''}
   </div>`).join('');
@@ -13072,6 +13176,7 @@ function tmAnhangGesamt(){
 }
 
 function tmAnhaengeZeichnen(){
+  if(typeof tmEntwurfPlanen === 'function') tmEntwurfPlanen();   // A532
   const el = document.getElementById('tmAnhangListe');
   if(!el) return;
   const liste = window._tmAnhaenge || [];
@@ -13260,6 +13365,7 @@ async function tmGesendetOeffnen(id){
 async function tmGesendetWeiterleiten(id){
   const v = await idbGet('tenant_mails', String(id||'')).catch(()=>null);
   if(!v){ toast('Mail nicht gefunden'); return; }
+  await tmEntwurfWechseln(null);   // A532
   const anh = Array.isArray(v.anhaenge) ? v.anhaenge : [];
   const ladbar = anh.filter(a => a && a.dokId);
   const weg = anh.filter(a => a && !a.dokId);
@@ -13288,6 +13394,7 @@ async function tmGesendetWeiterleiten(id){
     email: '',
     betreff: /^(fwd|wg)[:.]/i.test(String(v.betreff||'')) ? String(v.betreff) : 'Fwd: ' + (v.betreff||''),
     text: kopf + (v.text || ''),
+    anhaengeVorbereitet: true,   // A532
   };
   setMailTab('mieter');
 }
@@ -13418,7 +13525,7 @@ async function mailRenderMieterMail(body){
         <option value="">– Mieter wählen –</option>${opts}
       </select>
       <div class="f"><label for="tmMail">E-Mail-Adresse</label>
-        <input type="email" id="tmMail" placeholder="wird aus Auswahl gefüllt" autocomplete="off"></div>
+        <input type="email" id="tmMail" placeholder="wird aus Auswahl gefüllt" autocomplete="off" onchange="tmEmpfaengerAktualisieren()"></div>
       <!-- A432: Kopien. Eingeklappt, damit die Maske fuer den Normalfall kurz bleibt. -->
       <details id="tmKopienBox" style="margin:-4px 0 10px">
         <summary style="font-size:12px;color:var(--ink-60);cursor:pointer;padding:4px 0">CC / BCC</summary>
@@ -13483,7 +13590,14 @@ function tmAnhaengeWiederherstellen(){ tmAnhaengeZeichnen(); }
 const TM_ANREDE_OFFEN = 'Sehr geehrte';
 function tmAnredeFuer(mieterId){
   const m = mieterId && window._tmMieter ? window._tmMieter[mieterId] : null;
-  if(!m) return TM_ANREDE_OFFEN;
+  if(!m){
+    /* A532: Ohne Mieterakte aus dem Bewerber (Anrede, Vor-, Nachname) oder
+       aus dem Absendernamen der beantworteten Mail. */
+    const e = window._tmEmpfaenger;
+    if(e && e.firma) return 'Sehr geehrte Damen und Herren,';
+    if(e && (e.nachname || e.vorname)){ try{ return bewerberAnrede(e.anrede, e.vorname, e.nachname); }catch(_){} }
+    return TM_ANREDE_OFFEN;
+  }
   try{ return anredeMitKomma(getAnredeVertragNachname(m)); }
   catch(_){ return 'Sehr geehrte Damen und Herren,'; }
 }
@@ -13518,11 +13632,310 @@ function tenantMailMieterGewaehlt(){
   tmAnredeAktualisieren();   // A438
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+   A532 (09.12.2026) – Anrede bei Antworten, Mail-Entwürfe
+   (1) Antworten an Nicht-Mieter tragen den Namen: aus dem Bewerber (gleiche
+       Adresse in „interessenten“) oder aus dem Absendernamen der Mail.
+       Bisher stand dort nur „Sehr geehrte“. Eine getippte Adresse eines
+       Mieters wählt ihn jetzt auch vor.
+   (2) Entwürfe: Die Maske wurde bei jedem Reiter- oder Seitenwechsel neu
+       gebaut, der angefangene Text war weg. Jetzt wird sie laufend (und vor
+       jedem Neuaufbau) in „mail_entwuerfe“ gesichert - mit Adresse, Mieter,
+       Objekt/WE, Bewerber, Selbstauskunft und beantworteter Mail. Ein
+       Entwurf verschwindet beim Senden oder durch „Löschen“.
+       Anhänge: Im Entwurf stehen nur Name, Typ und Größe (wie im
+       Versandprotokoll, §12-P23). Innerhalb der Sitzung bleiben sie
+       angehängt; nach einem Neustart werden Akten-Dokumente neu geladen,
+       andere Dateien nennt die Maske zum erneuten Anhängen.
+   ═══════════════════════════════════════════════════════════════════════ */
+window._tmEmpfaenger = null;     // {anrede, vorname, nachname, name, interessentId, objektId, weNr, email}
+window._tmEntwurfId = null;      // Entwurf, dessen Inhalt in der Maske steht
+window._tmAnhaengeJe = {};       // Anhänge (mit Nutzlast) je Entwurf, nur im Speicher
+
+function tmNameTeile(name){
+  let n = String(name || '').replace(/["'<>]/g, '').replace(/\s+/g, ' ').trim();
+  if(!n || n.includes('@')) return null;
+  /* Firmen, Ämter, Sammeladressen: keine persönliche Anrede. */
+  if(/\b(gmbh|mbh|ag|kg|ug|ohg|gbr|e\.\s?v|ev|service|services|stadtwerke|verwaltung|hausverwaltung|immobilien|team|support|kundenservice|versicherung|bank|sparkasse|amt|stadt|gemeinde|kreis|info|noreply|no-reply|buchhaltung|vertrieb)\b/i.test(n)) return { firma:true, name:n, vorname:'', nachname:'' };
+  if(/^[^,]+,\s*[^,]+$/.test(n)){ const t = n.split(/,\s*/); n = t[1] + ' ' + t[0]; }   // „Muster, Max“
+  const t = n.split(' ');
+  if(t.length < 2) return null;   // nur ein Wort: Vor- oder Nachname? Lieber offen lassen
+  return { vorname: t.slice(0, -1).join(' '), nachname: t[t.length - 1], name: n };
+}
+async function tmEmpfaengerErmitteln(email, nameVorgabe){
+  const a = String(email || '').trim().toLowerCase();
+  if(a){
+    const k = ((await idbGetAll('interessenten').catch(() => [])) || [])
+      .filter(x => x && String(x.email || '').trim().toLowerCase() === a)
+      .sort((p, q) => String(q.geaendert || '').localeCompare(String(p.geaendert || '')))[0];
+    if(k) return { anrede:k.anrede || '', vorname:k.vorname || vornameAus(k.name || ''), nachname:k.nachname || nachnameAus(k.name || ''),
+                   name:k.name || '', interessentId:k.id, objektId:k.objektId || '', weNr:k.weNr || '', email:a };
+  }
+  const t = tmNameTeile(nameVorgabe);
+  return t ? { anrede:'', vorname:t.vorname, nachname:t.nachname, name:t.name, firma:!!t.firma, email:a } : null;
+}
+/* Nach Vorbelegung, Entwurf oder Änderung der Adresse: Mieter vorwählen,
+   sonst Bewerber/Absendername für Anrede und Protokoll. */
+async function tmEmpfaengerAktualisieren(nameVorgabe){
+  const mailEl = document.getElementById('tmMail'); if(!mailEl) return;
+  const adr = mailEl.value.trim(), klein = adr.toLowerCase();
+  const sel = document.getElementById('tmMieter');
+  if(sel && !sel.value && adr){
+    const m = await postfachMieterZuAdresse(adr).catch(() => null);
+    if(m && Array.from(sel.options).some(o => o.value === m.id)){ sel.value = m.id; tmSigVorschauZeichnen(); }
+  }
+  const alt = window._tmEmpfaenger;
+  const vorgabe = (nameVorgabe != null && nameVorgabe !== '') ? nameVorgabe : (alt && alt.email === klein ? alt.name : '');
+  window._tmEmpfaenger = await tmEmpfaengerErmitteln(adr, vorgabe);
+  const e = window._tmEmpfaenger;
+  if(e && e.interessentId && !(sel && sel.value)){
+    const b = window._tmBezug = Object.assign({ interessentId:'', saId:'', objektId:'', weNr:'', antwortAuf:'' }, window._tmBezug || {});
+    if(!b.interessentId){ b.interessentId = e.interessentId; if(!b.objektId) b.objektId = e.objektId; if(!b.weNr) b.weNr = e.weNr; }
+  }
+  tmAnredeAktualisieren();
+  tmEntwurfPlanen();
+}
+
+/* Ausgangswerte der Maske merken: ein Entwurf entsteht erst, wenn davon
+   abgewichen wird - ein bloßes „Antworten“ und Zurück legt keinen an. */
+function tmMaskeMarkieren(vor, anzahlAnh){
+  const el = document.getElementById('tmText'); if(!el) return;
+  el.dataset.vorBetreff = String((vor && vor.betreff) || '');
+  el.dataset.vorEmail = String((vor && vor.email) || '');
+  el.dataset.vorAnhaenge = String(anzahlAnh != null ? anzahlAnh : (window._tmAnhaenge || []).length);
+  el.dataset.bereit = '1';
+  const box = document.getElementById('mailBody');
+  if(box && !box.dataset.entwurfHorcht){
+    box.dataset.entwurfHorcht = '1';
+    box.addEventListener('input', tmEntwurfPlanen);
+    box.addEventListener('change', tmEntwurfPlanen);
+  }
+}
+function tmEntwurfPlanen(){
+  clearTimeout(window._tmEntwurfTimer);
+  window._tmEntwurfTimer = setTimeout(() => { tmEntwurfSichern().catch(e => console.warn('Entwurf sichern:', e)); }, 1200);
+}
+function tmMaskeWerte(){
+  const el = document.getElementById('tmText');
+  if(!el || el.dataset.bereit !== '1') return null;
+  const g = id => String(document.getElementById(id)?.value || '');
+  const text = g('tmText');
+  const z = tmZitatBeginn(text);
+  let eigen = (z ? text.slice(0, z.index) : text).trim();
+  const auto = String(window._tmAutoAnrede || '').trim();
+  if(eigen === auto || eigen === TM_ANREDE_OFFEN) eigen = '';
+  else if(auto && eigen.startsWith(auto)) eigen = eigen.slice(auto.length).trim();
+  const sel = document.getElementById('tmMieter'), opt = sel ? sel.options[sel.selectedIndex] : null;
+  const mieterId = (sel && sel.value) || '';
+  return { el, text, eigen, mieterId,
+    mieterName: mieterId && opt ? opt.textContent.split(' · ')[0] : '',
+    mieterObjekt: mieterId && opt ? (opt.getAttribute('data-objekt') || '') : '',
+    email: g('tmMail').trim(), cc: g('tmCc'), bcc: g('tmBcc'), betreff: g('tmBetreff') };
+}
+const TM_ENTWURF_FELDER = ['email','mieterId','objektId','weNr','interessentId','saId','antwortAuf','empfaengerName','betreff','text','cc','bcc'];
+async function tmEntwurfSichern(){
+  const w = tmMaskeWerte(); if(!w) return;
+  const anh = window._tmAnhaenge || [];
+  const id = window._tmEntwurfId;
+  const ohneInhalt = !w.eigen && !w.betreff.trim() && !w.email && !anh.length;
+  if(id){
+    if(ohneInhalt){ await tmEntwurfEntfernen(id); tmEntwurfLeisteZeichnen().catch(() => {}); return; }
+  } else {
+    const d = w.el.dataset;
+    const begonnen = w.eigen
+      || (w.betreff.trim() && w.betreff.trim() !== String(d.vorBetreff || '').trim())
+      || (w.email && w.email.toLowerCase() !== String(d.vorEmail || '').toLowerCase())
+      || anh.length > Number(d.vorAnhaenge || 0);
+    if(!begonnen) return;
+  }
+  const neuId = id || ('me_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+  window._tmEntwurfId = neuId;            // vor dem ersten await: kein zweiter Entwurf aus derselben Maske
+  window._tmAnhaengeJe[neuId] = anh;
+  const b = window._tmBezug || {}, e = window._tmEmpfaenger || {};
+  const alt = id ? await idbGet('mail_entwuerfe', id).catch(() => null) : null;
+  const mAkte = w.mieterId && window._tmMieter ? window._tmMieter[w.mieterId] : null;
+  const rec = Object.assign({}, alt || {}, {
+    id: neuId, email: w.email, mieterId: w.mieterId,
+    objektId: w.mieterObjekt || b.objektId || e.objektId || '',
+    weNr: mAkte ? String(mAkte.weNr || '') : String(b.weNr || e.weNr || ''),
+    interessentId: w.mieterId ? '' : (b.interessentId || e.interessentId || ''),
+    saId: b.saId || '', antwortAuf: b.antwortAuf || '',
+    empfaengerName: w.mieterId ? w.mieterName : (e.name || ''),
+    empfaengerFirma: !!e.firma, empfaengerAnrede: e.anrede || '', empfaengerVorname: e.vorname || '', empfaengerNachname: e.nachname || '',
+    betreff: w.betreff, text: w.text, cc: w.cc, bcc: w.bcc,
+    autoAnrede: window._tmAutoAnrede || '',
+    vorBetreff: w.el.dataset.vorBetreff || '', vorEmail: w.el.dataset.vorEmail || '',
+    anhaenge: anh.map(a => ({ name:a.name, mimeType:a.mimeType, groesse:a.groesse, quelle:a.quelle, dokId:a.dokId || null })),
+    erstellt: (alt && alt.erstellt) || nowIso(),
+  });
+  if(alt && TM_ENTWURF_FELDER.every(f => String(alt[f] || '') === String(rec[f] || ''))
+     && JSON.stringify(alt.anhaenge || []) === JSON.stringify(rec.anhaenge)) return;
+  rec.geaendert = nowIso();
+  try{ await idbPut('mail_entwuerfe', rec); }
+  catch(err){ console.warn('Entwurf speichern:', err); return; }
+  const z = document.getElementById('tmEntwurfStand');
+  if(z) z.textContent = 'gespeichert ' + new Date().toLocaleTimeString('de-DE', { hour:'2-digit', minute:'2-digit' });
+  if(!id) tmEntwurfLeisteZeichnen().catch(() => {});
+}
+async function tmEntwurfEntfernen(id){
+  if(!id) return;
+  await deleteMitTombstone('mail_entwuerfe', id).catch(e => console.warn('Entwurf löschen:', e));
+  delete window._tmAnhaengeJe[id];
+  if(window._tmEntwurfId === id) window._tmEntwurfId = null;
+  tmEntwurfZaehler().catch(() => {});
+}
+/* Maske freigeben für einen anderen (oder neuen) Entwurf. Der bisherige
+   Inhalt wird vorher gesichert, die alte Maske danach gesperrt. */
+async function tmEntwurfWechseln(neueId){
+  await tmEntwurfSichern().catch(() => {});
+  const el = document.getElementById('tmText'); if(el) el.dataset.bereit = '';
+  clearTimeout(window._tmEntwurfTimer);
+  window._tmEntwurfId = neueId || null;
+  window._tmAnhaenge = neueId ? (window._tmAnhaengeJe[neueId] || []) : [];
+  window._tmEmpfaenger = null; window._tmBezug = null; window._tmAutoAnrede = '';
+}
+async function tmEntwurfLaden(id){
+  const r = await idbGet('mail_entwuerfe', String(id || '')).catch(() => null);
+  if(!r){
+    window._tmEntwurfId = null; window._tmAutoAnrede = ''; tmAnredeAktualisieren(); tmMaskeMarkieren(null);
+    toast('Der Entwurf ist nicht mehr vorhanden (gesendet oder gelöscht).'); return;
+  }
+  window._tmEntwurfId = r.id;
+  window._tmAnhaenge = window._tmAnhaengeJe[r.id] || [];
+  const setz = (fid, v) => { const x = document.getElementById(fid); if(x) x.value = v || ''; };
+  const sel = document.getElementById('tmMieter');
+  if(sel && r.mieterId && Array.from(sel.options).some(o => o.value === r.mieterId)) sel.value = r.mieterId;
+  setz('tmMail', r.email); setz('tmBetreff', r.betreff); setz('tmText', r.text); setz('tmCc', r.cc); setz('tmBcc', r.bcc);
+  if(r.cc || r.bcc){ const box = document.getElementById('tmKopienBox'); if(box) box.open = true; }
+  window._tmBezug = (r.interessentId || r.saId || r.objektId || r.antwortAuf)
+    ? { interessentId:r.interessentId || '', saId:r.saId || '', objektId:r.objektId || '', weNr:r.weNr || '', antwortAuf:r.antwortAuf || '' } : null;
+  window._tmEmpfaenger = (r.empfaengerNachname || r.empfaengerVorname || r.interessentId || r.empfaengerFirma)
+    ? { firma:!!r.empfaengerFirma, anrede:r.empfaengerAnrede || '', vorname:r.empfaengerVorname || '', nachname:r.empfaengerNachname || '', name:r.empfaengerName || '',
+        interessentId:r.interessentId || '', objektId:r.objektId || '', weNr:r.weNr || '', email:String(r.email || '').toLowerCase() } : null;
+  window._tmAutoAnrede = r.autoAnrede || '';
+  tmSigVorschauZeichnen();
+  tmMaskeMarkieren({ betreff:r.vorBetreff || '', email:r.vorEmail || '' }, (r.anhaenge || []).length);
+  /* Nach einem Neustart fehlen die Nutzlasten: Akten-Dokumente neu laden, den Rest nennen. */
+  const fehlen = (r.anhaenge || []).filter(a => !(window._tmAnhaenge || []).some(x => x.name === a.name && (x.dokId || null) === (a.dokId || null)));
+  const offen = [];
+  for(const a of fehlen){
+    if(a.dokId){ const g = await tmAnhangAusDokLaden(a.dokId); if(g && g !== 'bereits angehängt') offen.push((a.name || 'Anhang') + ' – ' + g); }
+    else offen.push(a.name || 'Anhang');
+  }
+  window._tmAnhaengeJe[r.id] = window._tmAnhaenge;
+  tmAnhaengeZeichnen();
+  if(offen.length){
+    const st = document.getElementById('tmStatus');
+    if(st) st.innerHTML = '<div style="font-size:12px;color:var(--amber-d,#9a6b00);line-height:1.5"><b>Bitte erneut anhängen</b> (nach dem Neustart nicht mehr im Speicher):<br>· '
+      + offen.map(esc).join('<br>· ') + '</div>';
+  }
+  const t = document.getElementById('tmText');
+  if(t){ t.focus(); try{ t.setSelectionRange(0, 0); t.scrollTop = 0; }catch(_){} }
+}
+/* Kopfzeile über der Maske: welcher Entwurf offen ist, „Neue Mail“, „Löschen“. */
+async function tmEntwurfLeisteZeichnen(){
+  const maske = document.getElementById('tmMieter');
+  if(!maske) return;
+  let leiste = document.getElementById('tmEntwurfLeiste');
+  if(!leiste){
+    leiste = document.createElement('div'); leiste.id = 'tmEntwurfLeiste';
+    const karte = maske.closest('div');
+    if(!karte) return;
+    karte.insertBefore(leiste, karte.firstChild);
+  }
+  const alle = ((await idbGetAll('mail_entwuerfe').catch(() => [])) || []).filter(Boolean);
+  const id = window._tmEntwurfId;
+  const akt = id ? alle.find(x => x.id === id) : null;
+  const andere = alle.filter(x => x.id !== id).length;
+  const stil = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;border-radius:8px;padding:7px 10px;margin-bottom:12px;';
+  if(akt){
+    const wann = akt.geaendert ? new Date(akt.geaendert).toLocaleTimeString('de-DE', { hour:'2-digit', minute:'2-digit' }) : '';
+    leiste.innerHTML = `<div style="${stil}background:#FFF8E6;border:1px solid #F0DDB0">
+        <i class="ti ti-file-pencil" style="color:var(--amber-d,#9a6b00)"></i>
+        <span style="flex:1;min-width:0"><b>Entwurf</b> · <span id="tmEntwurfStand">gespeichert ${esc(wann)}</span>${andere ? ' · ' + andere + ' weitere' : ''}</span>
+        <button class="btn btn-sm" data-action-click="tmNeueMail" title="Entwurf behalten und eine neue Mail beginnen"><i class="ti ti-plus"></i> Neue Mail</button>
+        <button class="btn btn-sm" data-action-click="tmEntwurfLoeschenFrage" data-arg="${escAttr(akt.id)}" title="Entwurf verwerfen"><i class="ti ti-trash"></i></button></div>`;
+  } else if(alle.length){
+    leiste.innerHTML = `<div style="${stil}background:var(--paper,#faf8f5);border:1px dashed var(--ink-10)">
+        <i class="ti ti-file-pencil" style="color:var(--ink-40)"></i>
+        <span style="flex:1;min-width:0">${alle.length} ${alle.length === 1 ? 'Entwurf' : 'Entwürfe'} offen</span>
+        <button class="btn btn-sm" onclick="setMailTab('entwuerfe')"><i class="ti ti-list"></i> Anzeigen</button></div>`;
+  } else leiste.innerHTML = '';
+}
+async function tmNeueMail(){
+  await tmEntwurfWechseln(null);
+  const st = document.getElementById('tmStatus'); if(st) st.innerHTML = '';
+  renderMail();
+}
+function tmEntwurfOeffnen(id){
+  try{ closeModal(); }catch(_){}
+  window._mailVorbelegung = { art:'entwurfOeffnen', entwurfId:String(id || '') };
+  window._mailTab = 'mieter';
+  if(curPage !== 'mail') nav('mail'); else renderMail();
+}
+async function tmEntwurfLoeschenFrage(id){
+  const r = await idbGet('mail_entwuerfe', String(id || '')).catch(() => null);
+  if(!r){ renderMail(); return; }
+  if(!confirm('Entwurf löschen?\n\n' + (r.betreff || '(ohne Betreff)') + (r.email ? '\nan ' + r.email : ''))) return;
+  if(window._tmEntwurfId === r.id){
+    const el = document.getElementById('tmText'); if(el) el.dataset.bereit = '';
+    window._tmAnhaenge = []; window._tmEmpfaenger = null; window._tmBezug = null; window._tmAutoAnrede = '';
+  }
+  await tmEntwurfEntfernen(r.id);
+  toast('Entwurf gelöscht');
+  renderMail();
+}
+async function tmEntwurfZaehler(n){
+  const el = document.getElementById('mailCountEntw'); if(!el) return;
+  if(n == null) n = ((await idbGetAll('mail_entwuerfe').catch(() => [])) || []).filter(Boolean).length;
+  el.textContent = n ? '(' + n + ')' : '';
+}
+async function mailRenderEntwuerfe(body){
+  const liste = ((await idbGetAll('mail_entwuerfe').catch(() => [])) || []).filter(x => x && x.id)
+    .sort((a, b) => String(b.geaendert || '').localeCompare(String(a.geaendert || '')));
+  tmEntwurfZaehler(liste.length);
+  if(!liste.length){
+    body.innerHTML = '<div class="empty"><i class="ti ti-file-pencil"></i><p>Keine Entwürfe. Angefangene Mails werden hier automatisch abgelegt, bis sie gesendet oder gelöscht sind.</p></div>';
+    return;
+  }
+  const mieter = {}; ((await idbGetAll('mieter').catch(() => [])) || []).forEach(m => { if(m) mieter[m.id] = m; });
+  const inter = {}; ((await idbGetAll('interessenten').catch(() => [])) || []).forEach(k => { if(k) inter[k.id] = k; });
+  const karte = r => {
+    const m = r.mieterId ? mieter[r.mieterId] : null, k = r.interessentId ? inter[r.interessentId] : null;
+    const obj = getObj(r.objektId || (m && m.objektId) || (k && k.objektId) || '');
+    const we = r.weNr || (m && m.weNr) || (k && k.weNr) || '';
+    const wo = [obj && obj.name, we ? 'WE ' + we : ''].filter(Boolean).join(' ');
+    const bezug = m ? 'Mieter' + (wo ? ' · ' + wo : '') : k ? 'Interessent' + (wo ? ' · ' + wo : '') : (wo || '');
+    const empf = r.empfaengerName || (m ? hauptmieterNameVoll(m) : '') || (k ? k.name : '') || '';
+    const z = tmZitatBeginn(r.text || '');
+    const eigen = String(z ? (r.text || '').slice(0, z.index) : (r.text || '')).trim();
+    const wann = r.geaendert ? new Date(r.geaendert).toLocaleString('de-DE', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }) : '';
+    const art = r.antwortAuf ? 'Antwort' : /^fwd:/i.test(r.betreff || '') ? 'Weiterleitung' : 'Neue Mail';
+    return `<div style="background:var(--white);border:1px solid var(--ink-10);border-left:4px solid #E0B44C;border-radius:var(--radius);padding:10px 12px;margin-bottom:8px">
+      <div style="font-size:11px;color:var(--ink-40)"><i class="ti ti-file-pencil"></i> ${esc(art)} · zuletzt ${esc(wann)}${(r.anhaenge || []).length ? ' · <i class="ti ti-paperclip"></i> ' + r.anhaenge.length : ''}</div>
+      <div style="font-size:14px;font-weight:600;overflow-wrap:anywhere;margin-top:2px">${esc(r.betreff || '(ohne Betreff)')}</div>
+      <div style="font-size:12px;color:var(--ink-60);overflow-wrap:anywhere;margin-top:2px">an ${esc(empf ? empf + (r.email ? ' <' + r.email + '>' : '') : (r.email || 'noch keinen Empfänger'))}</div>
+      ${bezug ? `<div style="font-size:12px;color:var(--ink-40);margin-top:1px">${esc(bezug)}</div>` : ''}
+      ${eigen ? `<div style="font-size:12px;color:var(--ink-60);margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere">${esc(eigen.slice(0, 220))}${eigen.length > 220 ? ' …' : ''}</div>` : ''}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+        <button class="btn btn-sm btn-primary" data-action-click="tmEntwurfOeffnen" data-arg="${escAttr(r.id)}"><i class="ti ti-pencil"></i> Weiterschreiben</button>
+        <button class="btn btn-sm" data-action-click="tmEntwurfLoeschenFrage" data-arg="${escAttr(r.id)}"><i class="ti ti-trash"></i> Löschen</button>
+      </div></div>`;
+  };
+  body.innerHTML = `<p style="font-size:13px;color:var(--ink-60);margin-bottom:10px;line-height:1.5">Angefangene Mails – automatisch gespeichert, bis sie gesendet oder gelöscht werden.</p>`
+    + liste.map(karte).join('');
+}
+registerActions({ tmEntwurfOeffnen, tmEntwurfLoeschenFrage, tmNeueMail });
+/* App wird verlassen oder in den Hintergrund gelegt: sofort sichern. */
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden') tmEntwurfSichern().catch(() => {}); });
+window.addEventListener('pagehide', () => { tmEntwurfSichern().catch(() => {}); });
+
 async function tenantMailSenden(){
   const sel=document.getElementById('tmMieter');
   const opt=sel?.options[sel.selectedIndex];
   const mieterId=sel?.value||'';
-  const empfaengerName=opt?opt.textContent.split(' · ')[0]:'';
+  /* A532: Ohne Mieter stand hier bisher „– Mieter wählen –“ im Protokoll. */
+  const empfaengerName = (opt && mieterId) ? opt.textContent.split(' · ')[0] : ((window._tmEmpfaenger && window._tmEmpfaenger.name) || '');
   const mail=(document.getElementById('tmMail')?.value||'').trim();
   const betreff=(document.getElementById('tmBetreff')?.value||'').trim();
   let text=(document.getElementById('tmText')?.value||'').trim();
@@ -13617,7 +14030,7 @@ async function tenantMailSenden(){
     id:'tm_'+Date.now().toString(36),
     mieterId, objektId:(opt?.getAttribute('data-objekt'))||'',
     empfaengerName, email:mail, betreff, text,
-    interessentId:(window._tmBezug && window._tmBezug.interessentId) || '', saId:(window._tmBezug && window._tmBezug.saId) || '',   // A472
+    interessentId:(window._tmBezug && window._tmBezug.interessentId) || (!mieterId && window._tmEmpfaenger && window._tmEmpfaenger.interessentId) || '', saId:(window._tmBezug && window._tmBezug.saId) || '',   // A472 · A532
     antwortAuf:(window._tmBezug && window._tmBezug.antwortAuf) || '',   // A522
     cc, bcc,                                    // A432
     /* Nur Name, Typ und Groesse ins Protokoll - NIE die Nutzlast. Ein Anhang
@@ -13725,7 +14138,17 @@ async function tenantMailSenden(){
     toast('Die Mail wurde verarbeitet, ließ sich aber nicht protokollieren. Bitte notieren.', 8000);
   }
   clearTimeout(window._syncTimer); window._syncTimer=setTimeout(()=>syncToOneDrive(),3000);
+  if(String(rec.status).startsWith('gesendet')){
+    /* A532: Die Mail ist hinaus - der Entwurf hat sich erledigt. Bei „ohne
+       Anhänge/Kopien“ bleibt der Text in der Maske stehen (erneut senden),
+       der Entwurf ist trotzdem weg: die Mail steht im Verlauf. */
+    const _eid = window._tmEntwurfId;
+    const _el = document.getElementById('tmText'); if(_el) _el.dataset.bereit = '';
+    if(_eid) await tmEntwurfEntfernen(_eid);
+    window._tmEntwurfId = null;
+  }
   if(rec.status==='gesendet'){
+    window._tmEmpfaenger = null; window._tmBezug = null;   // A532
     ['tmBetreff','tmText'].forEach(id=>{ const e=document.getElementById(id); if(e) e.value=''; });
     /* Anhaenge NUR nach VOLLSTAENDIGEM Erfolg leeren. Nach einem Fehler und
        nach 'gesendet_ohne_anhaenge' bleiben sie stehen - im zweiten Fall muss
@@ -13735,8 +14158,7 @@ async function tenantMailSenden(){
   } else if(rec.status === 'fehler'){
     /* A432: renderMail() baut die Maske neu auf. Bis hier waren danach
        Empfaenger, Betreff und Text weg, obwohl die Mail nicht hinausging. */
-    window._mailVorbelegung = { art:'entwurf', mieterId, email:mail, betreff, text:textRoh,
-                                cc: cc.join(', '), bcc: bcc.join(', ') };
+    /* A532: Der Inhalt bleibt als Entwurf erhalten (renderMail sichert die Maske vor dem Neuaufbau). */
   }
   /* A434: renderMail() baut die Maske neu - bis hier verschwand dabei die
      Ergebniszeile ("Gesendet ✓", "OHNE Anhaenge" ...) sofort wieder; sichtbar
@@ -23016,6 +23438,8 @@ async function pfVerlaufOeffnen(adresse){
     eintraege.push({ rein:true, datum:pfIsoZeit(v.zeitstempel), betreff:'Vormerkung' + (v.objektName ? ' – ' + v.objektName : ''), text:v.nachricht, art:'Vormerkung' + (v.erledigt ? ' (erledigt)' : ''), name:v.name });
   for(const x of pfGesendetAn(a))
     eintraege.push({ rein:false, datum:String(x.gesendet || ''), betreff:x.betreff, text:x.text, art:'Gesendet' + (String(x.status || '').startsWith('gesendet') ? '' : ' – nicht zugestellt'), tmId:x.id, anhaenge:Array.isArray(x.anhaenge) ? x.anhaenge : [] });   // A530
+  for(const x of (await idbGetAll('mail_entwuerfe').catch(() => [])).filter(x => x && pfAdresse(x.email) === a))   // A532
+    eintraege.push({ rein:false, entwurf:true, datum:String(x.geaendert || ''), betreff:x.betreff, text:x.text, art:'Entwurf – noch nicht gesendet', entwurfId:x.id, anhaenge:Array.isArray(x.anhaenge) ? x.anhaenge : [] });
   eintraege.sort((p, q) => q.datum.localeCompare(p.datum));
   const name = (eintraege.find(e => e.rein && e.name) || {}).name || '';
   const letzteMail = eintraege.find(e => e.rein && e.mailId);
@@ -23024,7 +23448,7 @@ async function pfVerlaufOeffnen(adresse){
     const wann = d && !isNaN(d) ? d.toLocaleString('de-DE', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }) : '';
     const text = String(e.text || '').trim();
     return `<div style="border:1px solid var(--line);border-left:4px solid ${e.rein ? (/Website|Vormerkung/.test(e.art) ? PF_WEB_FARBE : 'var(--ink-40,#6b7a89)') : 'var(--green,#1F6B45)'};border-radius:8px;padding:8px 10px;margin-bottom:8px;${e.rein ? '' : 'background:#F3FAF6;'}">
-        <div style="font-size:11px;color:var(--ink-40)"><i class="ti ti-${e.rein ? 'arrow-down-left' : 'arrow-up-right'}"></i> ${e.rein ? 'Erhalten' : 'Gesendet'} · ${esc(wann)} · ${esc(e.art)}</div>
+        <div style="font-size:11px;color:var(--ink-40)"><i class="ti ti-${e.entwurf ? 'file-pencil' : e.rein ? 'arrow-down-left' : 'arrow-up-right'}"></i> ${e.entwurf ? 'Entwurf' : e.rein ? 'Erhalten' : 'Gesendet'} · ${esc(wann)}${e.entwurf ? '' : ' · ' + esc(e.art)}</div>
         <div style="font-size:13px;font-weight:600;overflow-wrap:anywhere;margin-top:2px">${esc(e.betreff || '(ohne Betreff)')}${(e.anhaenge || []).length ? ` <i class="ti ti-paperclip" style="color:var(--ink-40)" title="${e.anhaenge.length} Anhang/Anhänge"></i><span style="font-size:11px;color:var(--ink-40)">${e.anhaenge.length}</span>` : ''}</div>
         ${text ? `<details style="margin-top:4px"><summary style="font-size:12px;color:var(--ink-60);cursor:pointer">${esc(text.slice(0, 140))}${text.length > 140 ? ' …' : ''}</summary>
           <div style="font-size:12px;white-space:pre-wrap;line-height:1.5;margin-top:6px;overflow-wrap:anywhere">${esc(text)}</div></details>` : ''}
@@ -23032,13 +23456,14 @@ async function pfVerlaufOeffnen(adresse){
         ${e.mailId ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
             <button class="btn btn-sm btn-primary" data-action-click="pfVerlaufAntworten" data-arg="${escAttr(e.mailId)}"><i class="ti ti-arrow-back-up"></i> Antworten</button>
             <button class="btn btn-sm" data-action-click="pfVerlaufWeiterleiten" data-arg="${escAttr(e.mailId)}"><i class="ti ti-mail-forward"></i> Weiterleiten</button></div>` : ''}
+        ${e.entwurfId ? `<div style="margin-top:6px"><button class="btn btn-sm btn-primary" data-action-click="tmEntwurfOeffnen" data-arg="${escAttr(e.entwurfId)}"><i class="ti ti-pencil"></i> Weiterschreiben</button></div>` : ''}
         ${e.tmId ? `<div style="margin-top:6px"><button class="btn btn-sm" data-action-click="pfVerlaufGesendetOeffnen" data-arg="${escAttr(e.tmId)}" data-arg2="${escAttr(a)}"><i class="ti ti-external-link"></i> Öffnen</button></div>` : ''}
       </div>`;
   };
   showModal(`
     <div class="m-title"><i class="ti ti-message"></i> Verlauf</div>
     <div style="font-size:13px;margin-bottom:4px;overflow-wrap:anywhere"><b>${esc(name || a)}</b>${name ? ' &lt;' + esc(a) + '&gt;' : ''}</div>
-    <div style="font-size:12px;color:var(--ink-40);margin-bottom:10px">${eintraege.filter(e => e.rein).length} erhalten · ${eintraege.filter(e => !e.rein).length} gesendet · neueste zuerst</div>
+    <div style="font-size:12px;color:var(--ink-40);margin-bottom:10px">${eintraege.filter(e => e.rein).length} erhalten · ${eintraege.filter(e => !e.rein && !e.entwurf).length} gesendet${eintraege.some(e => e.entwurf) ? ' · ' + eintraege.filter(e => e.entwurf).length + ' Entwurf/Entwürfe' : ''} · neueste zuerst</div>
     ${eintraege.length ? eintraege.map(zeile).join('') : '<div class="empty"><i class="ti ti-mail-off"></i><p>Keine Mails mit dieser Adresse gefunden.</p></div>'}
     <div class="f-row" style="margin-top:8px">
       ${letzteMail ? `<button class="btn btn-copper btn-full" data-action-click="pfVerlaufAntworten" data-arg="${escAttr(letzteMail.mailId)}"><i class="ti ti-arrow-back-up"></i> Auf die letzte Mail antworten</button>` : ''}
@@ -23076,7 +23501,8 @@ function pfVerlaufAnhaengeHTML(e){
 /* Antwortmaske liegt auf der Mail-Seite (Reiter „Mieter-Mail“): Fenster zu, Seite zeigen. */
 async function pfVerlaufZurMaske(fn, id){
   closeModal();
-  if(typeof curPage !== 'undefined' && curPage !== 'mail') nav('mail');
+  /* A532: erst den Postfach-Reiter zeigen - sonst baut nav() die Maske und verbraucht die Vorbelegung, bevor fn sie setzt. */
+  if(typeof curPage !== 'undefined' && curPage !== 'mail'){ if(window._mailTab === 'mieter') window._mailTab = 'postfach'; nav('mail'); }
   await fn(id);
   try{ window.scrollTo({ top:0, behavior:'smooth' }); }catch(_){}
 }
