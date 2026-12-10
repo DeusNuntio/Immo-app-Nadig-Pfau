@@ -1496,7 +1496,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=41;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
-const APP_VERSION = '2026-12-09-A533';
+const APP_VERSION = '2026-12-10-A538';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -10544,9 +10544,14 @@ function peWichtigPill(art, id){
   return `<span class="pe-wichtig-pill" data-pe-pill="${escAttr(art + ':' + id)}"${peIstWichtig(art, id) ? '' : ' hidden'}><i class="ti ti-urgent"></i> Wichtig</span>`;
 }
 /* Knopfleiste nach dem Ansehen. */
-function peAktionenHTML(art, id){
+/* A537: eigener Baustein - der Knopf steht jetzt auch auf der Mail-Karte. peWichtigUmschalten
+   aktualisiert alle Knöpfe derselben Nachricht über den data-action-Selektor. */
+function peWichtigKnopfHTML(art, id){
   const an = peIstWichtig(art, id);
-  return `<button class="btn btn-sm${an ? ' pe-an' : ''}" data-action-click="peWichtigUmschalten" data-arg="${escAttr(art)}" data-arg2="${escAttr(id)}"><i class="ti ti-urgent"></i> ${an ? 'Wichtig ✓' : 'Wichtig'}</button>
+  return `<button class="btn btn-sm${an ? ' pe-an' : ''}" data-action-click="peWichtigUmschalten" data-arg="${escAttr(art)}" data-arg2="${escAttr(id)}"><i class="ti ti-urgent"></i> ${an ? 'Wichtig ✓' : 'Wichtig'}</button>`;
+}
+function peAktionenHTML(art, id){
+  return `${peWichtigKnopfHTML(art, id)}
     <button class="btn btn-sm" data-action-click="peWiedervorlageModal" data-arg="${escAttr(art)}" data-arg2="${escAttr(id)}"><i class="ti ti-calendar-plus"></i> Wiedervorlage</button>
     <button class="btn btn-sm" data-action-click="peMangelAusNachricht" data-arg="${escAttr(art)}" data-arg2="${escAttr(id)}"><i class="ti ti-alert-triangle"></i> Mangel anlegen</button>
     <button class="btn btn-sm" data-action-click="peToDoAusNachricht" data-arg="${escAttr(art)}" data-arg2="${escAttr(id)}"><i class="ti ti-checkbox"></i> ToDo anlegen</button>
@@ -22986,6 +22991,7 @@ function pfKarteHTML(m, mitOrdner, verschiebbar){
       <div style="font-size:12px;color:var(--ink-40);margin-top:2px">${esc(von)} · ${esc(dt)} · ${esc(pfGroesseText(pfMailBytes(m)))}</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
         <button class="btn btn-sm" onclick="postfachDetailZeigen('${escJs(m.id)}')"><i class="ti ti-eye"></i> Anzeigen</button>
+        ${peWichtigKnopfHTML('mail', m.id)}
         ${pfVerlaufKnopf(postfachEchterAbsender(m).email)}
         ${knoepfe}
         ${verschiebbar && st !== 'geloescht' ? `<button class="btn btn-sm" data-action-click="pfVerschiebenModal" data-arg="${escAttr(m.id)}"><i class="ti ti-folders"></i> Verschieben</button>` : ''}
@@ -23092,6 +23098,7 @@ async function mailRenderPostfach(body){
         <option value="mail" ${window._postfachArt === 'mail' ? 'selected' : ''}>Nur E-Mails</option>
         <option value="web" ${window._postfachArt === 'web' ? 'selected' : ''}>Nur Website &amp; Vormerkungen</option>
         <option value="vm_ja" ${window._postfachArt === 'vm_ja' ? 'selected' : ''}>Vormerkungen: interessant</option>
+        <option value="wichtig" ${window._postfachArt === 'wichtig' ? 'selected' : ''}>Nur wichtige</option>
       </select></div>
       ${aktEigen ? `<button class="btn btn-sm" data-action-click="pfOrdnerEntfernen" data-arg="${escAttr(aktEigen)}" title="Diesen Ordner entfernen"><i class="ti ti-x"></i> Ordner entfernen</button>` : ''}
     </div>
@@ -23672,6 +23679,8 @@ function pfListeZeichnen(){
     }
   }
   pfSortieren(liste, window._postfachSort || 'datum');
+  /* A537: „Nur wichtige“ - E-Mails und Website-Nachrichten mit Markierung (Vormerkungen haben keine). */
+  if(art === 'wichtig') liste = liste.filter(x => x._typ === 'web' ? peIstWichtig('web', x._n.id) : (!x._typ && peIstWichtig('mail', x.id)));
   const nWeb = liste.filter(x => x._typ).length;
   const zahl = `<div id="pfZahl" style="font-size:12px;color:var(--ink-40);margin:0 0 8px">${liste.length} ${liste.length === 1 ? 'Eintrag' : 'Einträge'}${
     nWeb ? ' (davon <span style="color:' + PF_WEB_FARBE + '">' + nWeb + ' Website/Vormerkung</span>)' : ''}${suche ? ' zu „' + esc(suche) + '“ in allen Ordnern (ohne Papierkorb)' : ''}</div>`;
@@ -36490,11 +36499,15 @@ function anredeMitKomma(a){
 
 async function druckeBrief(mieterId, objektId, opt) {
   opt = opt || {};   // v392
-  const betreff = document.getElementById('briefBetreff')?.value?.trim();
+  /* A534: opt.serie = { empfaenger, betreff, datum, gruss, textFuer(m), tabelleFuer(m) } -
+     Text und Tabelle je Mieter (Serienbrief „Vorauszahlung anpassen“). Ohne opt.serie
+     bleibt alles wie bisher (Werte aus dem Brief-Dialog). */
+  const serie = opt.serie || null;
+  const betreff = serie ? String(serie.betreff || '').trim() : document.getElementById('briefBetreff')?.value?.trim();
   /* A400: Ist der Entwurf mit einem Kostenvorgang verknuepft, wird dessen
      Aufstellung als Tabelle unter den Text gesetzt. */
   let krTab = '';
-  if(window._briefEntwurfId){
+  if(!serie && window._briefEntwurfId){   // A534: ein offener Entwurf gehört nicht zur Serie
     try{
       const _e = await idbGet('brief_entwuerfe', window._briefEntwurfId);
       if(_e && _e.krId){
@@ -36503,18 +36516,19 @@ async function druckeBrief(mieterId, objektId, opt) {
       }
     }catch(e){ console.warn('KR-Tabelle:', e); }
   }
-  const text    = document.getElementById('briefText')?.value?.trim();
-  if (!betreff || !text) { toast('Bitte Betreff und Inhalt eingeben'); return; }
-  if (!briefPlatzhalterOk(betreff, text)) return;   // A498
+  const text    = serie ? '' : document.getElementById('briefText')?.value?.trim();
+  if (!betreff || (!serie && !text)) { toast('Bitte Betreff und Inhalt eingeben'); return; }
+  if (!serie && !briefPlatzhalterOk(betreff, text)) return;   // A498
 
-  const datum   = document.getElementById('briefDatum')?.value;
-  const anrede  = document.getElementById('briefAnrede')?.value;
-  const gruss   = document.getElementById('briefGruss')?.value || 'Mit freundlichen Grüßen';
-  const empfSel = document.getElementById('briefEmpf')?.value;
+  const datum   = serie ? serie.datum : document.getElementById('briefDatum')?.value;
+  const anrede  = serie ? '' : document.getElementById('briefAnrede')?.value;
+  const gruss   = (serie ? serie.gruss : document.getElementById('briefGruss')?.value) || 'Mit freundlichen Grüßen';
+  const empfSel = serie ? 'all' : document.getElementById('briefEmpf')?.value;   // A534: Serie = Anrede je Mieter
   const fmtD    = d => d ? new Date(d).toLocaleDateString('de-DE') : today();
 
   // Empfänger bestimmen
-  let empfaenger = window._briefMieter || [];
+  let empfaenger = serie ? (serie.empfaenger || []).slice() : (window._briefMieter || []);
+  if (!empfaenger.length) { toast('Keine Empfänger ausgewählt'); return; }   // A534
   // Empfänger filtern:
   // - 'all'    -> alle (kein Filter)
   // - 'single' -> Einzelbrief, der eine vorab geladene Mieter bleibt (NICHT filtern;
@@ -36533,7 +36547,7 @@ async function druckeBrief(mieterId, objektId, opt) {
      Absenderzeile (ohne Vornamen), wie im NKA-Kopf. */
   /* A427: Stand sichern, bevor der Dialog schliesst - danach sind die
      Eingabefelder weg. */
-  const entwurf = await briefEntwurfSichern(mieterId, objektId);
+  const entwurf = serie ? null : await briefEntwurfSichern(mieterId, objektId);   // A534: Serie ohne Entwurf
 
   const obj = empfaenger[0] ? getObj(empfaenger[0].objektId) : (objektId ? getObj(objektId) : null);
   const bk  = getBriefkopf(obj?.id || objektId || '');
@@ -36573,9 +36587,12 @@ async function druckeBrief(mieterId, objektId, opt) {
     const empfAnredeRoh = empfSel === 'all' ? getAnredeVertragNachname(m) : anrede;
     const empfAnrede = anredeMitKomma(empfAnredeRoh);
     // Adressfeld OHNE Wohneinheit/Etage (Änderung 3): nur Objekt-Straße und Ort
+    /* A534: In der Serie können Mieter verschiedener Häuser stehen (Krefeld, Mindener 23/25) -
+       die Anschrift kommt dann aus dem Haus des Mieters, nicht aus dem ersten Empfänger. */
+    const objA = serie ? (getObj(m.objektId) || obj) : obj;
     const anschrift = (m._vormieter && m.neueAdresse)
       ? esc(m.neueAdresse).replace(/\n/g,'<br>')
-      : `${esc(obj?.name||m.objekt||'')}<br>${esc(obj?.ort||'')}`;
+      : `${esc(objA?.name||m.objekt||'')}<br>${esc(objA?.ort||'')}`;
     return `<div class="brief-seite">
       <table class="bk-kopf"><tr>
         <td class="bk-l">${logoSvg}</td>
@@ -36592,8 +36609,8 @@ async function druckeBrief(mieterId, objektId, opt) {
       <div class="bk-datum">${esc(String(abs.ort||'').replace(/^\s*\d{4,5}\s+/,'').trim() || 'Hilden')}, den ${esc(fmtD(datum))}</div>
       <div class="bk-betreff">${esc(betreff)}</div>
       <div class="bk-anrede">${esc(empfAnrede)}</div>
-      <div class="bk-text">${briefTextHTML(text)}</div>
-      ${krTab}
+      <div class="bk-text">${briefTextHTML(serie ? serie.textFuer(m) : text)}</div>
+      ${serie ? (serie.tabelleFuer ? serie.tabelleFuer(m) : '') : krTab}
       <div class="bk-gruss">${esc(gruss)}</div>
       ${sigHTML?`<div class="bk-sigimg">${sigHTML}</div>`:''}
       <div class="bk-sig">${esc(abs.name||'')}</div>
@@ -36652,7 +36669,7 @@ async function druckeBrief(mieterId, objektId, opt) {
 
   // Sammeldokument für den Druck
   let briefeHTML = '';
-  for(const m of empfaenger){ briefeHTML += seiteFuer(m); }
+  for(const m of empfaenger){ briefeHTML += seiteFuer(m) + (serie && serie.anlageFuer ? serie.anlageFuer(m) : ''); }   // A535
   const dokKopf = `<!DOCTYPE html><html lang="de"><head><meta charset="UTF-8"><title>Brief – ${esc(betreff)}</title>${style}</head><body>`;
 
   /* v392: Seitenzahlen. Chromium kennt kein counter(pages) in @page, deshalb
@@ -36724,7 +36741,7 @@ async function druckeBrief(mieterId, objektId, opt) {
     /* v393: pzSkript gehoert auch in die Archivfassung. In v392 lag es nur im
        Sammeldokument fuer den Druck - wer den Brief spaeter aus dem Archiv als
        PDF druckte, bekam keine Fusszeile. */
-    const einzelHtml = dokKopf + seiteFuer(m) + pzSkript + autoPrint + '</body></html>';
+    const einzelHtml = dokKopf + seiteFuer(m) + (serie && serie.anlageFuer ? serie.anlageFuer(m) : '') + pzSkript + autoPrint + '</body></html>';   // A535
     /* A427: feste Id je Entwurf und Mieter - ein erneuter Druck ersetzt die
        Archivfassung. Aus dem Archiv uebernommene Altbriefe behalten ihre
        bisherige Id (dokIds). */
@@ -36768,6 +36785,684 @@ async function druckeBrief(mieterId, objektId, opt) {
     try{ await idbPut('brief_entwuerfe', entwurf); }
     catch(e){ console.warn('Archiv-Verweis am Entwurf:', e); }
   }
+}
+
+/* ═══════════════════════════════════════════════════════════
+   A534 (09.12.2026) – Serienbrief „Anpassung der Betriebskosten-
+   vorauszahlung“ (§ 560 Abs. 4 BGB)
+
+   Anlass: Die Gebäudeversicherung steigt ab 2027 deutlich. Je Mieter
+   ein Schreiben mit
+     - Ergebnis der letzten Nebenkostenabrechnung (Nachzahlung/Guthaben,
+       aus dem NKA-Archiv vorbelegt, von Hand änderbar),
+     - daraus monatliche Unter-/Überdeckung (Ergebnis ÷ Monate),
+     - Anteil am feststehenden Anstieg der Versicherung (Wohnfläche),
+     - neue Vorauszahlung ab Stichtag (auf volle Euro aufgerundet,
+       von Hand änderbar).
+   Rechtsrahmen (Stand 09.12.2026):
+     § 560 Abs. 4 BGB – Anpassung nur NACH einer Abrechnung, Textform,
+       nur für die Zukunft (BGH 18.05.2011 – VIII ZR 271/10).
+     BGH 28.09.2011 – VIII ZR 294/10 – Grundlage ist die letzte Abrechnung;
+       konkret zu erwartende Kostensteigerungen dürfen einfließen, ein
+       pauschaler Sicherheitszuschlag nicht.
+     BGH 15.05.2012 – VIII ZR 245/11, 246/11 – die Abrechnung muss auch
+       inhaltlich richtig sein.
+   Deshalb: Mieter ohne Abrechnungsergebnis sind NICHT vorausgewählt.
+   Druck über druckeBrief (opt.serie) – gleiches Layout, gleiche
+   Archivierung beim Mieter wie jeder andere Brief.
+   ═══════════════════════════════════════════════════════════ */
+
+const VZA_SETTINGS_PRAEFIX = 'vza_';
+
+/* Reine Rechnung, ohne DOM – im Rauchtest direkt geprüft.
+   ergebnis: + Nachzahlung / − Guthaben aus der letzten Abrechnung.
+   monate:   Abrechnungsmonate des Mieters (Divisor).
+   versJahr: Anteil des Mieters am Anstieg der Versicherung je Jahr.
+   Ergebnis: neue Vorauszahlung auf volle Euro AUFGERUNDET, nie unter 0. */
+function vzaBerechnen({ vzAlt, ergebnis, monate, versJahr }){
+  const r2 = x => Math.round((Number(x) || 0) * 100) / 100;
+  const alt = r2(vzAlt);
+  const mon = Number(monate) > 0 ? Number(monate) : 12;
+  const ausgleich = r2((Number(ergebnis) || 0) / mon);
+  const vers = r2((Number(versJahr) || 0) / 12);
+  const exakt = r2(alt + ausgleich + vers);
+  const neu = Math.max(0, Math.ceil(exakt - 0.000001));
+  return { alt, ausgleich, vers, exakt, neu, monate: mon };
+}
+
+/* Monate zwischen dem Ende des Abrechnungszeitraums und dem Stichtag
+   (bis 30.06.2026, ab 01.01.2027 → Juli–Dezember = 6). */
+function vzaMonateSeit(bisIso, abIso){
+  if(!bisIso || !abIso) return 0;
+  const b = new Date(String(bisIso).slice(0, 10) + 'T00:00:00');
+  const a = new Date(String(abIso).slice(0, 10) + 'T00:00:00');
+  if(isNaN(b) || isNaN(a)) return 0;
+  const n = (a.getFullYear() - b.getFullYear()) * 12 + (a.getMonth() - b.getMonth()) - 1;
+  return n > 0 ? n : 0;
+}
+
+function vzaZahl(v){
+  if(v == null || v === '') return 0;
+  const n = typeof parseBetrag === 'function' ? parseBetrag(v) : parseFloat(String(v).replace(',', '.'));
+  return Number.isFinite(n) ? n : 0;
+}
+function vzaDatum(iso){ return iso ? String(iso).slice(0, 10).split('-').reverse().join('.') : ''; }
+function vzaEur(v){ return (Number(v) || 0).toLocaleString('de-DE', { minimumFractionDigits:2, maximumFractionDigits:2 }) + ' €'; }
+
+/* Letztes abgelegtes Abrechnungsergebnis je Mieter (neuester Zeitraum). */
+async function vzaLetzteErgebnisse(){
+  const out = {};
+  const alle = await idbGetAll('nka_archiv').catch(() => []);
+  for(const a of (alle || [])){
+    if(!a || a._deleted || !Array.isArray(a.mieterErgebnisse)) continue;
+    for(const e of a.mieterErgebnisse){
+      if(!e || !e.mieterId) continue;
+      const alt = out[e.mieterId];
+      if(!alt || String(a.bis || '') > String(alt.bis || '')){
+        out[e.mieterId] = { diff: Number(e.diff) || 0, von: a.von, bis: a.bis, archivId: a.id };
+      }
+    }
+  }
+  return out;
+}
+
+function vzaSchluessel(objektIds){ return VZA_SETTINGS_PRAEFIX + objektIds.slice().sort().join('+'); }
+
+async function modalVorauszahlungAnpassen(){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const gruppen = DASH_GRUPPEN.map(g => `<option value="${esc(g.id)}">${esc(g.label)}</option>`).join('');
+  showModal(`
+    <div class="m-title"><i class="ti ti-adjustments-dollar"></i> Vorauszahlung anpassen (Serienbrief)</div>
+    <div style="font-size:11px;line-height:1.5;color:var(--ink-60);background:var(--ink-05);border-radius:8px;padding:8px 10px;margin-bottom:10px">
+      Nur zulässig nach einer formell und inhaltlich richtigen Betriebskostenabrechnung, die dem Mieter vorliegt
+      (§ 560 Abs. 4 BGB; BGH VIII ZR 245/11). Wirkt nur für die Zukunft. Feststehende Kostensteigerungen
+      (z. B. neuer Versicherungsbeitrag) dürfen einfließen, pauschale Zuschläge nicht (BGH VIII ZR 294/10).
+      Mieter ohne abgelegte Abrechnung sind deshalb nicht vorausgewählt.</div>
+    <div class="f"><label for="vzaGruppe">Standort</label>
+      <select id="vzaGruppe" data-action-change="vzaGruppeGewaehlt">${gruppen}</select></div>
+    <div class="f"><label>Häuser mit gemeinsamem Versicherungsvertrag</label>
+      <div id="vzaObjekte" style="font-size:13px"></div></div>
+    <div class="f-section-title" style="margin-top:6px"><i class="ti ti-shield"></i> Gebäudeversicherung</div>
+    <div class="f-row">
+      <div class="f"><label for="vzaVersAlt">Beitrag bisher (€/Jahr)</label>
+        <input type="text" inputmode="decimal" id="vzaVersAlt" data-action-input="vzaNeuRechnen"></div>
+      <div class="f"><label for="vzaVersNeu">Beitrag neu (€/Jahr)</label>
+        <input type="text" inputmode="decimal" id="vzaVersNeu" data-action-input="vzaNeuRechnen"></div>
+    </div>
+    <div class="f-row">
+      <div class="f"><label for="vzaFlaeche">Wohnfläche gesamt (m²)</label>
+        <input type="text" inputmode="decimal" id="vzaFlaeche" data-action-input="vzaNeuRechnen"></div>
+      <div class="f"><label for="vzaVersAb">Neuer Beitrag gilt ab</label>
+        <input type="date" id="vzaVersAb" value="2027-01-01"></div>
+    </div>
+    <div style="font-size:11px;color:var(--ink-40);margin:-4px 0 8px">Umlage nach Wohnfläche. Die Gesamtfläche ist aus den Gebäudedaten vorbelegt.</div>
+    <div class="f"><label for="vzaErlaeuterung">Erläuterung zur Versicherung (steht im Brief, je Haus gespeichert)</label>
+      <textarea id="vzaErlaeuterung" rows="5" style="width:100%;font-size:13px;line-height:1.45"></textarea></div>
+    <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;margin:4px 0 6px;cursor:pointer">
+      <input type="checkbox" id="vzaAnlage" checked style="width:16px;height:16px;margin-top:1px">
+      <span>Anlage „Entwicklung der Betriebskosten“ beifügen (Gesamtkosten des Hauses, letzte vier Abrechnungen, Veränderung zum Vorjahr)</span></label>
+    <div id="vzaKosten" style="overflow-x:auto;margin-bottom:10px"></div>
+    <div class="f-row">
+      <div class="f"><label for="vzaDatum">Briefdatum</label>
+        <input type="date" id="vzaDatum" value="${today()}"></div>
+      <div class="f"><label for="vzaAb">Neue Vorauszahlung ab</label>
+        <input type="date" id="vzaAb" value="${ewZahlbeginn(today())}" data-action-change="vzaNeuRechnen"></div>
+    </div>
+    <div class="f"><label for="vzaBriefkopf">Absender (Briefkopf)</label>
+      <select id="vzaBriefkopf">
+        <option value="">wie für die Gruppe eingestellt</option>
+        <option value="dus">Nadig Pfau (Alexander-Roland Nadig und Anna-Alexandra Pfau)</option>
+        <option value="kr">Briefkopf Krefeld</option>
+        <option value="mg">Briefkopf Mönchengladbach</option>
+      </select></div>
+    <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;margin:0 0 8px;cursor:pointer">
+      <input type="checkbox" id="vzaEw" style="width:16px;height:16px;margin-top:1px">
+      <span>Danach Schreiben zum Eigentümerwechsel vorbereiten (Mieterportal-QR und GiroCode mit der neuen Vorauszahlung).
+        Der Brief verweist darauf; die neuen Beträge werden dafür in die Mieterakte übernommen.</span></label>
+    <div class="f"><label>Mieter</label>
+      <div style="font-size:11px;color:var(--ink-40);margin-bottom:4px">Ergebnis: Nachzahlung positiv, Guthaben mit Minus (z. B. -84,20). „Neu“ ist aufgerundet und von Hand änderbar.</div>
+      <div id="vzaTabelle" style="overflow-x:auto"></div></div>
+    <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;margin:8px 0;cursor:pointer">
+      <input type="checkbox" id="vzaHistorie" style="width:16px;height:16px;margin-top:1px">
+      <span>Neue Beträge in die Mieterakte übernehmen (VZ-Historie ab Stichtag; das Mietkonto rechnet dann damit)</span></label>
+    <div class="f"><label>Unterschriften (bis zwei)</label><div id="briefSigPick"></div></div>
+    <div class="m-actions">
+      <button class="btn ghost" data-action-click="closeModal">Abbrechen</button>
+      <button class="btn ghost" data-action-click="vzaWerteSpeichern"><i class="ti ti-device-floppy"></i> Werte speichern</button>
+      <button class="btn ghost" data-action-click="vzaWord"><i class="ti ti-file-type-doc"></i> Word</button>
+      <button class="btn" data-action-click="vzaDrucken"><i class="ti ti-printer"></i> Briefe drucken</button>
+    </div>`);
+  window._briefSigUserIds = [];
+  try{ if((await idbGetAll('users')).filter(sigErlaubt).some(u => u.id === CU?.id)) window._briefSigUserIds = [CU.id]; }catch(_){}
+  populateBriefSigPick();
+  await vzaGruppeGewaehlt();
+}
+
+async function vzaGruppeGewaehlt(){
+  const g = DASH_GRUPPEN.find(x => x.id === document.getElementById('vzaGruppe')?.value) || DASH_GRUPPEN[0];
+  const box = document.getElementById('vzaObjekte');
+  if(!box || !g) return;
+  /* Tiefgarage hat keine Wohnungen – nicht vorausgewählt. */
+  box.innerHTML = g.objektIds.map(id => {
+    const o = getObj(id);
+    return `<label style="display:inline-flex;align-items:center;gap:6px;margin:0 12px 4px 0;cursor:pointer">
+      <input type="checkbox" class="vzaObj" value="${escAttr(id)}" ${id === 'tgkref' ? '' : 'checked'} data-action-change="vzaObjekteGeaendert">
+      ${esc((o && o.name) || id)}</label>`;
+  }).join('');
+  await vzaObjekteGeaendert();
+}
+
+function vzaGewaehlteObjekte(){
+  return Array.from(document.querySelectorAll('#vzaObjekte .vzaObj')).filter(x => x.checked).map(x => x.value);
+}
+
+async function vzaObjekteGeaendert(){
+  const ids = vzaGewaehlteObjekte();
+  const tab = document.getElementById('vzaTabelle');
+  if(!tab) return;
+  if(!ids.length){ tab.innerHTML = '<div style="font-size:12px;color:var(--ink-40)">Bitte mindestens ein Haus wählen.</div>'; window._vzaZeilen = []; return; }
+  const gesp = await idbGet('settings', vzaSchluessel(ids)).catch(() => null);
+  const w = (gesp && gesp.value) || {};
+  const fl = await nkaObjektFlaechen(ids);
+  const flSumme = Math.round(ids.reduce((s, id) => s + ((fl[id] && fl[id].flaeche) || 0), 0) * 100) / 100;
+  const setz = (id, v) => { const el = document.getElementById(id); if(el) el.value = v == null ? '' : String(v); };
+  const versV = vzaVersVorlage(ids) || [];   // A538: Vorbelegung, solange nichts gespeichert ist
+  const betrag = v => v == null ? '' : Number(v).toFixed(2).replace('.', ',');
+  setz('vzaVersAlt', betrag(w.versAlt != null ? w.versAlt : versV[0]));
+  setz('vzaVersNeu', betrag(w.versNeu != null ? w.versNeu : versV[1]));
+  setz('vzaFlaeche', String(w.flaeche != null ? w.flaeche : flSumme).replace('.', ','));
+  if(w.versAb) setz('vzaVersAb', w.versAb);
+  if(w.ab) setz('vzaAb', w.ab);
+  /* A535: Kostentabelle und Erläuterung - gespeicherter Stand vor Vorbelegung. */
+  window._vzaKosten = w.kosten ? JSON.parse(JSON.stringify(w.kosten)) : vzaKostenVorlage(ids);
+  const erlEl = document.getElementById('vzaErlaeuterung');
+  if(erlEl) erlEl.value = w.erlaeuterung != null ? w.erlaeuterung : vzaErlaeuterungStandard(ids);
+  const anlEl = document.getElementById('vzaAnlage');
+  if(anlEl) anlEl.checked = w.anlage != null ? !!w.anlage : !!window._vzaKosten;
+  vzaKostenZeichnen();
+  /* A537: MG - neue Eigentümer, daher Briefkopf Nadig Pfau und Eigentümerwechsel-Schreiben vorgewählt. */
+  const istMg = ids.some(id => /^kyff/.test(id));
+  const bkEl = document.getElementById('vzaBriefkopf');
+  if(bkEl) bkEl.value = w.bk != null ? w.bk : (istMg ? 'dus' : '');
+  const ewEl = document.getElementById('vzaEw');
+  if(ewEl) ewEl.checked = w.ew != null ? !!w.ew : istMg;
+
+  const ergebnisse = await vzaLetzteErgebnisse();
+  const zeilen = [];
+  for(const id of ids){
+    let stamm = {};
+    try{ stamm = (await ladeWohnungsStamm(id)) || {}; }catch(_){}
+    const liste = ((await idbGetAll('mieter', 'objektId', id).catch(() => [])) || [])
+      .filter(m => m && m.mieter && !m._vormieter && !m._zukuenftig && !m._deleted)
+      .sort((a, b) => (Number(a.weNr) || 0) - (Number(b.weNr) || 0));
+    for(const m of liste){
+      const we = String(m.weNr == null ? '' : m.weNr).trim();
+      const flaeche = vzaZahl(m.flaeche) || vzaZahl(stamm[we] && stamm[we].flaeche);
+      const e = ergebnisse[m.id] || null;
+      const z = (w.zeilen || {})[m.id] || {};
+      const monate = z.mon != null ? z.mon : (e ? (wohnMonate(m, e.von, e.bis) || 12) : 12);
+      zeilen.push({ m, flaeche, nka: e,
+        erg: z.erg != null ? z.erg : (e ? e.diff : ''),
+        mon: monate, vzHand: z.vz != null ? z.vz : '',
+        an: z.an != null ? !!z.an : !!e });
+    }
+  }
+  window._vzaZeilen = zeilen;
+  vzaTabelleZeichnen();
+}
+
+/* Versicherungsanteil je Jahr für eine Wohnung. */
+function vzaVersAnteil(flaeche){
+  const alt = vzaZahl(document.getElementById('vzaVersAlt')?.value);
+  const neu = vzaZahl(document.getElementById('vzaVersNeu')?.value);
+  const ges = vzaZahl(document.getElementById('vzaFlaeche')?.value);
+  if(!(neu > 0) || !(ges > 0) || !(flaeche > 0)) return 0;
+  return Math.round((neu - alt) * flaeche / ges * 100) / 100;
+}
+
+function vzaZeileRechnen(z){
+  const r = vzaBerechnen({ vzAlt: Number(z.m.nk) || 0, ergebnis: vzaZahl(z.erg), monate: vzaZahl(z.mon), versJahr: vzaVersAnteil(z.flaeche) });
+  const hand = z.vzHand !== '' && z.vzHand != null ? vzaZahl(z.vzHand) : null;
+  r.endwert = hand != null && hand >= 0 ? Math.round(hand * 100) / 100 : r.neu;
+  r.versJahr = vzaVersAnteil(z.flaeche);
+  return r;
+}
+
+function vzaTabelleZeichnen(){
+  const tab = document.getElementById('vzaTabelle');
+  const zeilen = window._vzaZeilen || [];
+  if(!tab) return;
+  if(!zeilen.length){ tab.innerHTML = '<div style="font-size:12px;color:var(--ink-40)">Keine aktuellen Mieter in den gewählten Häusern.</div>'; return; }
+  const zelle = 'padding:4px 6px;border-bottom:1px solid var(--line);white-space:nowrap';
+  const inp = 'width:78px;padding:3px 5px;font-size:12px';
+  tab.innerHTML = `<table style="border-collapse:collapse;font-size:12px;min-width:640px">
+    <tr style="text-align:left;color:var(--ink-40)"><th style="${zelle}"></th><th style="${zelle}">WE</th><th style="${zelle}">Mieter</th>
+      <th style="${zelle}">m²</th><th style="${zelle}">VZ bisher</th><th style="${zelle}">Ergebnis NKA</th><th style="${zelle}">Monate</th>
+      <th style="${zelle}">Vers./Mon.</th><th style="${zelle}">Neu</th><th style="${zelle}">Änderung</th></tr>
+    ${zeilen.map((z, i) => {
+      const r = vzaZeileRechnen(z);
+      const diff = Math.round((r.endwert - r.alt) * 100) / 100;
+      const hinweis = z.nka
+        ? `Abrechnung ${vzaDatum(z.nka.von)}–${vzaDatum(z.nka.bis)}`
+        : 'Keine abgelegte Abrechnung – Anpassung nach § 560 Abs. 4 BGB erst nach einer Abrechnung';
+      return `<tr>
+        <td style="${zelle}"><input type="checkbox" ${z.an ? 'checked' : ''} data-action-change="vzaZeileFeld" data-arg="${i}" data-arg2="an" aria-label="Brief an ${escAttr(z.m.mieter)}"></td>
+        <td style="${zelle}">${esc(String(z.m.weNr || ''))}</td>
+        <td style="${zelle};max-width:150px;overflow:hidden;text-overflow:ellipsis" title="${escAttr(hinweis)}">${z.nka ? '' : '<i class="ti ti-alert-triangle" style="color:var(--amber)"></i> '}${esc(z.m.mieter)}</td>
+        <td style="${zelle}">${z.flaeche ? esc(String(z.flaeche).replace('.', ',')) : '<span style="color:var(--amber)">?</span>'}</td>
+        <td style="${zelle}">${vzaEur(r.alt)}</td>
+        <td style="${zelle}"><input type="text" inputmode="decimal" style="${inp}" value="${escAttr(String(z.erg === '' ? '' : z.erg).replace('.', ','))}" data-action-input="vzaZeileFeld" data-arg="${i}" data-arg2="erg"></td>
+        <td style="${zelle}"><input type="text" inputmode="numeric" style="width:42px;padding:3px 5px;font-size:12px" value="${escAttr(String(z.mon))}" data-action-input="vzaZeileFeld" data-arg="${i}" data-arg2="mon"></td>
+        <td style="${zelle}">${vzaEur(r.vers)}</td>
+        <td style="${zelle}"><input type="text" inputmode="decimal" style="${inp}" placeholder="${escAttr(String(r.neu))}" value="${escAttr(String(z.vzHand === '' ? '' : z.vzHand).replace('.', ','))}" data-action-input="vzaZeileFeld" data-arg="${i}" data-arg2="vz" id="vzaNeu_${i}"></td>
+        <td style="${zelle};font-weight:600;color:${diff > 0 ? 'var(--red,#B42318)' : (diff < 0 ? 'var(--green,#067647)' : 'var(--ink-40)')}" id="vzaDiff_${i}">${diff > 0 ? '+' : ''}${vzaEur(diff)}</td>
+      </tr>`;
+    }).join('')}</table>`;
+}
+
+/* Feldänderung in einer Zeile. Neu zeichnen nur bei „an“ – sonst würde der
+   Cursor beim Tippen aus dem Feld springen; Werte daneben werden direkt gesetzt. */
+function vzaZeileFeld(i, feld){
+  const z = (window._vzaZeilen || [])[Number(i)];
+  if(!z) return;
+  const el = this && this.tagName ? this : null;
+  if(feld === 'an'){ z.an = !!(el && el.checked); return; }
+  z[feld === 'vz' ? 'vzHand' : feld] = el ? el.value : '';
+  vzaZeileAktualisieren(Number(i));
+}
+function vzaZeileAktualisieren(i){
+  const z = (window._vzaZeilen || [])[i];
+  if(!z) return;
+  const r = vzaZeileRechnen(z);
+  const diff = Math.round((r.endwert - r.alt) * 100) / 100;
+  const n = document.getElementById('vzaNeu_' + i); if(n) n.placeholder = String(r.neu);
+  const d = document.getElementById('vzaDiff_' + i);
+  if(d){ d.textContent = (diff > 0 ? '+' : '') + vzaEur(diff); d.style.color = diff > 0 ? 'var(--red,#B42318)' : (diff < 0 ? 'var(--green,#067647)' : 'var(--ink-40)'); }
+}
+/* Versicherung, Fläche oder Stichtag geändert: alle Zeilen neu rechnen. */
+function vzaNeuRechnen(){ vzaTabelleZeichnen(); }
+
+async function vzaWerteSpeichern(still){
+  const ids = vzaGewaehlteObjekte();
+  if(!ids.length){ toast('Bitte mindestens ein Haus wählen.'); return false; }
+  const zeilen = {};
+  for(const z of (window._vzaZeilen || [])){
+    zeilen[z.m.id] = { erg: z.erg === '' ? null : vzaZahl(z.erg), mon: vzaZahl(z.mon) || 12,
+      vz: z.vzHand === '' || z.vzHand == null ? null : vzaZahl(z.vzHand), an: !!z.an };
+  }
+  const value = {
+    versAlt: vzaZahl(document.getElementById('vzaVersAlt')?.value),
+    versNeu: vzaZahl(document.getElementById('vzaVersNeu')?.value),
+    flaeche: vzaZahl(document.getElementById('vzaFlaeche')?.value),
+    versAb: document.getElementById('vzaVersAb')?.value || '',
+    ab: document.getElementById('vzaAb')?.value || '',
+    zeilen,
+    erlaeuterung: document.getElementById('vzaErlaeuterung')?.value ?? '',   // A535
+    anlage: !!document.getElementById('vzaAnlage')?.checked,
+    kosten: window._vzaKosten || null,
+    bk: document.getElementById('vzaBriefkopf')?.value || '',   // A537
+    ew: !!document.getElementById('vzaEw')?.checked,
+  };
+  try{
+    await idbPut('settings', { id: vzaSchluessel(ids), value, geaendert: nowIso() });
+    syncSoon();
+    if(still !== true) toast('Werte gespeichert ✓');
+    return true;
+  }catch(e){ console.warn('vzaWerteSpeichern:', e); toast('Speichern fehlgeschlagen.'); return false; }
+}
+
+/* Brieftext je Mieter. Teil 1 steht vor der Tabelle, Teil 2 dahinter.
+   Knapp gehalten: mit zwei Unterschriften muss der Brief auf eine Seite passen (Rauchtest misst das). */
+function vzaBriefTeile(z, r, kontext){
+  const { ab, versAb, versAlt, versNeu, flGesamt } = kontext;
+  const erg = vzaZahl(z.erg), abT = vzaDatum(ab);
+  const zeitraum = z.nka ? ' für den Zeitraum ' + vzaDatum(z.nka.von) + ' bis ' + vzaDatum(z.nka.bis) : '';
+  const rechen = ' (' + vzaEur(Math.abs(erg)) + ' ÷ ' + r.monate + ' Monate)';
+  const absaetze = [];
+  if(erg){
+    let t = 'die Betriebskostenabrechnung' + zeitraum + ' hat für Ihre Wohnung ' + (erg > 0 ? 'eine Nachzahlung' : 'ein Guthaben')
+      + ' von ' + vzaEur(Math.abs(erg)) + ' ergeben. Ihre Vorauszahlung lag damit im Durchschnitt um ' + vzaEur(Math.abs(r.ausgleich))
+      + ' im Monat ' + (erg > 0 ? 'unter' : 'über') + ' den tatsächlichen Kosten' + rechen + '.';
+    const seit = z.nka ? vzaMonateSeit(z.nka.bis, ab) : 0;
+    if(erg > 0 && seit > 0){
+      t += ' Seit dem Ende des Abrechnungszeitraums ergibt sich daraus voraussichtlich ein weiterer Fehlbetrag von rund '
+        + vzaEur(Math.round(r.ausgleich * seit * 100) / 100) + ' (' + seit + ' Monate), der mit der nächsten Abrechnung fällig wird.';
+    }
+    absaetze.push(t);
+  } else if(z.nka){
+    absaetze.push('die Betriebskostenabrechnung' + zeitraum + ' ist ausgeglichen; Ihre bisherige Vorauszahlung hat die Kosten gedeckt.');
+  }
+  if(r.versJahr){
+    absaetze.push((absaetze.length ? 'Zudem steigt der Beitrag zur Gebäudeversicherung' : 'der Beitrag zur Gebäudeversicherung Ihres Hauses steigt')
+      + ' ab dem ' + vzaDatum(versAb) + ' feststehend von ' + vzaEur(versAlt) + ' auf ' + vzaEur(versNeu) + ' im Jahr. Nach Wohnfläche ('
+      + String(z.flaeche).replace('.', ',') + ' m² von ' + String(flGesamt).replace('.', ',') + ' m²) entfallen auf Ihre Wohnung '
+      + vzaEur(r.versJahr) + ' mehr im Jahr, also ' + vzaEur(r.vers) + ' im Monat.');
+  }
+  /* A535: Mit Anlage steht die Erläuterung (z. B. Brand MG) auf der Anlage-Seite und der Brief verweist
+     nur darauf - so bleibt der Brief mit zwei Unterschriften auf einer Seite (Rauchtest misst das).
+     Ohne Anlage steht die Erläuterung im Brief. */
+  const erlText = String(kontext.erlaeuterung || '').trim();
+  if(kontext.anlage){
+    const hinweis = (r.versJahr && erlText ? 'Warum die Gebäudeversicherung steigt und wie' : 'Wie')
+      + ' sich die einzelnen Kosten Ihres Hauses in den letzten vier Abrechnungen entwickelt haben, zeigt die beiliegende Übersicht.';
+    if(absaetze.length) absaetze[absaetze.length - 1] += ' ' + hinweis; else absaetze.push(hinweis);
+  } else if(r.versJahr && erlText){
+    absaetze.push(erlText);
+  }
+  absaetze.push('Wir passen Ihre monatliche Vorauszahlung auf die Betriebskosten deshalb nach § 560 Abs. 4 BGB ab dem **' + abT + '** an:');
+  const sepa = z.m.zahlweise === 'sepa' || z.m.sepaMandat;
+  /* A537: Mit Eigentümerwechsel-Schreiben ersetzt dessen Hinweis den Satz zur Nettokaltmiete - das Schreiben
+     listet ohnehin, was sich nicht ändert. So bleibt der Brief mit zwei Unterschriften auf einer Seite (gemessen). */
+  const schluss = (kontext.ew ? 'Beiliegend erhalten Sie außerdem unser Schreiben zum Eigentümerwechsel mit Mieterportal-QR-Code und GiroCode. '
+      : 'Die Nettokaltmiete und alle übrigen Vereinbarungen Ihres Mietvertrags bleiben unverändert. ')
+    + (sepa ? 'Wir ziehen den neuen Betrag ab dem ' + abT + ' per SEPA-Lastschrift ein; Sie müssen nichts weiter tun. '
+            : 'Bitte passen Sie Ihren Dauerauftrag zum ' + abT + ' an. ')
+    + 'Bei Fragen sind wir gern für Sie da.';   // A535
+  return { text: absaetze.join('\n\n'), schluss };
+}
+
+function vzaTabelleHTML(z, r, abIso){
+  const zeile = (t, b, cls) => `<tr${cls ? ' class="' + cls + '"' : ''}><td>${esc(t)}</td><td class="kr-r">${esc(b)}</td></tr>`;
+  const vz = (x) => (x >= 0 ? '+ ' : '− ') + vzaEur(Math.abs(x));
+  const rows = [zeile('Bisherige Vorauszahlung', vzaEur(r.alt))];
+  if(r.ausgleich) rows.push(zeile(r.ausgleich > 0 ? 'Ausgleich Nachzahlung letzte Abrechnung' : 'Ausgleich Guthaben letzte Abrechnung', vz(r.ausgleich)));
+  if(r.vers) rows.push(zeile('Anteil Mehrkosten Gebäudeversicherung', vz(r.vers)));
+  const rund = Math.round((r.endwert - r.exakt) * 100) / 100;
+  if(rund) rows.push(zeile(Math.abs(rund) < 1 ? 'Rundung auf volle Euro' : 'Weitere Anpassung', vz(rund)));
+  rows.push(zeile('Neue Vorauszahlung ab ' + vzaDatum(abIso), vzaEur(r.endwert), 'kr-sum'));
+  const gesAlt = Number(z.m.gesamt) || ((Number(z.m.miete) || 0) + (Number(z.m.nk) || 0));
+  let fuss = '';
+  if(gesAlt > 0){
+    const gesNeu = Math.round((gesAlt + (r.endwert - r.alt)) * 100) / 100;
+    fuss = `<div class="kr-fuss">Ihre monatliche Gesamtzahlung ändert sich damit von ${esc(vzaEur(gesAlt))} auf <strong>${esc(vzaEur(gesNeu))}</strong>.</div>`;
+  }
+  return `<table class="kr-tab">${rows.join('')}</table>${fuss}`;
+}
+
+async function vzaSerieBauen(){
+  const zeilen = (window._vzaZeilen || []).filter(z => z.an);
+  if(!zeilen.length){ toast('Bitte mindestens einen Mieter auswählen.'); return null; }
+  const ab = document.getElementById('vzaAb')?.value || '';
+  const datum = document.getElementById('vzaDatum')?.value || today();
+  if(!/^\d{4}-\d{2}-01$/.test(ab)){ toast('„Neue Vorauszahlung ab“ muss ein Monatserster sein.'); return null; }
+  if(ab <= datum){ toast('Der Stichtag muss nach dem Briefdatum liegen – die Anpassung wirkt nur für die Zukunft.'); return null; }
+  const ohneNka = zeilen.filter(z => !z.nka);
+  if(ohneNka.length && !confirm(ohneNka.length + ' ausgewählte Mieter haben keine abgelegte Abrechnung ('
+    + ohneNka.map(z => 'WE ' + z.m.weNr).join(', ') + '). Eine einseitige Anpassung ist nach § 560 Abs. 4 BGB nur nach einer Abrechnung zulässig. Trotzdem erzeugen?')) return null;
+  const kontext = {
+    ab, versAb: document.getElementById('vzaVersAb')?.value || '',
+    versAlt: vzaZahl(document.getElementById('vzaVersAlt')?.value),
+    versNeu: vzaZahl(document.getElementById('vzaVersNeu')?.value),
+    flGesamt: vzaZahl(document.getElementById('vzaFlaeche')?.value),
+    datum,                                                                       // A535
+    erlaeuterung: document.getElementById('vzaErlaeuterung')?.value || '',
+    anlage: !!document.getElementById('vzaAnlage')?.checked && !!window._vzaKosten,
+    ew: !!document.getElementById('vzaEw')?.checked,   // A537
+  };
+  const anlageHtml = kontext.anlage ? vzaAnlageHTML(window._vzaKosten, kontext) : '';
+  const teile = {}, ergebnisse = {};
+  for(const z of zeilen){
+    const r = vzaZeileRechnen(z);
+    ergebnisse[z.m.id] = r;
+    const t = vzaBriefTeile(z, r, kontext);
+    teile[z.m.id] = { text: t.text,
+      tabelle: vzaTabelleHTML(z, r, ab) + `<div class="bk-text" style="margin-top:2mm">${briefTextHTML(t.schluss)}</div>` };
+  }
+  return {
+    zeilen, ergebnisse, ab, datum,
+    /* A537: Das Eigentümerwechsel-Schreiben liest die neue Vorauszahlung aus der VZ-Historie. */
+    historie: !!document.getElementById('vzaHistorie')?.checked || !!kontext.ew,
+    ew: !!kontext.ew, bk: document.getElementById('vzaBriefkopf')?.value || '',
+    serie: {
+      empfaenger: zeilen.map(z => z.m),
+      betreff: 'Anpassung Ihrer Betriebskostenvorauszahlung ab ' + vzaDatum(ab),
+      datum, gruss: 'Mit freundlichen Grüßen',
+      textFuer: m => (teile[m.id] || {}).text || '',
+      tabelleFuer: m => (teile[m.id] || {}).tabelle || '',
+      anlageFuer: () => anlageHtml,   // A535: eigene Seite hinter jedem Brief
+    }
+  };
+}
+
+async function vzaAusfuehren(word){
+  const lauf = await vzaSerieBauen();
+  if(!lauf) return;
+  await vzaWerteSpeichern(true);
+  if(lauf.historie){
+    let n = 0;
+    for(const z of lauf.zeilen){
+      try{
+        const m = await idbGet('mieter', z.m.id);
+        if(!m) continue;
+        vzHistorieSetzen(m, lauf.ab.slice(0, 7), lauf.ergebnisse[z.m.id].endwert);
+        m.geaendert = now(); m.updatedAt = nowIso();
+        await idbPut('mieter', m); n++;
+      }catch(e){ console.warn('VZ-Historie:', e); }
+    }
+    syncSoon();
+    toast(n + ' Mieterakten aktualisiert (VZ ab ' + vzaDatum(lauf.ab) + ').', 4000);
+  }
+  /* A537: Briefkopf nur für diesen Lauf umleiten (wie im Eigentümerwechsel-Serienbrief). */
+  const bkGruppen = [...new Set(lauf.zeilen.map(z => briefkopfGruppe(getObj(z.m.objektId))))];
+  const bkVorher = {};
+  if(lauf.bk) for(const k of bkGruppen){ bkVorher[k] = _briefkopfOverride[k]; _briefkopfOverride[k] = (lauf.bk === k ? '' : lauf.bk); }
+  try{
+    await druckeBrief('', '', { word: !!word, serie: lauf.serie });
+  } finally {
+    if(lauf.bk) for(const k of bkGruppen){ if(bkVorher[k] === undefined) delete _briefkopfOverride[k]; else _briefkopfOverride[k] = bkVorher[k]; }
+  }
+  if(lauf.ew) await vzaEwVorbereiten(lauf);
+}
+
+/* A537: Eigentümerwechsel-Dialog für dieselben Häuser vorbelegen. Erzeugt wird erst auf Knopfdruck -
+   Text, Anlagen und Kontoinhaber (Gebäudedaten) soll der Nutzer vorher sehen. */
+async function vzaEwVorbereiten(lauf){
+  const ids = [...new Set(lauf.zeilen.map(z => String(z.m.objektId || '')))];
+  const g = DASH_GRUPPEN.find(x => ids.every(id => x.objektIds.includes(id)));
+  if(!g){ toast('Eigentümerwechsel: keine passende Objektgruppe gefunden.'); return; }
+  await modalSerienbriefEigentuemerwechsel();
+  const sel = document.getElementById('ewGruppe');
+  if(sel){ sel.value = g.id; await ewGruppeGewaehlt(); }
+  const setz = (id, v) => { const el = document.getElementById(id); if(el) el.value = v; };
+  setz('ewDatum', lauf.datum);
+  setz('ewZahlAb', lauf.ab);
+  const zAb = document.getElementById('ewZahlAb'); if(zAb) zAb.dataset.manuell = '1';
+  const gl = document.getElementById('ewGleicheIban'); if(gl) gl.checked = true;
+  if(lauf.bk) setz('ewBriefkopf', lauf.bk);
+  toast('Eigentümerwechsel vorbereitet: Text und Kontoinhaber prüfen, dann „Briefe erzeugen“.', 6000);
+}
+function vzaDrucken(){ return vzaAusfuehren(false); }
+function vzaWord(){ return vzaAusfuehren(true); }
+
+registerActions({ vzaEwVorbereiten, vzaKostenFeld, modalVorauszahlungAnpassen, vzaGruppeGewaehlt, vzaObjekteGeaendert, vzaZeileFeld, vzaNeuRechnen, vzaWerteSpeichern, vzaDrucken, vzaWord });
+
+/* ═══════════════════════════════════════════════════════════
+   A535 (10.12.2026) – Serienbrief „Vorauszahlung anpassen“:
+   Anlage „Entwicklung der Betriebskosten“ (vier Abrechnungen mit
+   Veränderung zum Vorjahr) und Erläuterung je Haus (z. B. Brand MG).
+
+   Vorbelegung aus den Abrechnungen in OneDrive (Stand 10.12.2026):
+   Mindener 23/25: NK-Tabellen der Abrechnungen 2023–2026 (Blatt „NK“),
+     Hausreinigung 2022/23 laut versendeter Abrechnung (1.980 € je Haus);
+   Ruhrtal 41: Blatt „NK“ der Abrechnung 11/2024–10/2025;
+   Krefeld: versendete Einzelabrechnungen 2022–2025 (A536 – die Arbeitsmappe
+     „Nebenkosten Eingabe“ überschreibt Vorjahreswerte); Wasser/Entwässerung =
+     Inrather + Wilmendyk, Regenwasser einmal für alle Häuser;
+   Kyffhäuser 28–32: versendete Einzelabrechnungen 2022/23–2025/26.
+   Gesamtkosten des Hauses OHNE Heizung (eigene Heizkostenabrechnung).
+   Alle Werte sind im Dialog änderbar und werden je Häusergruppe in
+   settings['vza_<ids>'].kosten gespeichert; die Vorbelegung gilt nur,
+   solange nichts gespeichert ist.
+   ═══════════════════════════════════════════════════════════ */
+
+const VZA_KOSTEN_VORLAGEN = [
+  { ids:['mind23','mind25'], titel:'Mindener Straße 23 und 25', vers:[3184.79, 4714.92],   // A538: Provinzial 09.12.2026
+    jahre:['07/2022–06/2023','07/2023–06/2024','07/2024–06/2025','07/2025–06/2026'],
+    zeilen:[
+      ['Wasser / Strom',            [2282.59, 2516.34, 3781.15, 2840.83]],
+      ['Abwasser',                  [1146.67, 1582.80, 2389.78, 1972.82]],
+      ['Müllabfuhr',                [3798.96, 3886.56, 3849.80, 3944.60]],
+      ['Straßenreinigung',          [ 532.80,  561.60,  612.31,  663.05]],
+      ['Grundsteuer',               [1107.04, 1107.04, 1447.64, 1788.24]],
+      ['Gebäudeversicherung',       [1916.29, 2843.28, 2913.62, 3036.72]],
+      ['Haftpflichtversicherung',   [ 214.91,  225.60,  225.66,  236.94]],
+      ['Kabelfernsehen',            [3519.60, 3519.60,    0.00,    0.00]],
+      ['Hausreinigung',             [3960.00, 3960.00, 3960.00, 4040.00]],
+    ] },
+  { ids:['ruhrt41'], titel:'Ruhrtalstraße 41', vers:[2050.81, 3073.09],
+    jahre:['11/2021–10/2022','11/2022–10/2023','11/2023–10/2024','11/2024–10/2025'],
+    zeilen:[
+      ['Wasser / Strom',            [2378.92, 2234.63, 2526.21, 1959.06]],
+      ['Abwasser',                  [1406.75, 1462.54, 1419.77, 1129.83]],
+      ['Müllabfuhr',                [1771.74, 1864.26, 1880.40, 1948.62]],
+      ['Straßenreinigung',          [ 305.64,  326.16,  335.88,  382.59]],
+      ['Grundsteuer',               [ 767.68,  767.68,  767.68,  995.11]],
+      ['Gebäudeversicherung',       [1485.50, 1704.39, 1832.61, 1877.95]],
+      ['Haftpflichtversicherung',   [ 107.46,  107.46,  112.82,  112.82]],
+      ['Kabelfernsehen',            [1924.80, 1924.80, 1283.20,    0.00]],
+      ['Hausreinigung',             [1800.00, 1800.00, 1800.00, 1800.00]],
+    ] },
+  { ids:['inr181','inr183','inr185','wilm7','wilm9','wilm11','wilm13'], titel:'Inrather Straße 181–185 / Wilmendyk 7–13', vers:[10917.00, 17774.41],   // A538: bisher = tatsächlich gezahlt 2026, nicht 4.771,85
+    jahre:['2022','2023','2024','2025'],
+    zeilen:[
+      ['Wasser, Schmutz- und Regenwasser', [28152.66, 28629.24, 33247.33, 34215.51]],
+      ['Müllabfuhr',                [12784.56, 13737.84, 13704.12, 13705.56]],
+      ['Straßenreinigung, Winterdienst', [1507.11, 1696.94, 1736.61, 1824.42]],
+      ['Allgemeinstrom / Beleuchtung', [1132.35, 2053.55, 2448.22, 2179.86]],   // A536: laut versendeter Abrechnung
+      ['Grundsteuer',               [15750.31, 15750.31, 15750.31, 10627.11]],
+      ['Gebäudeversicherung',       [ 7287.12,  9506.44, 10221.60, 10474.47]],
+      ['Haftpflichtversicherung',   [  305.24,   305.24,   320.49,   320.49]],
+      ['Hausreinigung',             [11990.79, 11632.74, 12993.71, 18723.71]],   // A536: laut versendeter Abrechnung
+      ['Gartenpflege',              [10025.96, 12387.69, 14914.44, 13091.34]],
+      ['Kabelfernsehen',            [ 7287.12,  7467.00,  3839.12,     0.00]],
+      ['Wartung Brandschutz, Legionellenprüfung', [478.20, 1922.88, 381.63, 1194.45]],
+    ] },
+  { ids:['kyff28','kyff30','kyff32'], titel:'Kyffhäuserstraße 28–32', vers:[5778.80, 11320.32],
+    jahre:['02/2022–01/2023','02/2023–01/2024','02/2024–01/2025','02/2025–01/2026'],
+    zeilen:[
+      ['Wasser / Abwasser',         [10478.51, 10055.24, 10570.90, 11139.46]],
+      ['Regenwasser',               [ 1065.33,  1017.37,  1118.97,  1179.36]],
+      ['Müllabfuhr',                [ 3527.39,  3477.78,  3877.06,  3968.18]],
+      ['Allgemeinstrom',            [  854.26,  1154.17,  1198.25,  1200.00]],
+      ['Straßenreinigung',          [ 1003.01,  1040.89,   833.04,   854.03]],
+      ['Grundsteuer',               [ 3053.19,  3053.19,  3053.19,  4196.00]],
+      ['Gebäudeversicherung',       [ 4239.48,  4928.41,  5050.33,  5263.70]],
+      ['Haftpflichtversicherung',   [  208.38,   229.73,   229.73,   241.21]],
+      ['Kabelfernsehen',            [ 2946.36,  2946.36,  1227.65,     0.00]],
+      ['Hausreinigung',             [ 4681.72,  4508.97,  4795.92,  5791.52]],
+      ['Vorgartenpflege',           [    null,     null,   389.99,   480.00]],
+    ] },
+];
+
+/* Vorschlag für die Erläuterung je Häusergruppe – frei änderbar im Dialog. */
+const VZA_ERLAEUTERUNG_STANDARD = {
+  allgemein: 'Die Provinzial hebt die Beiträge für die Gebäudeversicherung zum 01.01.2027 bei allen unseren Häusern deutlich an. '
+    + 'Wir holen Vergleichsangebote ein und geben eine Ersparnis mit der nächsten Abrechnung an Sie weiter.',
+  krefeld: 'Die Provinzial hebt die Beiträge für die Gebäudeversicherung zum 01.01.2027 bei allen unseren Häusern deutlich an. '
+    + 'Der bisherige Beitrag für Ihr Haus war im Vergleich sehr günstig; der neue liegt etwa auf dem üblichen Marktniveau. '
+    + 'Wir holen Vergleichsangebote ein und geben eine Ersparnis mit der nächsten Abrechnung an Sie weiter.',
+  mg: 'Für Ihr Haus fällt die Erhöhung besonders hoch aus. Grund ist der Brandschaden im Jahr 2025: Die Schadenzahlungen der Versicherung '
+    + 'lagen beim Elffachen des Jahresbeitrags (Schadenquote rund 1.100 %). Die Provinzial hat den Beitrag deshalb nahezu verdoppelt. '
+    + 'Wir holen Vergleichsangebote ein und geben eine Ersparnis mit der nächsten Abrechnung an Sie weiter.',
+};
+
+/* A538: Versicherungsbeitrag [bisher, neu] der passenden Vorlage oder null. */
+function vzaVersVorlage(objektIds){
+  const ids = objektIds.filter(id => id !== 'tgkref').slice().sort().join('+');
+  const v = VZA_KOSTEN_VORLAGEN.find(x => x.ids.slice().sort().join('+') === ids);
+  return v && Array.isArray(v.vers) ? v.vers.slice() : null;
+}
+/* Vorlage zur Auswahl (Tiefgarage zählt nicht mit). Liefert eine KOPIE. */
+function vzaKostenVorlage(objektIds){
+  const ids = objektIds.filter(id => id !== 'tgkref').slice().sort().join('+');
+  const v = VZA_KOSTEN_VORLAGEN.find(x => x.ids.slice().sort().join('+') === ids);
+  return v ? JSON.parse(JSON.stringify({ titel: v.titel, jahre: v.jahre, zeilen: v.zeilen })) : null;
+}
+function vzaErlaeuterungStandard(objektIds){
+  if(objektIds.some(id => /^kyff/.test(id))) return VZA_ERLAEUTERUNG_STANDARD.mg;
+  if(objektIds.some(id => /^(inr|wilm)/.test(id))) return VZA_ERLAEUTERUNG_STANDARD.krefeld;
+  return VZA_ERLAEUTERUNG_STANDARD.allgemein;
+}
+
+/* Veränderung in Prozent; null, wenn kein sinnvoller Vergleich möglich ist. */
+function vzaProzent(alt, neu){
+  if(alt == null || neu == null) return null;
+  if(!(Number(alt) > 0)) return null;
+  return Math.round((Number(neu) - Number(alt)) / Number(alt) * 1000) / 10;
+}
+function vzaProzentText(p){
+  if(p == null) return '–';
+  return (p > 0 ? '+' : (p < 0 ? '−' : '±')) + Math.abs(p).toLocaleString('de-DE', { minimumFractionDigits:1, maximumFractionDigits:1 }) + ' %';
+}
+function vzaBetragKurz(v){
+  if(v == null || v === '') return '–';
+  return (Number(v) || 0).toLocaleString('de-DE', { minimumFractionDigits:2, maximumFractionDigits:2 });
+}
+/* Summenzeile; eine Spalte mit fehlendem Wert zählt als 0 (Vorgartenpflege). */
+function vzaKostenSummen(k){
+  return (k.jahre || []).map((_, j) => Math.round((k.zeilen || []).reduce((s, z) => s + (Number(z[1][j]) || 0), 0) * 100) / 100);
+}
+
+/* ---------- Dialog: Editor für die Kostentabelle ---------- */
+function vzaKostenZeichnen(){
+  const box = document.getElementById('vzaKosten');
+  const k = window._vzaKosten;
+  if(!box) return;
+  if(!k){
+    box.innerHTML = '<div style="font-size:12px;color:var(--ink-40)">Für diese Häuser liegt keine Vorbelegung vor.</div>';
+    return;
+  }
+  const zelle = 'padding:3px 4px;border-bottom:1px solid var(--line);white-space:nowrap';
+  const inp = 'width:84px;padding:3px 4px;font-size:12px;text-align:right';
+  box.innerHTML = `<table style="border-collapse:collapse;font-size:12px;min-width:520px">
+    <tr><th style="${zelle};text-align:left">Kostenart</th>${k.jahre.map((j, i) =>
+      `<th style="${zelle}"><input type="text" style="${inp};text-align:center;width:104px" value="${escAttr(j)}" data-action-input="vzaKostenFeld" data-arg="j" data-arg2="${i}" aria-label="Zeitraum ${i + 1}"></th>`).join('')}</tr>
+    ${k.zeilen.map((z, r) => `<tr><td style="${zelle};max-width:170px;overflow:hidden;text-overflow:ellipsis" title="${escAttr(z[0])}">${esc(z[0])}</td>${
+      z[1].map((v, i) => `<td style="${zelle}"><input type="text" inputmode="decimal" style="${inp}" value="${escAttr(v == null ? '' : String(v).replace('.', ','))}" data-action-input="vzaKostenFeld" data-arg="${r}" data-arg2="${i}" aria-label="${escAttr(z[0] + ' ' + k.jahre[i])}"></td>`).join('')}</tr>`).join('')}
+  </table>`;
+}
+function vzaKostenFeld(r, i){
+  const k = window._vzaKosten;
+  const el = this && this.tagName ? this : null;
+  if(!k || !el) return;
+  if(r === 'j'){ k.jahre[Number(i)] = el.value; return; }
+  const z = k.zeilen[Number(r)];
+  if(!z) return;
+  z[1][Number(i)] = String(el.value).trim() === '' ? null : vzaZahl(el.value);
+}
+
+/* ---------- Anlage-Seite im Brief ---------- */
+function vzaAnlageHTML(k, kontext){
+  if(!k || !Array.isArray(k.zeilen) || !k.zeilen.length) return '';
+  const n = k.jahre.length;
+  const summen = vzaKostenSummen(k);
+  const th = 'padding:1.6mm 1.4mm;border-bottom:0.4mm solid #333;font-weight:700;text-align:right;font-size:8.6pt;vertical-align:bottom';
+  const td = 'padding:1.3mm 1.4mm;border-bottom:0.2mm solid #ccc;text-align:right;font-size:8.6pt;white-space:nowrap';
+  const tdL = td.replace('text-align:right', 'text-align:left').replace('white-space:nowrap', 'white-space:normal');
+  const proz = (p) => `<span style="color:${p == null ? '#999' : (p > 0 ? '#B42318' : '#067647')}">${esc(vzaProzentText(p))}</span>`;
+  const kopf = `<tr><th style="${th};text-align:left">Kostenart</th>${k.jahre.map((j, i) =>
+    `<th style="${th}">${esc(j)}</th>${i ? `<th style="${th};font-weight:400">Veränd.</th>` : ''}`).join('')}<th style="${th}">gesamt</th></tr>`;
+  const zeile = (name, werte, fett) => {
+    const st = fett ? ';font-weight:700;border-top:0.4mm solid #333' : '';
+    return `<tr><td style="${tdL}${st}">${esc(name)}</td>${werte.map((v, i) =>
+      `<td style="${td}${st}">${esc(vzaBetragKurz(v))}</td>${i ? `<td style="${td}${st}">${proz(vzaProzent(werte[i - 1], v))}</td>` : ''}`).join('')}<td style="${td}${st}">${proz(vzaProzent(werte[0], werte[n - 1]))}</td></tr>`;
+  };
+  const erl = String((kontext && kontext.erlaeuterung) || '').trim();
+  const vers = (kontext && kontext.versNeu > 0)
+    ? `<div style="margin:0 0 6mm;padding:3mm 4mm;background:#f4f4f4;border-radius:1.5mm;font-size:10pt;line-height:1.5">
+        <div style="font-weight:700;margin-bottom:1mm">Gebäudeversicherung ab dem ${esc(vzaDatum(kontext.versAb))}: ${esc(vzaEur(kontext.versNeu))} im Jahr
+          (bisher ${esc(vzaEur(kontext.versAlt))}; ${esc(vzaProzentText(vzaProzent(kontext.versAlt, kontext.versNeu)))})</div>
+        ${erl ? `<div>${briefTextHTML(erl)}</div>` : ''}</div>` : '';
+  return `<div class="brief-seite">
+    <div style="font-size:9pt;color:#555;margin-bottom:2mm">Anlage zum Schreiben vom ${esc(vzaDatum(kontext && kontext.datum))}</div>
+    <div style="font-size:13pt;font-weight:700;margin-bottom:1mm">Entwicklung der Betriebskosten</div>
+    <div style="font-size:10.5pt;margin-bottom:5mm">${esc(k.titel || '')} – Gesamtkosten des Hauses je Abrechnungszeitraum in Euro</div>
+    ${vers}
+    <table style="border-collapse:collapse;width:100%">${kopf}${k.zeilen.map(z => zeile(z[0], z[1], false)).join('')}${zeile('Summe Betriebskosten', summen, true)}</table>
+    <p style="margin:4mm 0 0;font-size:8.6pt;line-height:1.5;color:#444">Beträge aus den Betriebskostenabrechnungen für das ganze Haus, ohne Heiz- und Warmwasserkosten
+      (eigene Heizkostenabrechnung). „Veränd.“ = Veränderung gegenüber dem vorherigen Abrechnungszeitraum, „gesamt“ = Veränderung vom ersten zum letzten Zeitraum.
+      Ihr Anteil richtet sich nach dem Umlageschlüssel Ihres Mietvertrags.</p>
+  </div>`;
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -37385,6 +38080,17 @@ registerActions({ ewDruckeHaus });
 
 /* Eine Briefseite. Rückgabe null, wenn die Kontodaten des Gebäudes fehlen -
    ein Anschreiben ohne IBAN wäre schlimmer als keines. */
+/* A537: Vorauszahlung, die zum Stichtag gilt. Nur KÜNFTIGE Einträge der VZ-Historie (ab > heute,
+   ab <= Stichtag) ändern den Wert - laufende Einträge sind bereits in m.nk (vzHistorieSetzen). */
+function ewVzZum(m, stichtag){
+  let nk = Number(m.nk || 0);
+  if(!stichtag) return nk;
+  const heute = today();
+  const h = (m.vzHistorie || []).filter(x => x && x.ab && x.ab > heute && x.ab <= stichtag)
+    .sort((a, b) => (a.ab < b.ab ? -1 : 1));
+  if(h.length) nk = Number(h[h.length - 1].betrag) || nk;
+  return nk;
+}
 async function ewSeiteFuer(m, opt){
   const obj = getObj(m.objektId) || {};
   const bk  = getBriefkopf(m.objektId) || {};
@@ -37396,7 +38102,7 @@ async function ewSeiteFuer(m, opt){
 
   const plaetze = (await stellplaetzeVonMieter(m.id)).map(sp=>({nr:sp.nr, miete:Number(sp.miete||0)}));
   const kalt  = Number(m.miete||0);
-  const nk    = Number(m.nk||0);
+  const nk    = ewVzZum(m, opt.zahlAb);   // A537: ab Zahlungsbeginn geltende Vorauszahlung
   const spSum = plaetze.reduce((a,x)=>a+Number(x.miete||0),0);
   const summe = kalt + nk + spSum;
   const zweck = zweckMiete(m.objektId, m.weNr, kalt, nk, plaetze);
@@ -48173,6 +48879,16 @@ async function renderSettings(){
       <button class="btn btn-primary btn-full" data-action-click="modalSerienbriefEigentuemerwechsel"><i class="ti ti-printer"></i> Briefe erstellen</button>
     </div>`:''}
 
+    ${istVerwalter()?`<div class="settings-card" data-tab="daten">
+      <div class="card-hdr"><i class="ti ti-adjustments-dollar"></i> Serienbrief Vorauszahlung anpassen</div>
+      <p style="font-size:13px;color:var(--ink-40);margin-bottom:12px;line-height:1.6">
+        Neue Betriebskostenvorauszahlung je Mieter nach der letzten Abrechnung (Nachzahlung/Guthaben)
+        und feststehenden Mehrkosten, z. B. der Gebäudeversicherung (§ 560 Abs. 4 BGB).
+        Ergebnisse aus dem NKA-Archiv sind vorbelegt und änderbar; jeder Brief wird beim Mieter archiviert.
+      </p>
+      <button class="btn btn-primary btn-full" data-action-click="modalVorauszahlungAnpassen"><i class="ti ti-printer"></i> Briefe erstellen</button>
+    </div>`:''}
+
     ${istSysAdmin?`<div class="settings-card" data-tab="system">
       <div class="card-hdr"><i class="ti ti-lock-access"></i> Gerätebindung</div>
       <p style="font-size:13px;color:var(--ink-40);margin-bottom:12px;line-height:1.6">
@@ -55512,13 +56228,9 @@ async function zaModalNkVz(mieterId){
       <button class="btn btn-full" onclick="closeModal();zaRenderVerlauf()">Abbrechen</button>
     </div>`);
 }
-async function zaNkVzSpeichern(mieterId){
-  const m=await idbGet('mieter', mieterId).catch(()=>null);
-  if(!m){ toast('Mieter nicht gefunden.'); return; }
-  const neu=parseBetrag(document.getElementById('zaNkNeu')?.value);
-  const abMo=document.getElementById('zaNkAb')?.value||'';
-  if(!(neu>=0)){ toast('Bitte einen gültigen Betrag angeben.'); return; }
-  if(!/^\d{4}-\d{2}$/.test(abMo)){ toast('Bitte den Monat angeben.'); return; }
+/* A534: aus zaNkVzSpeichern herausgelöst - auch der Serienbrief „Vorauszahlung anpassen“ schreibt hierüber.
+   abMo = 'JJJJ-MM'. Ändert nur den Datensatz; Speichern und Abgleich macht der Aufrufer. */
+function vzHistorieSetzen(m, abMo, neu){
   const ab=abMo+'-01';
   m.vzHistorie=(m.vzHistorie||[]).filter(h=>h && h.ab!==ab);
   m.vzHistorie.push({ab, betrag:neu});
@@ -55532,6 +56244,16 @@ async function zaNkVzSpeichern(mieterId){
     m.nk=neu;
     m.gesamt=Math.round(((Number(m.gesamt)||((Number(m.miete)||0)+alt))+(neu-alt))*100)/100;
   }
+  return m;
+}
+async function zaNkVzSpeichern(mieterId){
+  const m=await idbGet('mieter', mieterId).catch(()=>null);
+  if(!m){ toast('Mieter nicht gefunden.'); return; }
+  const neu=parseBetrag(document.getElementById('zaNkNeu')?.value);
+  const abMo=document.getElementById('zaNkAb')?.value||'';
+  if(!(neu>=0)){ toast('Bitte einen gültigen Betrag angeben.'); return; }
+  if(!/^\d{4}-\d{2}$/.test(abMo)){ toast('Bitte den Monat angeben.'); return; }
+  vzHistorieSetzen(m, abMo, neu);   // A534: gemeinsame Funktion
   m.geaendert=now(); m.updatedAt=nowIso();
   await idbPut('mieter', m);
   syncSoon();
