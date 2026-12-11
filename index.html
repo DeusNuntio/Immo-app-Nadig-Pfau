@@ -1496,7 +1496,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=41;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
-const APP_VERSION = '2026-12-10-A538';
+const APP_VERSION = '2026-12-11-A539';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -4653,6 +4653,11 @@ async function renderDash() {
     }
   }
 
+  /* A539: Ab hier sammelt die Startseite ihre Abschnitte einzeln (_dashTeile) und gibt sie unten in der
+     eingestellten Reihenfolge aus (dashTeileZusammen). Die Hinweiskarten darüber bleiben fest oben. */
+  const _dashKonf = await dashKonfigLaden();
+  const _dashVor = html; html = '';
+  const _dashTeile = {};
   // Dringende Punkte – mit Typ-Markierung für klickbare Navigation (P4)
   const dringend = [
     ...myAuf.filter(a=>a.prio==='hoch').sort(aufRangSort).map(a=>({...a,_typ:'aufgabe'})),   // A502
@@ -4671,6 +4676,7 @@ async function renderDash() {
     </details>`;
   }
 
+  _dashTeile.dringend = html; html = '';   // A539
   // A461: leere und demnaechst leere Wohnungen
   let _leerListe = [];
   try{ _leerListe = await leereWohnungen(myObj, allMieter); }catch(e){ console.warn('Leere Wohnungen:', e); }
@@ -4688,6 +4694,7 @@ async function renderDash() {
     </details>`;
   }
 
+  _dashTeile.leer = html; html = '';   // A539
   // Letzte Protokolle
   // Offene Entwürfe
   const drafts = prots.filter(p=>!p._papierkorb&&myObj.some(o=>o.id===p.objektId)&&p.status==='draft')
@@ -4720,6 +4727,7 @@ async function renderDash() {
   }
 
   // Objekte
+  _dashTeile.protokolle = html; html = '';   // A539: Entwürfe + letzte Protokolle
   html += `<div class="s-hdr"><div class="s-title">Meine Objekte</div></div>`;
 
   // v182: Stellplatz-Belegung je TG-Objekt für die Objektkarte vorbereiten
@@ -4760,11 +4768,11 @@ async function renderDash() {
     </div>`;
   };
 
-  const myObjIds = new Set(myObj.map(o=>o.id));
+  const myObjIds = new Set(myObj.map(o=>o.id).filter(id => !_dashKonf.objekteAus.includes(id)));   // A539: ausgeblendete Objekte
 
   if (!istVerwalter()) {
     // Hausmeister: keine Standort-Ebene, Objekte direkt (nach nr sortiert)
-    [...myObj].sort((a,b)=>a.nr-b.nr).forEach(obj => { html += objCardHtml(obj); });
+    [...myObj].filter(o => myObjIds.has(o.id)).sort((a,b)=>a.nr-b.nr).forEach(obj => { html += objCardHtml(obj); });   // A539
   } else {
     // Verwalter: Standortgruppen mit summierten Zählern; DUS/MG/KR aufklappbar, Einzelobjekte direkt
     window._dashGrpOffen = window._dashGrpOffen || {};
@@ -4804,6 +4812,8 @@ async function renderDash() {
       </div>`;
     }
   }
+  _dashTeile.objekte = html;   // A539
+  html = _dashVor + await dashTeileZusammen(_dashTeile, { aufgaben, myAuf, myMng, myObj }, _dashKonf);
   if(typeof dashVersionHTML === 'function') html += dashVersionHTML();   // A472
   el.innerHTML = html;
   stempelTimerStart();
@@ -21425,7 +21435,13 @@ async function renderAufgaben(){
   if(!offen.length&&!erledigt.length){
     h+=`<div class="empty"><i class="ti ti-check"></i><p>Keine offenen Aufgaben</p></div>`;
   } else {
-    offen.sort(aufRangSort).forEach(a=>h+=taskHTML(a));   // A502
+    /* A539: Punkte der Tagesliste stehen ganz unten und blass (Nutzerwunsch) - es ist derselbe Datensatz. */
+    offen.filter(a => !heuteAufListe(a)).sort(aufRangSort).forEach(a=>h+=taskHTML(a));   // A502
+    const _heuteAuf = offen.filter(heuteAufListe).sort(aufRangSort);
+    if(_heuteAuf.length){
+      h+=`<div class="s-hdr" style="margin-top:14px"><div class="s-title" style="font-size:13px;color:var(--ink-40)"><i class="ti ti-sun"></i> Auf der Tagesliste (${_heuteAuf.length})</div></div>`;
+      _heuteAuf.forEach(a=>h+=`<div style="opacity:.5">${taskHTML(a)}</div>`);
+    }
     if(erledigt.length && !flt.hideDone){
       h+=`<div class="s-hdr" style="margin-top:16px"><div class="s-title" style="font-size:14px;color:var(--ink-40)">Erledigt (${erledigt.length})</div></div>`;
       erledigt.sort((a,b)=>(zeitWert(b.erledigtZeit)||zeitWert(b.erledigtAm)||zeitWert(b.erstellt))-(zeitWert(a.erledigtZeit)||zeitWert(a.erledigtAm)||zeitWert(a.erstellt))).forEach(a=>h+=taskHTML(a));
@@ -24908,11 +24924,14 @@ function eingangZuDatensatz(e, absender, benutzer){   // A457: absender = claude
       datum: /^\d{4}-\d{2}-\d{2}$/.test(String(e.faellig||'')) ? e.faellig : '',
       beschreibung:[e.beschreibung || '', objHinweis, (!obj && e.wohnung) ? 'WE ' + e.wohnung : '',
         (e.zustaendig && !eingangBenutzer(e.zustaendig, benutzer)) ? 'Zuständig (laut Claude): ' + e.zustaendig : ''].filter(Boolean).join('\n'),
-      erstellerId:'claude', ...eingangZuweisung(e.zustaendig, benutzer)   // A531
+      erstellerId:'claude', ...eingangZuweisung(e.zustaendig, benutzer),   // A531
+      ...(eingangJa(e.heute) ? { heute: today() } : {})   // A539 (B37): gleich auf die Tagesliste
     }) };
   }
   return null;
 }
+/* A539 (B37): Ja-Werte aus dem Connector (true, "ja", "heute"). */
+function eingangJa(v){ return v === true || /^(ja|true|1|heute)$/i.test(String(v == null ? '' : v).trim()); }
 /* A531 (B36): „zustaendig“ eines To Dos - Benutzer per ganzem Namen, Vor- oder Nachnamen (eindeutig, aktiv). */
 function eingangBenutzer(name, benutzer){
   const n = eingangNorm(name);
@@ -24985,6 +25004,10 @@ async function eingangAuftragAendern(e, tomb, absender){
   const neu = [], hinweise = [];
   if(s(a.titel)){ x.titel = s(a.titel).slice(0, 200); neu.push('Titel'); }
   if(s(a.beschreibung)){ x.beschreibung = s(a.beschreibung); neu.push('Beschreibung'); }
+  if(e.ziel === 'aufgabe' && s(a.heute)){   // A539 (B37): Tagesliste setzen/entfernen
+    if(/^(nein|false|0|keine|entfernen)$/i.test(s(a.heute))){ delete x.heute; neu.push('von der Tagesliste genommen'); }
+    else { x.heute = today(); neu.push('auf die Tagesliste'); }
+  }
   if(s(a.beschreibung_ergaenzen)){ x.beschreibung = [x.beschreibung || '', s(a.beschreibung_ergaenzen)].filter(Boolean).join('\n'); neu.push('Beschreibung ergänzt'); }
   let objektNeu = false;
   if(s(a.objekt)){
@@ -25576,7 +25599,7 @@ async function spiegelBauen(modus){
   const aufgaben = (await idbGetAll('aufgaben').catch(() => []))
     .filter(a => a.status !== 'erledigt' && !privat.has(a.objektId))
     .map(a => ({ id:a.id, titel:kurz(a.titel, 200), beschreibung:kurz(a.beschreibung, 500), prio:a.prio || 'mittel',
-                 faellig:/^\d{4}-\d{2}-\d{2}$/.test(a.datum || '') ? a.datum : '', objekt:name(a.objektId), we:String(a.weNr || '') }))
+                 faellig:/^\d{4}-\d{2}-\d{2}$/.test(a.datum || '') ? a.datum : '', objekt:name(a.objektId), we:String(a.weNr || ''), heute:/^\d{4}-\d{2}-\d{2}$/.test(a.heute || '') ? a.heute : '' }))   // A539: Tagesliste
     .sort((x, y) => (x.faellig || '9999').localeCompare(y.faellig || '9999')).slice(0, 1000);
 
   const termine = (await idbGetAll('termine').catch(() => []))
@@ -26005,6 +26028,7 @@ function taskHTML(t) {
     </div>
     <div class="t-actions">
       ${done?'':rangPfeileHTML('aufgaben',t)}
+      ${done?'':`<button class="btn btn-sm${heuteAufListe(t)?' pe-an':''}" aria-label="${heuteAufListe(t)?'Von der Tagesliste nehmen':'Auf die Tagesliste für heute'}" title="${heuteAufListe(t)?'Von der Tagesliste nehmen':'Auf die Tagesliste für heute'}" onclick="event.stopPropagation();aufHeuteUmschalten('${t.id}')"><i class="ti ti-sun"></i></button>`}
       <button class="btn btn-sm" aria-label="To Do ändern" title="Bearbeiten" onclick="event.stopPropagation();editAufgabe('${t.id}')"><i class="ti ti-pencil"></i></button>
       ${darfLoeschen('aufgabe',t)?`<button class="btn btn-sm btn-danger" aria-label="To Do löschen" title="Löschen" onclick="event.stopPropagation();deleteAufgabe('${t.id}')"><i class="ti ti-trash"></i></button>`:''}
     </div>
@@ -37466,6 +37490,261 @@ function vzaAnlageHTML(k, kontext){
 }
 
 /* ═══════════════════════════════════════════════════════════
+   A539 (11.12.2026) – Tagesliste „Heute“ und Startseite anpassen
+
+   Tagesliste: KEINE eigene Liste - ein To Do bekommt das Feld
+   heute = 'JJJJ-MM-TT' (Tag, an dem es auf die Liste kam). Die Liste
+   zeigt alle offenen To Dos mit Feld heute; nicht Erledigtes bleibt
+   also automatisch am nächsten Tag drauf („seit …“). Heute Erledigtes
+   steht durchgestrichen darunter. Doppelungen sind ausgeschlossen,
+   weil es nur einen Datensatz gibt. In der To-Do-Liste stehen
+   Tageslisten-Punkte ganz unten und blass (Nutzerwunsch 11.12.).
+
+   Startseite: Reihenfolge und Sichtbarkeit der Abschnitte sowie
+   ausgeblendete Objekte je Benutzer in settings['dash_konfig_<id>']
+   (wird abgeglichen). Warn- und Hinweiskarten oben bleiben fest.
+   ═══════════════════════════════════════════════════════════ */
+
+const DASH_ABSCHNITTE = [
+  { id:'heute',      label:'Heute (Tagesliste)' },
+  { id:'dringend',   label:'Dringend (To Dos und Mängel)' },
+  { id:'todos',      label:'Offene To Dos' },
+  { id:'maengel',    label:'Offene Mängel' },
+  { id:'leer',       label:'Leere Wohnungen' },
+  { id:'protokolle', label:'Protokolle (Entwürfe und letzte)' },
+  { id:'objekte',    label:'Meine Objekte' },
+];
+
+function heuteIso(){ return today(); }
+function heuteAufListe(a){ return !!(a && /^\d{4}-\d{2}-\d{2}$/.test(String(a.heute || ''))); }
+function heuteErledigtHeute(a){ return a && a.status === 'erledigt' && a.erledigtAm === datumDeTT(new Date()); }
+
+/* ---------- Startseiten-Konfiguration ---------- */
+function dashKonfigSchluessel(){ return 'dash_konfig_' + (CU?.id || 'ohne'); }
+function dashKonfigNormal(v){
+  v = (v && typeof v === 'object') ? v : {};
+  const bekannt = DASH_ABSCHNITTE.map(x => x.id);
+  const reihe = (Array.isArray(v.reihenfolge) ? v.reihenfolge : []).filter(id => bekannt.includes(id));
+  for(const id of bekannt) if(!reihe.includes(id)) reihe.push(id);   // neue Abschnitte hinten anhängen
+  return {
+    reihenfolge: reihe,
+    aus: (Array.isArray(v.aus) ? v.aus : []).filter(id => bekannt.includes(id)),
+    objekteAus: Array.isArray(v.objekteAus) ? v.objekteAus.map(String) : [],
+  };
+}
+async function dashKonfigLaden(){
+  try{ const r = await idbGet('settings', dashKonfigSchluessel()); return dashKonfigNormal(r && r.value); }
+  catch(_){ return dashKonfigNormal(null); }
+}
+async function dashKonfigSpeichern(k){
+  await idbPut('settings', { id: dashKonfigSchluessel(), value: dashKonfigNormal(k), geaendert: nowIso() });
+  try{ syncSoon(); }catch(_){}
+}
+
+/* ---------- Karten der Startseite ---------- */
+function heuteZeileHTML(a){
+  const done = a.status === 'erledigt';
+  const obj = getObj(a.objektId);
+  const ort = istAllgemein(a.objektId) ? '' : (obj?.name || '');
+  const seit = !done && a.heute < heuteIso() ? `<span class="chip chip-warn" style="font-size:10px;padding:1px 6px">seit ${esc(a.heute.slice(8,10) + '.' + a.heute.slice(5,7) + '.')}</span>` : '';
+  return `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--ink-10)">
+    <div class="t-check ${done ? 'done' : ''}" role="checkbox" aria-checked="${done}" aria-label="${escAttr((done ? 'Wieder öffnen: ' : 'Erledigt: ') + a.titel)}" data-action-click="heuteAbhaken" data-arg="${escAttr(a.id)}" style="flex-shrink:0">${done ? '<i class="ti ti-check" style="font-size:12px"></i>' : ''}</div>
+    <div style="flex:1;min-width:0;overflow-wrap:anywhere;font-size:13px;${done ? 'text-decoration:line-through;color:var(--ink-40)' : 'color:var(--ink)'};cursor:pointer" onclick="showAufgabeDetail('${escJs(a.id)}')">${esc(a.titel)}</div>
+    ${seit}
+    ${ort ? `<div style="font-size:11px;color:var(--ink-40);flex-shrink:0;max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(ort)}</div>` : ''}
+    ${done ? '' : `<button class="btn btn-sm" title="Von der Tagesliste nehmen" aria-label="Von der Tagesliste nehmen" data-action-click="aufHeuteUmschalten" data-arg="${escAttr(a.id)}"><i class="ti ti-x"></i></button>`}
+  </div>`;
+}
+function heuteKarteHTML(liste){
+  const offen = liste.filter(a => a.status !== 'erledigt').sort((x, y) => (x.heute < y.heute ? -1 : x.heute > y.heute ? 1 : aufRangSort(x, y)));
+  const fertig = liste.filter(heuteErledigtHeute);
+  return `<details class="card dash-klapp" data-klapp="heute" ${dashKlappOffen('heute')} style="margin-bottom:12px;border-color:var(--copper)">
+    <summary class="card-hdr" style="color:var(--copper)"><i class="ti ti-sun"></i> Heute (${offen.length} offen${fertig.length ? ', ' + fertig.length + ' erledigt' : ''})<i class="ti ti-chevron-down"></i></summary>
+    ${offen.length || fertig.length ? offen.map(heuteZeileHTML).join('') + fertig.map(heuteZeileHTML).join('')
+      : '<div style="font-size:13px;color:var(--ink-40);padding:6px 0">Noch nichts für heute geplant.</div>'}
+    <div style="display:flex;gap:6px;margin-top:10px">
+      <input type="text" id="heuteNeuTitel" enterkeyhint="done" placeholder="Neuer Punkt für heute …" aria-label="Neuer Punkt für heute"
+        style="flex:1;min-width:0;padding:7px 9px;border:1.5px solid var(--ink-10);border-radius:8px;font-size:13px"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();heuteNeu();}">
+      <button class="btn btn-sm" data-action-click="heuteNeu" aria-label="Hinzufügen" title="Hinzufügen"><i class="ti ti-plus"></i></button>
+      <button class="btn btn-sm" data-action-click="heuteUebernehmenModal" title="Aus den To Dos übernehmen"><i class="ti ti-list-check"></i> Übernehmen</button>
+    </div>
+  </details>`;
+}
+function dashListenKarteHTML(key, titel, icon, eintraege, zeile, nav){
+  if(!eintraege.length) return '';
+  return `<details class="card dash-klapp" data-klapp="${key}" ${dashKlappOffen(key, false)} style="margin-bottom:12px">
+    <summary class="card-hdr"><i class="ti ${icon}"></i> ${esc(titel)} (${eintraege.length})<i class="ti ti-chevron-down"></i></summary>
+    ${eintraege.slice(0, 6).map(zeile).join('')}
+    ${eintraege.length > 6 ? `<div style="font-size:12px;color:var(--ink-40);padding-top:6px;cursor:pointer" data-action-click="nav" data-arg="${nav}">+${eintraege.length - 6} weitere anzeigen</div>` : ''}
+  </details>`;
+}
+function dashKurzZeile(text, ort, farbe, klick){
+  return `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--ink-10);cursor:pointer" onclick="${klick}">
+    <div style="width:6px;height:6px;border-radius:50%;background:${farbe};flex-shrink:0"></div>
+    <div style="flex:1;min-width:0;overflow-wrap:anywhere;font-size:13px;color:var(--ink)">${esc(text)}</div>
+    <div style="font-size:11px;color:var(--ink-40);flex-shrink:0;max-width:40%">${esc(ort)}</div>
+    <i class="ti ti-chevron-right" style="font-size:13px;color:var(--ink-40)"></i>
+  </div>`;
+}
+
+/* Setzt die Abschnitte in der eingestellten Reihenfolge zusammen. ctx: aufgaben (alle), myAuf, myMng, myObj. */
+async function dashTeileZusammen(teile, ctx, konf){
+  const myIds = new Set((ctx.myObj || []).map(o => o.id));
+  const sichtbar = a => (istAllgemein(a.objektId) || myIds.has(a.objektId)) && (typeof aufgabeSichtbarFuerUser !== 'function' || aufgabeSichtbarFuerUser(a));
+  const alleAuf = (ctx.aufgaben || []).filter(sichtbar);
+  const erzeugt = {
+    heute: () => heuteKarteHTML(alleAuf.filter(a => heuteAufListe(a) && (a.status !== 'erledigt' || heuteErledigtHeute(a)))),
+    todos: () => dashListenKarteHTML('todos', 'Offene To Dos', 'ti-checklist',
+      alleAuf.filter(a => a.status !== 'erledigt' && !heuteAufListe(a)).sort(aufRangSort),
+      a => dashKurzZeile(a.titel, istAllgemein(a.objektId) ? 'Allgemein' : (getObj(a.objektId)?.name || ''),
+        a.prio === 'hoch' ? 'var(--red)' : a.prio === 'mittel' ? 'var(--amber)' : 'var(--green)', `showAufgabeDetail('${escJs(a.id)}')`), 'aufgaben'),
+    maengel: () => dashListenKarteHTML('maengel', 'Offene Mängel', 'ti-tool',
+      (ctx.myMng || []).slice().sort(mngRangSort),
+      m => dashKurzZeile((m.nummer ? m.nummer + ' · ' : '') + m.titel, getObj(m.objektId)?.name || '',
+        m.schwere === 'schwerwiegend' ? 'var(--red)' : 'var(--amber)', `showMangelDetail('${escJs(m.id)}')`), 'aufgaben'),
+  };
+  let html = '';
+  for(const id of konf.reihenfolge){
+    if(konf.aus.includes(id)) continue;
+    try{ html += erzeugt[id] ? erzeugt[id]() : (teile[id] || ''); }
+    catch(e){ console.warn('Startseite ' + id + ':', e); html += teile[id] || ''; }
+  }
+  return html;
+}
+
+/* ---------- Aktionen Tagesliste ---------- */
+async function aufHeuteSetzen(id, an){
+  const a = await idbGet('aufgaben', id).catch(() => null);
+  if(!a) return false;
+  if(an) a.heute = heuteIso(); else delete a.heute;
+  a.geaendert = now(); a.updatedAt = nowIso();
+  await idbPut('aufgaben', a);
+  try{ bcSend('aufgabe_changed', { id }); }catch(_){}
+  return true;
+}
+async function heuteNeuZeichnen(){
+  if(curPage === 'dash') await renderDash();
+  await refreshAufgaben();
+  if(curPage === 'objekt'){ try{ await renderObjTab('aufgaben'); }catch(_){} }
+}
+async function aufHeuteUmschalten(id){
+  const a = await idbGet('aufgaben', id).catch(() => null);
+  if(!a) return;
+  const an = !heuteAufListe(a);
+  await aufHeuteSetzen(id, an);
+  await heuteNeuZeichnen();
+  toast(an ? 'Auf der Tagesliste ✓' : 'Von der Tagesliste genommen');
+}
+async function heuteAbhaken(id){
+  await toggleAufgabe(id);
+  if(curPage === 'dash') await renderDash();
+}
+async function heuteNeu(){
+  const el = document.getElementById('heuteNeuTitel');
+  const titel = String(el?.value || '').trim();
+  if(!titel){ toast('Bitte einen Punkt eingeben'); el?.focus(); return; }
+  await idbPut('aufgaben', {
+    id: uid(), objektId: ALLGEMEIN_ID, mieterId: null, weNr: '', titel: titel.slice(0, 200), prio: 'mittel',
+    datum: '', beschreibung: '', status: 'offen', erstellt: now(), ersteller: CU?.name || '', erstellerId: CU?.id || '',
+    zugewiesen: '', zugewiesenName: '', heute: heuteIso(),
+  });
+  try{ bcSend('aufgabe_changed', {}); }catch(_){}
+  await heuteNeuZeichnen();
+  setTimeout(() => document.getElementById('heuteNeuTitel')?.focus(), 50);
+  toast('Für heute eingetragen ✓');
+}
+async function heuteUebernehmenModal(){
+  const myIds = new Set((await getMyObjekte()).map(o => o.id));
+  const liste = (await idbGetAll('aufgaben')).filter(a => a.status !== 'erledigt' && !heuteAufListe(a)
+    && (istAllgemein(a.objektId) || myIds.has(a.objektId))
+    && (typeof aufgabeSichtbarFuerUser !== 'function' || aufgabeSichtbarFuerUser(a))).sort(aufRangSort);
+  showModal(`<div class="m-title"><i class="ti ti-list-check"></i> To Dos für heute übernehmen</div>
+    ${liste.length ? `<div style="max-height:55vh;overflow:auto">${liste.map(a => `<label style="display:flex;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--ink-10);cursor:pointer">
+        <input type="checkbox" class="heuteWahl" value="${escAttr(a.id)}" style="width:18px;height:18px;margin-top:1px;flex-shrink:0">
+        <span style="flex:1;font-size:13px">${esc(a.titel)}<br><span style="font-size:11px;color:var(--ink-40)">${esc(istAllgemein(a.objektId) ? 'Allgemein' : (getObj(a.objektId)?.name || ''))}${a.datum ? ' · fällig ' + esc(fmtDate(a.datum)) : ''} · ${esc(a.prio || '')}</span></span>
+      </label>`).join('')}</div>` : '<div style="font-size:13px;color:var(--ink-40)">Alle offenen To Dos stehen schon auf der Tagesliste.</div>'}
+    <div class="m-actions">
+      <button class="btn ghost" data-action-click="closeModal">Abbrechen</button>
+      ${liste.length ? '<button class="btn" data-action-click="heuteUebernehmen"><i class="ti ti-sun"></i> Übernehmen</button>' : ''}
+    </div>`);
+}
+async function heuteUebernehmen(){
+  const ids = Array.from(document.querySelectorAll('.heuteWahl')).filter(x => x.checked).map(x => x.value);
+  if(!ids.length){ toast('Bitte mindestens ein To Do wählen'); return; }
+  for(const id of ids) await aufHeuteSetzen(id, true);
+  closeModal();
+  await heuteNeuZeichnen();
+  toast(ids.length + (ids.length === 1 ? ' To Do' : ' To Dos') + ' für heute übernommen ✓');
+}
+
+/* ---------- Einstellungen: Startseite anpassen ---------- */
+async function modalStartseiteAnpassen(){
+  const k = await dashKonfigLaden();
+  window._dashKonfEdit = k;
+  const objekte = (await getMyObjekte()).slice().sort((a, b) => (a.nr || 0) - (b.nr || 0));
+  window._dashKonfObjekte = objekte;
+  showModal(`<div class="m-title"><i class="ti ti-layout-dashboard"></i> Startseite anpassen</div>
+    <div style="font-size:12px;color:var(--ink-40);margin-bottom:8px">Reihenfolge mit den Pfeilen ändern, Häkchen = anzeigen. Gilt für Ihren Benutzer auf allen Geräten.</div>
+    <div id="dashKonfListe"></div>
+    <div class="f-section-title" style="margin-top:12px"><i class="ti ti-building"></i> Objekte auf der Startseite</div>
+    <div style="font-size:12px;color:var(--ink-40);margin-bottom:6px">Ausgeblendete Objekte bleiben in der App vollständig erhalten – sie erscheinen nur nicht in „Meine Objekte“.</div>
+    <div>${objekte.map(o => `<label style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--ink-10);cursor:pointer">
+      <input type="checkbox" class="dashObjWahl" value="${escAttr(o.id)}" ${k.objekteAus.includes(o.id) ? '' : 'checked'} style="width:18px;height:18px">
+      <span style="font-size:13px">${esc(o.name)} <span style="color:var(--ink-40);font-size:11px">${esc(o.ort || '')}</span></span></label>`).join('')}</div>
+    <div class="m-actions">
+      <button class="btn ghost" data-action-click="closeModal">Abbrechen</button>
+      <button class="btn ghost" data-action-click="dashKonfStandard">Standard</button>
+      <button class="btn" data-action-click="dashKonfUebernehmen"><i class="ti ti-device-floppy"></i> Speichern</button>
+    </div>`);
+  dashKonfListeZeichnen();
+}
+function dashKonfListeZeichnen(){
+  const k = window._dashKonfEdit, box = document.getElementById('dashKonfListe');
+  if(!k || !box) return;
+  box.innerHTML = k.reihenfolge.map((id, i) => {
+    const a = DASH_ABSCHNITTE.find(x => x.id === id);
+    return `<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--ink-10)">
+      <input type="checkbox" ${k.aus.includes(id) ? '' : 'checked'} data-action-change="dashKonfSichtbar" data-arg="${escAttr(id)}" aria-label="${escAttr(a.label)} anzeigen" style="width:18px;height:18px">
+      <span style="flex:1;font-size:13px">${esc(a.label)}</span>
+      <button class="btn btn-sm" ${i === 0 ? 'disabled' : ''} data-action-click="dashKonfSchieben" data-arg="${escAttr(id)}" data-arg2="-1" aria-label="Nach oben"><i class="ti ti-arrow-up"></i></button>
+      <button class="btn btn-sm" ${i === k.reihenfolge.length - 1 ? 'disabled' : ''} data-action-click="dashKonfSchieben" data-arg="${escAttr(id)}" data-arg2="1" aria-label="Nach unten"><i class="ti ti-arrow-down"></i></button>
+    </div>`;
+  }).join('');
+}
+function dashKonfSchieben(id, richtung){
+  const k = window._dashKonfEdit; if(!k) return;
+  const i = k.reihenfolge.indexOf(id), j = i + Number(richtung);
+  if(i < 0 || j < 0 || j >= k.reihenfolge.length) return;
+  [k.reihenfolge[i], k.reihenfolge[j]] = [k.reihenfolge[j], k.reihenfolge[i]];
+  dashKonfListeZeichnen();
+}
+function dashKonfSichtbar(id){
+  const k = window._dashKonfEdit; if(!k) return;
+  const an = !!(this && this.checked);
+  k.aus = k.aus.filter(x => x !== id);
+  if(!an) k.aus.push(id);
+}
+function dashKonfStandard(){
+  window._dashKonfEdit = dashKonfigNormal(null);
+  dashKonfListeZeichnen();
+  document.querySelectorAll('.dashObjWahl').forEach(x => { x.checked = true; });
+}
+async function dashKonfUebernehmen(){
+  const k = window._dashKonfEdit; if(!k) return;
+  k.objekteAus = Array.from(document.querySelectorAll('.dashObjWahl')).filter(x => !x.checked).map(x => x.value);
+  try{
+    await dashKonfigSpeichern(k);
+    closeModal();
+    toast('Startseite gespeichert ✓');
+    if(curPage === 'dash') await renderDash();
+  }catch(e){ console.warn('dashKonfUebernehmen:', e); toast('Speichern fehlgeschlagen.'); }
+}
+
+registerActions({ aufHeuteUmschalten, heuteAbhaken, heuteNeu, heuteUebernehmenModal, heuteUebernehmen,
+  modalStartseiteAnpassen, dashKonfSchieben, dashKonfSichtbar, dashKonfStandard, dashKonfUebernehmen });
+
+/* ═══════════════════════════════════════════════════════════
    SERIENBRIEF EIGENTÜMERWECHSEL (v301)
 
    Erzeugt je belegter Wohneinheit ein Anschreiben mit neuer Bankverbindung,
@@ -48756,6 +49035,14 @@ async function renderSettings(){
       ${istSysAdmin?`<button class="st-tab" data-tab="system" data-action-click="switchSettingsTab" data-arg="system"><i class="ti ti-settings"></i><span>System</span></button>`:''}
       ${isAdmin?`<button class="st-tab" data-tab="zahlung" data-action-click="switchSettingsTab" data-arg="zahlung"><i class="ti ti-cash-banknote"></i><span>Fibu</span></button>`:''}
       ${CU?.id==='u_admin'?`<button class="st-tab" data-tab="kontrolle" data-action-click="switchSettingsTab" data-arg="kontrolle"><i class="ti ti-shield-lock"></i><span>Kontrolle</span></button>`:''}
+    </div>
+
+    <div class="settings-card" data-tab="allgemein">
+      <div class="card-hdr"><i class="ti ti-layout-dashboard"></i> Startseite anpassen</div>
+      <p style="font-size:13px;color:var(--ink-40);margin-bottom:12px;line-height:1.6">
+        Reihenfolge der Abschnitte (Heute, Dringend, To Dos, Mängel, leere Wohnungen, Protokolle, Objekte),
+        einzelne Abschnitte ausblenden und Objekte aus „Meine Objekte“ ausblenden.</p>
+      <button class="btn btn-primary btn-full" data-action-click="modalStartseiteAnpassen"><i class="ti ti-adjustments"></i> Startseite anpassen</button>
     </div>
 
     <div class="settings-card" data-tab="allgemein">
