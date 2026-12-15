@@ -1499,7 +1499,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=41;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
-const APP_VERSION = '2026-12-15-A551';
+const APP_VERSION = '2026-12-15-A552';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -12637,6 +12637,7 @@ async function whNvMieterKarteHTML(m){
   const w = info.werte || {};
   const r = whNvRechnung(whNvZahl(w.kalt), whNvZahl(w.nk), parseInt(w.nkPers, 10) || 0, whNvZahl(w.nkPlus));
   const alt = info.vorher;
+  const nvCtx = await whNvKontext(m.objektId, m.weNr, alt || m).catch(() => null);   // A552
   const bisher = alt ? [whNvZahl(alt.miete ?? alt.kaltmiete) != null ? 'Kalt ' + whNvEur(whNvZahl(alt.miete ?? alt.kaltmiete)) : '',
     whNvZahl(alt.nk ?? alt.nkVorschuss) != null ? 'NK ' + whNvEur(whNvZahl(alt.nk ?? alt.nkVorschuss)) : '',
     parseInt(alt.personen) > 0 ? parseInt(alt.personen) + ' Pers.' : ''].filter(Boolean) : [];
@@ -12652,7 +12653,7 @@ async function whNvMieterKarteHTML(m){
       <span><i class="ti ti-key"></i> Neuvermietung · ${esc(titel.charAt(0).toUpperCase() + titel.slice(1))}</span>
       <button class="btn btn-sm" onclick="modalWohnungHeizNk('${escJs(m.objektId)}','${escJs(String(m.weNr || ''))}')"><i class="ti ti-pencil"></i> Bearbeiten</button></div>
     ${bisher.length ? `<div style="font-size:12px;color:var(--ink-60)">Bisher: ${esc(bisher.join(' · '))}</div>` : ''}
-    <div style="font-size:13px;line-height:1.5;margin-top:4px">${r ? whNvErgebnisHTML(r) : '<span style="color:var(--ink-60)">Neue Miete noch nicht eingetragen.</span>'}</div>
+    <div style="font-size:13px;line-height:1.5;margin-top:4px">${r ? whNvErgebnisHTML(r, nvCtx) : '<span style="color:var(--ink-60)">Neue Miete noch nicht eingetragen.</span>'}</div>
     ${info.nachher ? `<div style="font-size:12px;color:var(--ink-60);margin-top:4px">Neuer Mieter ab ${esc(fmtDate(_isoDatum(_einzugISOvon(info.nachher))))}</div>` : ''}
     <div style="font-size:12px;color:var(--ink-60);margin-top:6px"><i class="ti ti-users"></i> ${inter.length} offene Bewerbung${inter.length === 1 ? '' : 'en'} für diese Wohnung${eingeladen ? ' · ' + eingeladen + ' zur Besichtigung eingeladen' : ''}</div>
     <div style="margin-top:8px"><button class="btn btn-sm btn-copper" data-action-click="mvAusWohnungModal" data-arg="${escAttr(m.objektId)}" data-arg2="${escAttr(String(m.weNr || ''))}"><i class="ti ti-file-text"></i> Mietvertrag erstellen</button>
@@ -20893,6 +20894,7 @@ ${nurTg?'':`
     ${darfBescheinigungen()?`<button class="btn btn-sm" data-action-click="modalMietschuldenfreiheit" data-arg="${escAttr(m.id)}"><i class="ti ti-file-check"></i> Schuldenfreiheit</button>`:''}
     <button class="btn btn-sm" onclick="modalBrief('${m.id}','${m.objektId}')"><i class="ti ti-mail"></i> Brief</button>`;
     const gWohnung = `
+    ${istVerwalter()?`<button class="btn btn-sm" data-action-click="modalMietentwicklung" data-arg="${escAttr(m.id)}"><i class="ti ti-chart-line"></i> Mietentwicklung</button>`:''}
     ${istVerwalter()?`<button class="btn btn-sm" onclick="modalWohnungHeizNk('${m.objektId}','${escJs(String(m.weNr||''))}')"><i class="ti ti-home-cog"></i> Wohnungsinfos</button>`:''}
     <button class="btn btn-sm" onclick="modalWohnungGrundriss('${m.objektId}','${escJs(String(m.weNr||''))}')"><i class="ti ti-map"></i> Grundriss</button>
     <button class="btn btn-sm" onclick="modalWohnungsbilder('${m.objektId}','${escJs(String(m.weNr||''))}')"><i class="ti ti-photo-scan"></i> Bilder</button>
@@ -31766,7 +31768,9 @@ async function modalWohnungHeizNk(objektId, weNr){
   window._whFotos = Array.isArray(w.fotos) ? w.fotos.slice() : [];
   window._whGrundriss = w.grundriss || '';
   renderWhFotoGalerie();
+  window._whNvCtx = null;
   whNvRechnen();   // A464
+  if(nvInfo) whNvKontext(objektId, weNr, nvInfo.vorher).then(c => { window._whNvCtx = c; whNvRechnen(); }).catch(() => {});   // A552
 }
 
 /* A464: Neuvermietung in den Wohnungsinfos - nur wenn die Wohnung leer ist oder leer wird (Zeitleiste A462).
@@ -31806,13 +31810,14 @@ function whNvRechnung(kalt, nk, pers, plus){
   if(pers > 0 && plus > 0) for(let i = 1; i <= 2; i++) staffel.push({ pers: pers + i, betrag: r(gesamt + plus * i) });
   return { kalt, nk, gesamt, pers: pers || 0, plus: plus || 0, staffel };
 }
-function whNvErgebnisHTML(r){
+function whNvErgebnisHTML(r, ctx){
   if(!r) return 'Kaltmiete und NK-Vorauszahlung eintragen – die Gesamtmiete wird dann berechnet.';
+  const vergleich = whNvVergleichHTML(r, ctx || window._whNvCtx);   // A552
   let h = `<b>Gesamtmiete ${whNvEur(r.gesamt)} mtl.</b> (${whNvEur(r.kalt)} kalt + ${whNvEur(r.nk)} NK)`
     + (r.pers ? ` für ${r.pers} ${r.pers === 1 ? 'Person' : 'Personen'}` : '');
   if(r.plus) h += `<br>je weitere Person + ${whNvEur(r.plus)} mtl.`
     + (r.staffel.length ? ': ' + r.staffel.map(s => `${s.pers} Personen ${whNvEur(s.betrag)}`).join(' · ') : '');
-  return h;
+  return h + vergleich;
 }
 function whNvHTML(info){
   if(!info) return '';
@@ -39397,6 +39402,358 @@ async function mvEnergieVorbelegen(){
   info.innerHTML = `<span style="color:var(--ink-60)"><i class="ti ti-info-circle"></i> Aus den Objekt-Stammdaten übernommen. „ja“ nur stehen lassen, wenn der Ausweis bei der Besichtigung vorgelegt wurde (§ 80 Abs. 4 GEG).</span>`
     + (warn ? `<br><span style="color:var(--red,#c0392b)"><i class="ti ti-alert-triangle"></i> ${esc(warn)}</span>` : '');
 }
+
+/* ═══════════════════════════════════════════════════════════
+   A552 (15.12.2026): Mietentwicklung je Wohnung, €/m² bei der Neuvermietung,
+   Prüfung Kappungsgrenze/Mietpreisbremse und Import des Mietverlaufs aus den Kontolisten.
+   - modalMietentwicklung(mieterId): alle Mieter der Wohnung mit Kalt, €/m², NK, Gesamt und
+     Veränderung; darunter „Wenn du heute eine Mieterhöhung verschickst“ (§ 558 Abs. 3, § 558b BGB).
+   - mvlImport…: Datei „Mietverlauf_Import_…json“ (art 'np-mietverlauf') – legt fehlende
+     Vor-/Altmieter an, hängt den Zahlverlauf an (m.zahlVerlauf) und trägt bei bekannter
+     Kaltmiete (Krefeld) Kaltmietänderungen in m.miete_history ein. Nichts wird überschrieben.
+   ═══════════════════════════════════════════════════════════ */
+const MVL_ART = 'np-mietverlauf';
+
+function mvlZahl(v){ const n = parseFloat(String(v == null ? '' : v).replace(',', '.')); return isFinite(n) ? n : null; }
+function mvlEur(n){ return n == null ? '–' : fmtEur(n); }
+function mvlQm(kalt, fl){ return (kalt != null && fl > 0) ? kalt / fl : null; }
+function mvlQmTxt(x){ return x == null ? '–' : x.toLocaleString('de-DE', { minimumFractionDigits:2, maximumFractionDigits:2 }) + ' €/m²'; }
+function mvlPct(a, b){ return (a > 0 && b != null) ? (b - a) / a * 100 : null; }
+function mvlPctTxt(p){ return p == null ? '' : (p >= 0 ? '+' : '') + p.toLocaleString('de-DE', { minimumFractionDigits:1, maximumFractionDigits:1 }) + ' %'; }
+function mvlMonat(iso){ const s = String(iso || ''); return s.length >= 7 ? s.slice(5, 7) + '/' + s.slice(0, 4) : ''; }
+
+/* Namensvergleich: gemeinsame Namensbestandteile (Umlaute vereinheitlicht, Füllwörter raus). */
+function mvlTokens(n){
+  const s = String(n || '').toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
+  return new Set((s.match(/[a-z]+/g) || []).filter(t => t.length > 2 && !['amt', 'bfa', 'und', 'herr', 'frau', 'jobcenter'].includes(t)));
+}
+function mvlGleicherName(a, b){
+  const A = mvlTokens(a), B = mvlTokens(b);
+  for(const t of A) if(B.has(t)) return true;
+  return false;
+}
+function mvlMieterNamen(m){
+  return [m.mieter, ...(Array.isArray(m.personen_liste) ? m.personen_liste.map(p => p && p.name) : [])].filter(Boolean).join(' ');
+}
+
+/* ── Zeilen der Mietentwicklung ─────────────────────────────────────────── */
+async function mvlZeilen(objektId, weNr){
+  const alle = (await idbGetAll('mieter', 'objektId', objektId).catch(() => []))
+    .filter(x => x && String(x.weNr) === String(weNr) && !x._tgMieter);
+  const zeilen = [];
+  for(const m of alle){
+    const ein = mieterEinzugISO(m);
+    const name = m.mieter || '';
+    const evts = [];
+    for(const s of (Array.isArray(m.zahlVerlauf) ? m.zahlVerlauf : [])){
+      if(!s || !s.ab) continue;
+      evts.push({ datum:s.ab + '-01', kalt:mvlZahl(s.kalt), nk:mvlZahl(s.nk), ges:mvlZahl(s.ges), anlass:'Zahlbetrag (Kontoliste)', quelle:'konto' });
+    }
+    for(const h of (Array.isArray(m.miete_history) ? m.miete_history : [])){
+      if(!h || !h.datum) continue;
+      evts.push({ datum:String(h.datum).slice(0, 10), kalt:mvlZahl(h.neueMiete), nk:mvlZahl(h.neueNK), alteKalt:mvlZahl(h.alteMiete),
+        anlass:/559/.test(h.grund || '') ? 'Modernisierung § 559' : (/560/.test(h.grund || '') ? 'Betriebskosten § 560' : (/konto/i.test(h.grund || '') ? 'Kaltmiete geändert (Kontoliste)' : 'Mieterhöhung')), quelle:'mh' });
+    }
+    for(const v of (Array.isArray(m.vzHistorie) ? m.vzHistorie : [])){
+      if(!v || !v.ab) continue;
+      evts.push({ datum:String(v.ab).slice(0, 10), nk:mvlZahl(v.betrag), anlass:'NK-Anpassung', quelle:'vz' });
+    }
+    evts.sort((a, b) => a.datum < b.datum ? -1 : a.datum > b.datum ? 1 : 0);
+    /* Stand beim Einzug: erste bekannte Werte; ohne Verlauf die heutigen Akte-Werte. */
+    const erst = evts[0];
+    const startKalt = erst ? (erst.alteKalt != null ? erst.alteKalt : (erst.kalt != null ? erst.kalt : null)) : mvlZahl(m.miete);
+    const startNk = erst && erst.nk != null && erst.quelle !== 'vz' ? erst.nk : (evts.length ? null : mvlZahl(m.nk));
+    let cur = { kalt:startKalt, nk:startNk, ges:erst && erst.ges != null ? erst.ges : null };
+    const eigene = [];
+    const einzugDatum = ein || (erst ? erst.datum : '');
+    eigene.push({ datum:einzugDatum, mieter:name, anlass:m._zukuenftig ? 'Neuvermietung (Vertrag)' : 'Einzug', kalt:cur.kalt, nk:cur.nk,
+      ges:cur.ges != null ? cur.ges : (cur.kalt != null && cur.nk != null ? cur.kalt + cur.nk : null), unsicher:!ein, mieterId:m.id });
+    for(const e of evts){
+      const neu = { kalt:e.kalt != null ? e.kalt : cur.kalt, nk:e.nk != null ? e.nk : cur.nk };
+      neu.ges = e.ges != null ? e.ges : (neu.kalt != null && neu.nk != null ? neu.kalt + neu.nk : null);
+      if(e.quelle === 'konto' && e.kalt == null){ neu.kalt = null; neu.nk = null; }
+      const gleich = neu.kalt === cur.kalt && neu.nk === cur.nk && neu.ges === cur.ges;
+      if(gleich) continue;
+      if(e.datum <= einzugDatum && eigene.length === 1){ Object.assign(eigene[0], neu); cur = neu; continue; }
+      let anlass = e.anlass;
+      if(e.quelle === 'konto' && neu.kalt != null && cur.kalt != null){
+        anlass = neu.kalt !== cur.kalt ? 'Kaltmiete geändert (Kontoliste)' : (neu.nk !== cur.nk ? 'NK-Vorauszahlung geändert (Kontoliste)' : anlass);
+      }
+      eigene.push({ datum:e.datum, mieter:name, anlass, kalt:neu.kalt, nk:neu.nk, ges:neu.ges, mieterId:m.id });
+      cur = neu;
+    }
+    /* Heutiger Stand der Akte, falls er vom letzten Verlaufsschritt abweicht. */
+    const aKalt = mvlZahl(m.miete), aNk = mvlZahl(m.nk);
+    if(!m._vormieter && aKalt != null && (aKalt !== cur.kalt || (aNk != null && aNk !== cur.nk))){
+      eigene.push({ datum:today(), mieter:name, anlass:'heute laut Akte', kalt:aKalt, nk:aNk, ges:aKalt + (aNk || 0), mieterId:m.id });
+    }
+    const aus = m._vormieter ? (datumISOAus(m.auszugISO) || datumISOAus(m.auszug) || '') : '';
+    eigene.forEach(z => { z.ehemalig = !!m._vormieter; z.auszug = aus; });
+    zeilen.push(...eigene);
+  }
+  /* Neuvermietung (Aushang-Werte), solange noch kein neuer Mietvertrag in der Akte steht */
+  try{
+    const info = await wohnungNeuvermietungInfo(objektId, weNr);
+    const w = info && info.werte || {};
+    const k = whNvZahl(w.kalt), n = whNvZahl(w.nk);
+    if(info && !info.nachher && k != null){
+      zeilen.push({ datum:(info.st && (info.st.ab || info.st.frei)) || '', mieter:'neu', anlass:'Neuvermietung (geplant)', kalt:k, nk:n, ges:k + (n || 0), geplant:true });
+    }
+  }catch(_){}
+  zeilen.sort((a, b) => String(a.datum || '') < String(b.datum || '') ? -1 : String(a.datum || '') > String(b.datum || '') ? 1 : 0);
+  return zeilen;
+}
+
+/* Datum, ab dem eine heute verschickte Mieterhöhung wirkt: Zugang ca. 3 Tage nach heute,
+   Beginn des dritten Kalendermonats danach (§ 558b Abs. 1 BGB). */
+function mvlWirksamAb(zugangISO){
+  const d = new Date((zugangISO || today()) + 'T12:00:00');
+  const w = new Date(d.getFullYear(), d.getMonth() + 3, 1, 12);
+  return w.toISOString().slice(0, 10);
+}
+function mvlIsoLokal(d){ return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function mvlPlusTage(iso, n){ const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+
+async function modalMietentwicklung(mieterId){
+  const m = await idbGet('mieter', mieterId).catch(() => null);
+  if(!m){ toast('Mieter nicht gefunden'); return; }
+  const obj = getObj(m.objektId) || {};
+  const fl = parseFloat(String(m.flaeche || '').replace(',', '.')) || 0;
+  const stamm = (await idbGet('objekt_stamm', m.objektId).catch(() => null)) || {};
+  const ms = parseFloat(String(stamm.mietspiegel || '').replace(',', '.')) || 0;
+  const zeilen = await mvlZeilen(m.objektId, m.weNr);
+  let vor = null, erste = null;
+  const rows = zeilen.map(z => {
+    const qm = mvlQm(z.kalt, fl);
+    const basis = vor;
+    let dK = '', dQ = '', dG = '';
+    if(basis){
+      if(z.kalt != null && basis.kalt != null && z.kalt !== basis.kalt){ dK = mvlPctTxt(mvlPct(basis.kalt, z.kalt)); if(fl) dQ = (z.kalt - basis.kalt >= 0 ? '+' : '') + ((z.kalt - basis.kalt) / fl).toLocaleString('de-DE', { minimumFractionDigits:2, maximumFractionDigits:2 }); }
+      if(z.ges != null && basis.ges != null && z.ges !== basis.ges) dG = (z.ges - basis.ges >= 0 ? '+' : '') + fmtEur(z.ges - basis.ges);
+    }
+    if(z.kalt != null || z.ges != null) vor = z;
+    if(!erste && (z.kalt != null || z.ges != null)) erste = z;
+    const stil = z.geplant ? 'background:var(--amber-l,#FFF4E0)' : (z.ehemalig ? 'color:var(--ink-60)' : '');
+    return `<tr style="${stil}">
+      <td>${esc(z.datum ? fmtDate(z.datum) : '–')}${z.unsicher ? ' <span title="Einzug nicht erfasst – erste Zahlung" style="color:var(--amber-d,#9a6b00)">?</span>' : ''}</td>
+      <td>${esc(z.mieter || '')}${z.ehemalig ? ' <span class="chip chip-warn" style="font-size:9px">ehem.</span>' : ''}</td>
+      <td>${esc(z.anlass)}</td>
+      <td style="text-align:right">${mvlEur(z.kalt)}</td><td style="text-align:right">${qm == null ? '–' : qm.toLocaleString('de-DE', { minimumFractionDigits:2, maximumFractionDigits:2 })}</td>
+      <td style="text-align:right">${mvlEur(z.nk)}</td><td style="text-align:right"><b>${mvlEur(z.ges)}</b></td>
+      <td style="text-align:right">${esc(dK)}</td><td style="text-align:right">${esc(dQ)}</td><td style="text-align:right">${esc(dG)}</td></tr>`;
+  }).join('');
+  const letzte = vor;
+  let summe = '';
+  if(erste && letzte && erste !== letzte){
+    const sK = (erste.kalt != null && letzte.kalt != null) ? mvlPctTxt(mvlPct(erste.kalt, letzte.kalt)) : '';
+    const sQ = (erste.kalt != null && letzte.kalt != null && fl) ? '+' + ((letzte.kalt - erste.kalt) / fl).toLocaleString('de-DE', { minimumFractionDigits:2, maximumFractionDigits:2 }) : '';
+    const sG = (erste.ges != null && letzte.ges != null) ? ((letzte.ges - erste.ges) >= 0 ? '+' : '') + fmtEur(letzte.ges - erste.ges) : '';
+    summe = `<tr style="font-weight:700;border-top:2px solid var(--ink-20,#ccc)"><td colspan="7">Gesamt seit ${esc(erste.datum ? fmtDate(erste.datum) : '–')}</td>
+      <td style="text-align:right">${esc(sK)}</td><td style="text-align:right">${esc(sQ)}</td><td style="text-align:right">${esc(sG)}</td></tr>`;
+  }
+  showModal(`
+    <div class="m-title"><i class="ti ti-chart-line"></i> Mietentwicklung · ${esc(obj.name || '')} · WE ${esc(String(m.weNr || ''))}</div>
+    <div style="font-size:12px;color:var(--ink-60);margin-bottom:8px">Wohnfläche ${fl ? fl.toLocaleString('de-DE') + ' m²' : '<b>fehlt</b> (€/m² nicht berechenbar)'}${ms ? ' · Mietspiegel ' + mvlQmTxt(ms) : ''}.
+      Quellen: Mieterhöhungen und NK-Anpassungen aus der App, Zahlbeträge aus den Kontolisten (Import). Bei Zahlbeträgen ohne Aufteilung sind Kalt und NK unbekannt.</div>
+    <div style="overflow-x:auto"><table class="mvl-tab" style="width:100%;border-collapse:collapse;font-size:12px">
+      <thead><tr style="text-align:left;border-bottom:1px solid var(--line)"><th>Ab</th><th>Mieter</th><th>Anlass</th><th style="text-align:right">Kalt</th><th style="text-align:right">€/m²</th>
+        <th style="text-align:right">NK-VZ</th><th style="text-align:right">Gesamt</th><th style="text-align:right">Kalt Δ %</th><th style="text-align:right">Δ €/m²</th><th style="text-align:right">Δ €/Mon.</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="10" style="color:var(--ink-40);padding:8px 0">Noch keine Daten – Mietverlauf aus den Kontolisten importieren (Einstellungen → Daten).</td></tr>'}${summe}</tbody></table></div>
+    <div id="mvlPruefung" style="margin-top:12px"></div>
+    <div class="f-row" style="margin-top:12px">
+      ${!m._vormieter ? `<button class="btn btn-copper btn-full" onclick="closeModal();modalMieterhoehung('${escJs(m.id)}')"><i class="ti ti-trending-up"></i> Mieterhöhung vorbereiten</button>` : ''}
+      <button class="btn btn-full" data-action-click="closeModal">Schließen</button>
+    </div>`);
+  const p = document.getElementById('mvlPruefung');
+  if(p) p.innerHTML = m._vormieter ? '' : mvlPruefungHTML(m, obj, fl, ms);
+}
+
+/* Prüfkasten: Was wäre bei einer heute verschickten Erhöhung noch möglich? */
+function mvlPruefungHTML(m, obj, fl, ms){
+  const zugang = mvlPlusTage(today(), 3);
+  const wirk = mvlWirksamAb(zugang);
+  const b = kappungsBewertung(m, obj, 0, wirk);
+  const sp = sperrfristInfo(m, wirk);
+  const aktuell = b.aktuell;
+  const msGrenze = (ms > 0 && fl > 0) ? ms * fl : null;
+  const hoechst = msGrenze != null ? Math.min(b.maxMiete, msGrenze) : b.maxMiete;
+  const rest = Math.max(0, hoechst - aktuell);
+  const restPct = aktuell > 0 ? rest / aktuell * 100 : 0;
+  const ohneVerlauf = !(m.miete_history || []).length;
+  const warn = [];
+  if(!sp.ok) warn.push('Sperrfrist läuft noch: frühestens wirksam ab ' + (sp.fruehestens ? fmtDate(mvlIsoLokal(sp.fruehestens)) : '–') + ' (§ 558 Abs. 1 BGB).');
+  if(rest <= 0.005) warn.push('Keine Erhöhung mehr möglich' + (msGrenze != null && msGrenze <= b.maxMiete ? ' – die Miete liegt am oder über dem Mietspiegel.' : ' – die Kappungsgrenze ist ausgeschöpft.'));
+  else if(restPct < 2) warn.push('Weniger als 2 % Spielraum.');
+  if(ohneVerlauf) warn.push('Kein Mietverlauf in der App: Es wird angenommen, dass die Kaltmiete seit 3 Jahren unverändert ist. Bitte prüfen.');
+  if(!ms) warn.push('Kein Mietspiegelwert beim Objekt hinterlegt – die Obergrenze der ortsüblichen Vergleichsmiete ist nicht geprüft.');
+  const rot = rest <= 0.005 || !sp.ok;
+  return `<div style="border:1.5px solid ${rot ? 'var(--red,#C0392B)' : (warn.length ? 'var(--amber,#d99a00)' : 'var(--green,#2e7d32)')};border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.6">
+    <b><i class="ti ti-scale"></i> Wenn du heute eine Mieterhöhung verschickst</b> (§ 558 BGB)<br>
+    Zugang ca. ${esc(fmtDate(zugang))} → wirksam ab <b>${esc(fmtDate(wirk))}</b> (Beginn des 3. Kalendermonats nach Zugang, § 558b Abs. 1 BGB)<br>
+    Kaltmiete am ${esc(fmtDate(mvlIsoLokal(vorJahren(wirk, 3))))} (3 Jahre vorher): <b>${fmtEur(b.basis)}</b> · Kappungsgrenze ${esc(obj.name || '')}: <b>${b.grenze} %</b>
+      → höchstens <b>${fmtEur(b.maxMiete)}</b>${b.zuschlag ? ' (inkl. ' + fmtEur(b.zuschlag) + ' nach §§ 559–560)' : ''}<br>
+    ${msGrenze != null ? `Ortsübliche Vergleichsmiete: ${mvlQmTxt(ms)} × ${fl.toLocaleString('de-DE')} m² = <b>${fmtEur(msGrenze)}</b><br>` : ''}
+    Heute ${fmtEur(aktuell)}${fl ? ' (' + mvlQmTxt(aktuell / fl) + ')' : ''} · seit dem Stichtag schon erhöht: ${mvlPctTxt(b.genutztPct)}<br>
+    <b style="font-size:13px">Noch möglich: ${fmtEur(rest)} (${mvlPctTxt(restPct).replace('+', '')})</b>${fl && rest > 0 ? ' · bis ' + mvlQmTxt((aktuell + rest) / fl) : ''}
+    ${warn.length ? '<div style="margin-top:6px;color:' + (rot ? 'var(--red,#C0392B)' : 'var(--amber-d,#9a6b00)') + '">' + warn.map(x => '<i class="ti ti-alert-triangle"></i> ' + esc(x)).join('<br>') + '</div>' : ''}
+    <div style="color:var(--ink-60);margin-top:4px">Die 3 Jahre zählen rückwärts ab dem Wirksamwerden. Erhöhungen nach §§ 559–560 (Modernisierung, Betriebskosten) bleiben außer Betracht. Keine Rechtsberatung.</div>
+  </div>`;
+}
+
+/* ── Neuvermietung: €/m² und Vergleich in der Ergebnis-Zeile ─────────────── */
+/* ctx: { flaeche, altKalt, mietspiegel, mpb } – wird von der Karte bzw. dem Dialog gesetzt. */
+function whNvVergleichHTML(r, ctx){
+  if(!r || !ctx) return '';
+  const fl = Number(ctx.flaeche) || 0, teile = [];
+  if(fl > 0) teile.push('<b>' + mvlQmTxt(r.kalt / fl) + '</b> kalt');
+  if(ctx.altKalt > 0){
+    const d = r.kalt - ctx.altKalt;
+    teile.push('gegenüber bisher ' + (d >= 0 ? '+' : '') + whNvEur(d) + ' kalt (' + mvlPctTxt(mvlPct(ctx.altKalt, r.kalt)) + (fl > 0 ? ', ' + (d >= 0 ? '+' : '') + (d / fl).toLocaleString('de-DE', { minimumFractionDigits:2, maximumFractionDigits:2 }) + ' €/m²' : '') + ')');
+  }
+  if(ctx.mpb && ctx.mietspiegel > 0 && fl > 0){
+    const grenzeQm = ctx.mietspiegel * 1.1, grenze = Math.max(grenzeQm * fl, ctx.altKalt || 0);
+    const ok = r.kalt <= grenze + 0.005;
+    teile.push(`<span style="color:${ok ? 'var(--green,#2e7d32)' : 'var(--red,#C0392B)'}">Mietpreisbremse: höchstens ${whNvEur(Math.round(grenze * 100) / 100)} (${mvlQmTxt(grenze / fl)}) ${ok ? '✓' : '– überschritten'}</span>`);
+  }
+  return teile.length ? '<br><span style="font-size:12px">' + teile.join(' · ') + '</span>' : '';
+}
+async function whNvKontext(objektId, weNr, alt){
+  let fl = parseFloat(String(alt && alt.flaeche || '').replace(',', '.')) || 0;
+  if(!fl){ try{ const w = await getWohnungStamm(objektId, weNr); fl = parseFloat(String(w && (w.flaeche || w.wohnflaeche) || '').replace(',', '.')) || 0; }catch(_){} }
+  const st = (await idbGet('objekt_stamm', objektId).catch(() => null)) || {};
+  const obj = getObj(objektId);
+  return { flaeche:fl, altKalt:alt ? (whNvZahl(alt.miete ?? alt.kaltmiete) || 0) : 0,
+    mietspiegel:parseFloat(String(st.mietspiegel || '').replace(',', '.')) || 0,
+    mpb:!!(obj && gemeindeInMietSchVO(obj) && today() <= MIETSCHVO_MPB_BIS) };
+}
+
+/* ── Import „Mietverlauf aus Kontolisten“ ─────────────────────────────────── */
+function mvlImportModal(){
+  if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  showModal(`
+    <div class="m-title"><i class="ti ti-file-import"></i> Mietverlauf aus Kontolisten importieren</div>
+    <div style="font-size:12px;color:var(--ink-60);line-height:1.5;margin-bottom:10px">Datei „Mietverlauf_Import_….json“ wählen. Die App zeigt erst, was sie anlegen würde.
+      Angelegt werden nur Vor-/Altmieter, deren Name in der Wohnung noch nicht vorkommt. Bestehende Angaben werden nicht überschrieben.</div>
+    <input type="file" id="mvlDatei" accept=".json,application/json" data-action-change="mvlDateiGewaehlt">
+    <div id="mvlVorschau" style="margin-top:12px"></div>
+    <div class="f-row" style="margin-top:12px">
+      <button class="btn btn-copper btn-full" id="mvlStart" disabled data-action-click="mvlImportAusfuehren"><i class="ti ti-check"></i> Importieren</button>
+      <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
+    </div>`);
+}
+async function mvlDateiGewaehlt(){
+  const f = this && this.files && this.files[0];
+  const box = document.getElementById('mvlVorschau');
+  window._mvlPlan = null;
+  if(!f || !box) return;
+  let d;
+  try{ d = JSON.parse(await f.text()); }catch(_){ box.innerHTML = '<div style="color:var(--red)">Datei ist kein gültiges JSON.</div>'; return; }
+  if(!d || d.art !== MVL_ART || !Array.isArray(d.wohnungen)){ box.innerHTML = '<div style="color:var(--red)">Das ist keine Mietverlauf-Datei.</div>'; return; }
+  const plan = await mvlPlanen(d);
+  window._mvlPlan = plan;
+  const neu = plan.aktionen.filter(a => a.typ === 'neu'), erg = plan.aktionen.filter(a => a.typ !== 'neu');
+  box.innerHTML = `<div style="font-size:12px;line-height:1.6">
+    <b>${neu.length}</b> Vor-/Altmieter neu anlegen · <b>${erg.filter(a => a.typ === 'verlauf').length}</b> Mieter erhalten den Zahlverlauf
+    (davon ${plan.mhNeu} Kaltmietänderungen) · ${plan.uebersprungen.length} übersprungen<br>
+    <span style="color:var(--ink-60)">Quelle: ${esc(d.quelle || '')}</span></div>
+    <details style="margin-top:6px"><summary style="font-size:12px;cursor:pointer">Neu anzulegende Vor-/Altmieter</summary>
+      <div style="font-size:11px;max-height:220px;overflow:auto">${neu.map(a => `${esc(getObj(a.objektId)?.name || a.objektId)} WE ${esc(a.weNr)}: ${esc(a.t.mieter)} (${esc(mvlMonat(a.t.von + '-01'))}–${esc(mvlMonat(a.t.bis + '-01'))})`).join('<br>') || '–'}</div></details>
+    <details style="margin-top:4px"><summary style="font-size:12px;cursor:pointer">Übersprungen</summary>
+      <div style="font-size:11px;max-height:180px;overflow:auto">${plan.uebersprungen.map(u => esc(u)).join('<br>') || '–'}</div></details>`;
+  const b = document.getElementById('mvlStart'); if(b) b.disabled = !plan.aktionen.length;
+}
+async function mvlPlanen(d){
+  const alle = await idbGetAll('mieter').catch(() => []);
+  const aktionen = [], uebersprungen = []; let mhNeu = 0;
+  for(const w of d.wohnungen){
+    if(!w || !w.objektId || !getObj(w.objektId)){ uebersprungen.push('Unbekanntes Objekt ' + (w && w.objektId)); continue; }
+    const hier = alle.filter(m => m && m.objektId === w.objektId && String(m.weNr) === String(w.weNr) && !m._tgMieter);
+    const aktiv = hier.find(m => !m._vormieter && !m._zukuenftig && !m.leerstand) || null;
+    for(const t of (w.verlauf || [])){
+      const ort = (getObj(w.objektId)?.name || '') + ' WE ' + w.weNr + ': ' + t.mieter;
+      if(t.aktuell){
+        if(!aktiv){ uebersprungen.push(ort + ' – kein aktueller Mieter in der App'); continue; }
+        if(!mvlGleicherName(mvlMieterNamen(aktiv), t.kontoName || t.mieter)){ uebersprungen.push(ort + ' – Name passt nicht zu „' + (aktiv.mieter || '') + '“'); continue; }
+        const mh = mvlKaltAenderungen(aktiv, t.stufen);
+        mhNeu += mh.length;
+        aktionen.push({ typ:'verlauf', mieterId:aktiv.id, t, mh });
+        continue;
+      }
+      const vorh = hier.find(m => mvlGleicherName(mvlMieterNamen(m), t.kontoName || t.mieter));
+      if(vorh){
+        if(Array.isArray(vorh.zahlVerlauf) && vorh.zahlVerlauf.length){ uebersprungen.push(ort + ' – schon vorhanden'); continue; }
+        aktionen.push({ typ:'verlauf', mieterId:vorh.id, t, mh:[] , ergaenzen:true });
+        continue;
+      }
+      aktionen.push({ typ:'neu', objektId:w.objektId, weNr:String(w.weNr), t });
+    }
+  }
+  return { aktionen, uebersprungen, mhNeu };
+}
+/* Kaltmietänderungen aus dem Zahlverlauf, die in m.miete_history noch fehlen (±45 Tage gleiche neue Miete). */
+function mvlKaltAenderungen(m, stufen){
+  const out = []; let vor = null;
+  const hist = Array.isArray(m.miete_history) ? m.miete_history : [];
+  for(const s of (stufen || [])){
+    const k = mvlZahl(s.kalt);
+    if(k == null){ vor = null; continue; }
+    if(vor != null && k !== vor.kalt){
+      const datum = s.ab + '-01';
+      const t = new Date(datum + 'T12:00:00').getTime();
+      const schon = hist.some(h => h && h.datum && Math.abs(new Date(String(h.datum).slice(0, 10) + 'T12:00:00').getTime() - t) < 45 * 86400000);
+      if(!schon) out.push({ datum, alteMiete:vor.kalt, alteNK:vor.nk, neueMiete:k, neueNK:mvlZahl(s.nk), grund:'Kontoliste (Zahlungsbeginn)', erfasst:nowIso(), erfasstVon:'Import Kontoliste' });
+    }
+    vor = { kalt:k, nk:mvlZahl(s.nk) };
+  }
+  return out;
+}
+function mvlMonatsende(ym){ const [y, mo] = String(ym).split('-').map(Number); const t = new Date(y, mo, 0).getDate(); return ym + '-' + String(t).padStart(2, '0'); }
+async function mvlImportAusfuehren(){
+  const plan = window._mvlPlan;
+  if(!plan || !plan.aktionen.length) return;
+  const neuAnz = plan.aktionen.filter(a => a.typ === 'neu').length;
+  if(!confirm(neuAnz + ' Vor-/Altmieter anlegen und den Zahlverlauf bei ' + (plan.aktionen.length - neuAnz) + ' Mietern ergänzen?')) return;
+  let n = 0;
+  for(const a of plan.aktionen){
+    const stufen = (a.t.stufen || []).map(s => ({ ab:s.ab, ges:s.ges, kalt:s.kalt, nk:s.nk }));
+    if(a.typ === 'neu'){
+      const last = stufen[stufen.length - 1] || {};
+      const ein = a.t.einzugUnbekannt ? '' : a.t.von + '-01';
+      const aus = mvlMonatsende(a.t.bis);
+      const merk = await weMerkmaleVonWohnung(a.objektId, a.weNr).catch(() => ({}));
+      const vm = {
+        id:'m_' + a.objektId + '_' + a.weNr + '_VM_' + String(a.t.mieter).replace(/\W/g, '').slice(0, 10) + '_' + Date.now().toString(36) + n,
+        objektId:a.objektId, objekt:getObj(a.objektId)?.name || '', weNr:a.weNr,
+        etage:merk.etage || '', flaeche:merk.flaeche || '', lage:merk.lage || '',
+        mieter:a.t.mieter, personen_liste:[{ name:a.t.mieter, vertragspartner:true }], personen:1,
+        einzugISO:ein, einzug:ein ? ehemDatumDe(ein) : '', auszugISO:aus, auszug:ehemDatumDe(aus),
+        miete:last.kalt != null ? last.kalt : '', nk:last.nk != null ? last.nk : '', gesamt:last.ges != null ? last.ges : '',
+        zahlVerlauf:stufen, leerstand:false, _vormieter:true,
+        _importHinweis:'Aus Kontoliste angelegt – Name, Einzug und Auszug prüfen', updatedAt:nowIso(),
+      };
+      await idbPut('mieter', vm); n++;
+    } else {
+      const m = await idbGet('mieter', a.mieterId).catch(() => null);
+      if(!m) continue;
+      if(!(Array.isArray(m.zahlVerlauf) && m.zahlVerlauf.length)) m.zahlVerlauf = stufen;
+      if(a.mh && a.mh.length){
+        m.miete_history = (Array.isArray(m.miete_history) ? m.miete_history : []).concat(a.mh)
+          .sort((x, y) => String(x.datum) < String(y.datum) ? -1 : 1);
+      }
+      if(a.ergaenzen && m._vormieter){
+        if(!m.einzugISO && !m.einzug && !a.t.einzugUnbekannt){ m.einzugISO = a.t.von + '-01'; m.einzug = ehemDatumDe(m.einzugISO); }
+        if(!m.auszugISO && !m.auszug){ m.auszugISO = mvlMonatsende(a.t.bis); m.auszug = ehemDatumDe(m.auszugISO); }
+      }
+      m.updatedAt = nowIso();
+      await idbPut('mieter', m); n++;
+    }
+  }
+  window._mvlPlan = null;
+  closeModal(); syncSoon();
+  toast(n + ' Datensätze übernommen ✓', 5000);
+}
+
+registerActions({ modalMietentwicklung, mvlImportModal, mvlDateiGewaehlt, mvlImportAusfuehren });
 
 /* ═══════════════════════════════════════════════════════════
    SERIENBRIEF EIGENTÜMERWECHSEL (v301)
@@ -50742,6 +51099,15 @@ async function renderSettings(){
         Zeigt, wer sich gemeldet hat und wer nicht.
       </p>
       <button class="btn btn-primary btn-full" data-action-click="modalKontaktUebersicht"><i class="ti ti-address-book"></i> Kontaktübersicht öffnen</button>
+    </div>`:''}
+
+    ${istVerwalter()?`<div class="settings-card" data-tab="daten">
+      <div class="card-hdr"><i class="ti ti-chart-line"></i> Mietverlauf aus Kontolisten</div>
+      <p style="font-size:13px;color:var(--ink-40);margin-bottom:12px;line-height:1.6">
+        Importiert Vor-/Altmieter und die Zahlbeträge je Wohnung aus einer von Claude erzeugten Datei.
+        Grundlage für „Mietentwicklung“ und die Prüfung der Kappungsgrenze. Zeigt vorher, was angelegt wird.
+      </p>
+      <button class="btn btn-primary btn-full" data-action-click="mvlImportModal"><i class="ti ti-file-import"></i> Datei importieren</button>
     </div>`:''}
 
     ${istVerwalter()?`<div class="settings-card" data-tab="daten">
