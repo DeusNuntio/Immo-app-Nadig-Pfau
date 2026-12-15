@@ -94,6 +94,7 @@
 .ti-bell-ringing:before{content:"\ed07"}
 .ti-bluetooth:before{content:"\ea37"}
 .ti-bolt:before{content:"\ea38"}
+.ti-sun:before{content:"\2600\FE0E";font-family:system-ui,'Segoe UI Symbol','Noto Sans Symbols 2',sans-serif;font-weight:400}
 .ti-bolt-off:before{content:"\ecec"}
 .ti-book:before{content:"\ea39"}
 .ti-box:before{content:"\ea45"}
@@ -1499,7 +1500,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=41;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
-const APP_VERSION = '2026-12-15-A553';
+const APP_VERSION = '2026-12-15-A555';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -11874,6 +11875,7 @@ async function peToDoAusNachricht(art, id){
     const b = document.getElementById('aBeschr');
     if(b) b.value = String(d.text || '').trim().slice(0, 3000)
       + '\n\n(' + (art === 'mail' ? 'E-Mail' : 'Website-Nachricht') + ' von ' + d.von + (d.datum ? ' vom ' + a472Datum(d.datum) : '') + ')';
+    aufNeuLinksSetzen([{ art, id, titel: art === 'mail' ? peBetreffOhnePraefix(d.betreff) : (d.von || '').replace(/\s*<[^>]*>\s*$/, '') }]);   // A554
     if(!mieter) toast('Absender keinem Mieter zugeordnet – Objekt bitte wählen.', 5000);
   }, 60);
 }
@@ -24984,11 +24986,49 @@ function eingangZuDatensatz(e, absender, benutzer){   // A457: absender = claude
       beschreibung:[e.beschreibung || '', objHinweis, (!obj && e.wohnung) ? 'WE ' + e.wohnung : '',
         (e.zustaendig && !eingangBenutzer(e.zustaendig, benutzer)) ? 'Zuständig (laut Claude): ' + e.zustaendig : ''].filter(Boolean).join('\n'),
       erstellerId:'claude', ...eingangZuweisung(e.zustaendig, benutzer),   // A531
-      ...(eingangJa(e.heute) ? { heute: today() } : {})   // A539 (B37): gleich auf die Tagesliste
+      ...(eingangJa(e.heute) ? { heute: today() } : {}),   // A539 (B37): gleich auf die Tagesliste
+      ...(eingangVerknuepfungLesen(e.verknuepfung).length ? { _linksRoh: eingangVerknuepfungLesen(e.verknuepfung) } : {})   // A555 (B39)
     }) };
   }
   return null;
 }
+/* ═══════════════════════════════════════════════════════════
+   A555 (15.12.2026) – Verknüpfungen über Claude (Backend B39)
+
+   aufgabe_anlegen bringt optional verknuepfung = [{art, id, titel}]
+   (art rechnung | mangel | mieter | gmx), aufgabe_aendern die Schlüssel
+   verknuepfung (hinzufügen) und verknuepfung_entfernen („art:id“ oder
+   „alle“). IDs stammen aus dem Spiegel (rechnungen_anzeigen,
+   maengel_anzeigen, wohnungen); die App prüft sie gegen ihre Daten.
+   Unbekannte IDs werden nicht gespeichert, sondern als Hinweis an
+   Claude zurückgegeben. Der Spiegel überträgt die Verknüpfungen
+   (art:id), damit Claude sie bei aufgaben_anzeigen sieht.
+   ═══════════════════════════════════════════════════════════ */
+const EINGANG_LINK_ARTEN = ['rechnung', 'mangel', 'mieter', 'gmx'];
+function eingangVerknuepfungLesen(v){
+  if(typeof v === 'string'){ try{ v = JSON.parse(v); }catch(_){ v = []; } }
+  if(v && !Array.isArray(v) && typeof v === 'object') v = [v];
+  return (Array.isArray(v) ? v : []).filter(l => l && EINGANG_LINK_ARTEN.includes(String(l.art || '')) && String(l.id || '').trim())
+    .slice(0, 5).map(l => ({ art:String(l.art), id:String(l.id).trim().slice(0, 80), titel:String(l.titel || '').trim().slice(0, 160) }));
+}
+/* Prüft jede Verknüpfung gegen die App-Daten; gmx wird ohne Prüfung übernommen. */
+async function eingangVerknuepfungPruefen(liste){
+  const ok = [], fehlt = [];
+  for(const l of liste){
+    let da = true;
+    if(l.art === 'rechnung') da = !!(await idbGet('rechnungen', l.id).catch(() => null));
+    else if(l.art === 'mangel') da = !!(await idbGet('maengel', l.id).catch(() => null)) || !!(await idbGet('reparaturen', l.id).catch(() => null));
+    else if(l.art === 'mieter') da = !!(await idbGet('mieter', l.id).catch(() => null));
+    if(da) ok.push(l); else fehlt.push(l.art + ' ' + l.id);
+  }
+  return { ok, fehlt };
+}
+function eingangLinksZusammen(alt, neu){
+  const raus = (Array.isArray(alt) ? alt : []).filter(l => l && l.art && l.id);
+  for(const l of neu) if(!raus.some(x => x.art === l.art && String(x.id) === String(l.id))) raus.push(l);
+  return raus;
+}
+
 /* A539 (B37): Ja-Werte aus dem Connector (true, "ja", "heute"). */
 function eingangJa(v){ return v === true || /^(ja|true|1|heute)$/i.test(String(v == null ? '' : v).trim()); }
 /* A531 (B36): „zustaendig“ eines To Dos - Benutzer per ganzem Namen, Vor- oder Nachnamen (eindeutig, aktiv). */
@@ -25089,6 +25129,18 @@ async function eingangAuftragAendern(e, tomb, absender){
     if(s(a.faellig)){ if(leer(a.faellig)){ x.datum = ''; neu.push('Fälligkeit entfernt'); }
       else if(/^\d{4}-\d{2}-\d{2}$/.test(s(a.faellig))){ x.datum = s(a.faellig); neu.push('fällig ' + fmtDate(x.datum)); } }
     if(['hoch','mittel','niedrig'].includes(s(a.prio))){ x.prio = s(a.prio); neu.push('Priorität ' + x.prio); }
+    if(s(a.verknuepfung_entfernen)){   // A555 (B39)
+      const weg = s(a.verknuepfung_entfernen);
+      const vorher = (x.links || []).length;
+      x.links = /^alle$/i.test(weg) ? [] : (x.links || []).filter(l => (l.art + ':' + l.id) !== weg);
+      if((x.links || []).length !== vorher) neu.push('Verknüpfung entfernt'); else hinweise.push('Verknüpfung „' + weg + '“ nicht vorhanden');
+    }
+    const _vk = eingangVerknuepfungLesen(a.verknuepfung);
+    if(_vk.length){
+      const pr = await eingangVerknuepfungPruefen(_vk);
+      if(pr.ok.length){ x.links = eingangLinksZusammen(x.links, pr.ok); neu.push('verknüpft mit ' + pr.ok.map(l => l.art).join(', ')); }
+      if(pr.fehlt.length) hinweise.push('nicht gefunden: ' + pr.fehlt.join(', '));
+    }
   }
   if(e.ziel === 'termin'){
     if(/^\d{4}-\d{2}-\d{2}$/.test(s(a.datum))){ x.datum = s(a.datum); neu.push('Datum ' + fmtDate(x.datum)); }
@@ -25446,6 +25498,12 @@ async function eingangAbholen(key){
         const begraben = tomb[z.store] && tomb[z.store][z.rec.id];
         const da = await idbGet(z.store, z.rec.id).catch(() => null);
         if(!begraben && !da){
+          if(z.rec._linksRoh){   // A555 (B39): Verknüpfungen prüfen, Unbekanntes an Claude melden
+            const pr = await eingangVerknuepfungPruefen(z.rec._linksRoh);
+            delete z.rec._linksRoh;
+            if(pr.ok.length) z.rec.links = pr.ok;
+            if(pr.fehlt.length){ ergebnisse[e.id] = 'angelegt; Verknüpfung nicht gefunden: ' + pr.fehlt.join(', '); hinweise.push('Claude-To-Do: Verknüpfung nicht gefunden (' + pr.fehlt.join(', ') + ')'); }
+          }
           try{ await idbPut(z.store, z.rec); }
           catch(err){ console.warn('Claude-Eingang speichern:', err); continue; }   // nicht abhaken - naechster Versuch
           if(z.store === 'termine') erg.ter++; else erg.auf++;
@@ -25666,7 +25724,8 @@ async function spiegelBauen(modus){
   const aufgaben = (await idbGetAll('aufgaben').catch(() => []))
     .filter(a => a.status !== 'erledigt' && !privat.has(a.objektId))
     .map(a => ({ id:a.id, titel:kurz(a.titel, 200), beschreibung:kurz(a.beschreibung, 500), prio:a.prio || 'mittel',
-                 faellig:/^\d{4}-\d{2}-\d{2}$/.test(a.datum || '') ? a.datum : '', objekt:name(a.objektId), we:String(a.weNr || ''), heute:/^\d{4}-\d{2}-\d{2}$/.test(a.heute || '') ? a.heute : '' }))   // A539: Tagesliste
+                 faellig:/^\d{4}-\d{2}-\d{2}$/.test(a.datum || '') ? a.datum : '', objekt:name(a.objektId), we:String(a.weNr || ''), heute:/^\d{4}-\d{2}-\d{2}$/.test(a.heute || '') ? a.heute : '',
+                 links:(Array.isArray(a.links) ? a.links : []).filter(l => l && l.art && l.id).slice(0, 5).map(l => l.art + ':' + l.id) }))   // A539: Tagesliste; A555: Verknüpfungen
     .sort((x, y) => (x.faellig || '9999').localeCompare(y.faellig || '9999')).slice(0, 1000);
 
   const termine = (await idbGetAll('termine').catch(() => []))
@@ -25976,6 +26035,7 @@ async function ladeMieterWeCache(){
       // Der bisherige Letztes-Wort-Split lieferte bei "Nachname, Vorname" den Vornamen.
       _mieterWeCache[key]=hauptmieterNachnamen(m)||m.mieter||'';
     }
+    a554KontaktCacheBauen(alle);   // A554
   }catch(e){ console.warn('MieterWeCache:', e); }
 }
 function mieterFuerWe(objektId, weNr){
@@ -26093,6 +26153,7 @@ function taskHTML(t) {
         ${done?erledigtKurzHTML(t):''}
       </div>
       ${t.beschreibung?`<div style="font-size:12px;color:var(--ink-40);margin-top:3px">${esc(t.beschreibung.slice(0,60))}${t.beschreibung.length>60?'…':''}</div>`:''}
+      ${aufLinksKnoepfeHTML(t,false)}
     </div>
     <div class="t-actions">
       ${done?'':rangPfeileHTML('aufgaben',t)}
@@ -37659,6 +37720,7 @@ function heuteZeileHTML(a){
   return `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--ink-10)">
     <div class="t-check ${done ? 'done' : ''}" role="checkbox" aria-checked="${done}" aria-label="${escAttr((done ? 'Wieder öffnen: ' : 'Erledigt: ') + a.titel)}" data-action-click="heuteAbhaken" data-arg="${escAttr(a.id)}" style="flex-shrink:0">${done ? '<i class="ti ti-check" style="font-size:12px"></i>' : ''}</div>
     <div style="flex:1;min-width:0;overflow-wrap:anywhere;font-size:13px;${done ? 'text-decoration:line-through;color:var(--ink-40)' : 'color:var(--ink)'};cursor:pointer" onclick="showAufgabeDetail('${escJs(a.id)}')">${esc(a.titel)}</div>
+    ${done ? '' : aufLinksKnoepfeHTML(a, true)}
     ${seit}
     ${ort ? `<div style="font-size:11px;color:var(--ink-40);flex-shrink:0;max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(ort)}</div>` : ''}
     ${done ? '' : `<button class="btn btn-sm" title="Von der Tagesliste nehmen" aria-label="Von der Tagesliste nehmen" data-action-click="aufHeuteUmschalten" data-arg="${escAttr(a.id)}"><i class="ti ti-x"></i></button>`}
@@ -37699,6 +37761,7 @@ function dashKurzZeile(text, ort, farbe, klick){
 
 /* Setzt die Abschnitte in der eingestellten Reihenfolge zusammen. ctx: aufgaben (alle), myAuf, myMng, myObj. */
 async function dashTeileZusammen(teile, ctx, konf){
+  await ladeMieterWeCache().catch(() => {});   // A554: Kontakte für die Verknüpfungen
   const myIds = new Set((ctx.myObj || []).map(o => o.id));
   const sichtbar = a => (istAllgemein(a.objektId) || myIds.has(a.objektId)) && (typeof aufgabeSichtbarFuerUser !== 'function' || aufgabeSichtbarFuerUser(a));
   const alleAuf = (ctx.aufgaben || []).filter(sichtbar);
@@ -37721,6 +37784,380 @@ async function dashTeileZusammen(teile, ctx, konf){
   }
   return html;
 }
+
+/* ═══════════════════════════════════════════════════════════
+   A554 (15.12.2026) – Verknüpfungen an To Dos
+
+   Nutzerwunsch: vom To Do (Liste, Tagesliste „Heute“, Detail) direkt
+   zur Mail, zur Rechnung, zum Mangel – und bei einem Mieter gleich
+   Anrufen, WhatsApp, E-Mail.
+
+   Datenmodell: aufgabe.links = [{art, id, titel}] mit art
+   mail | web | rechnung | mangel | mieter. Nur ausdrücklich gesetzte
+   Verknüpfungen werden gespeichert. Dazu kommen beim Anzeigen
+   (nicht gespeichert):
+   - der Mieter aus a.mieterId, sonst der aktive Mieter der WE,
+   - ein Mieter, dessen Nachname im Titel steht („Möse anrufen“) –
+     nur wenn genau einer passt, als „erkannt“ gekennzeichnet,
+   - der GMX-Verweis, den Claude in die Beschreibung schreibt
+     („… (Mail-ID …)“) – GMX kann die App nicht öffnen, der Knopf
+     kopiert den Verweis.
+   Mails und Rechnungen nur für Verwalter (wie Posteingang und
+   Rechnungserfassung). Kontaktknöpfe für alle, die den Mieter auf
+   dem Gerät haben.
+   ═══════════════════════════════════════════════════════════ */
+
+const AUF_LINK_ARTEN = {
+  mail:     { icon:'ti-mail',         label:'Mail öffnen',      verwalter:true },
+  web:      { icon:'ti-world',        label:'Nachricht öffnen', verwalter:true },
+  rechnung: { icon:'ti-file-invoice', label:'Rechnung',         verwalter:true },
+  mangel:   { icon:'ti-tool',         label:'Mangel',           verwalter:false },
+  gmx:      { icon:'ti-mail',         label:'GMX-Mail',         verwalter:true },
+};
+
+/* ---------- Kontakt-Zwischenspeicher (wird in ladeMieterWeCache gefüllt) ---------- */
+let _a554Kontakt = { byId:{}, byWe:{} };
+function a554NameTeile(name){
+  return String(name || '').toLowerCase().split(/[^a-zäöüß\-]+/i).map(t => t.replace(/^-+|-+$/g, '')).filter(t => t.length >= 3);
+}
+function a554KontaktCacheBauen(alle){
+  const byId = {}, byWe = {};
+  for(const m of (alle || [])){
+    if(!m || m._deleted || m._vormieter || m._zukuenftig || m.leerstand) continue;
+    let personen = [];
+    try{ personen = personenMitSpiegel(m).filter(p => p && !p.verstorben); }catch(_){ personen = []; }
+    const pers = personen.map(p => ({ name:String(p.name || '').trim(), tel:String(p.telefon || '').trim(), email:String(p.email || '').trim() }))
+      .filter(p => p.name || p.tel || p.email);
+    if(!pers.some(p => p.tel) && String(m.telefon || '').trim()) pers.unshift({ name:m.mieter || '', tel:String(m.telefon).trim(), email:'' });
+    const namen = new Set();
+    for(const p of personen){ const n = nachnameAus(p.name); if(n) a554NameTeile(n).forEach(t => namen.add(t)); }
+    if(!namen.size){ const n = nachnameAus(m.mieter); if(n) a554NameTeile(n).forEach(t => namen.add(t)); }
+    let anzeige = '';
+    try{ anzeige = hauptmieterNachnamen(m) || m.mieter || ''; }catch(_){ anzeige = m.mieter || ''; }
+    const k = { id:m.id, name:m.mieter || '', anzeige, objektId:m.objektId, weNr:m.weNr, personen:pers, namen:[...namen] };
+    byId[m.id] = k;
+    if(m.weNr != null && m.weNr !== '') byWe[m.objektId + '|' + String(m.weNr)] = k;
+  }
+  _a554Kontakt = { byId, byWe };
+}
+async function a554Vorbereiten(){
+  if(!Object.keys(_a554Kontakt.byId).length){ try{ await ladeMieterWeCache(); }catch(_){} }
+}
+
+/* Mieter, dessen Nachname als ganzes Wort im Titel steht – nur bei genau einem Treffer.
+   Erst im Objekt des To Dos suchen, sonst in allen Objekten. */
+function a554MieterAusTitel(a){
+  const worte = new Set(a554NameTeile(a && a.titel));
+  if(!worte.size) return null;
+  const alle = Object.values(_a554Kontakt.byId).filter(k => k.namen.some(n => worte.has(n)));
+  if(!alle.length) return null;
+  if(a.objektId && !istAllgemein(a.objektId)){
+    const hier = alle.filter(k => k.objektId === a.objektId);
+    if(hier.length === 1) return hier[0];
+    if(hier.length > 1) return null;
+  }
+  return alle.length === 1 ? alle[0] : null;
+}
+
+/* GMX-Verweis aus der Beschreibung („… (Mail-ID 78801.1397498142.SU5CT1g)“). */
+function a554GmxVerweise(a){
+  const text = String(a && a.beschreibung || '');
+  const raus = [];
+  const re = /([^\n]*?GMX[^\n]*?)\(Mail-ID\s+([A-Za-z0-9._=+\/\-]+)\)/g;
+  let t;
+  while((t = re.exec(text))) raus.push({ art:'gmx', id:t[2], titel:t[1].replace(/^\s*Verweis für die App:\s*/i, '').trim() });
+  return raus;
+}
+
+/* Alle Verknüpfungen eines To Dos: gespeicherte, Mieter (Feld, WE, Titel), GMX-Verweise. */
+function aufLinks(a){
+  if(!a) return [];
+  const raus = [], schon = new Set();
+  const dazu = l => { const k = l.art + ':' + l.id; if(!l.id || schon.has(k)) return; schon.add(k); raus.push(l); };
+  for(const l of (Array.isArray(a.links) ? a.links : [])){
+    if(l && (AUF_LINK_ARTEN[l.art] || l.art === 'mieter') && l.id) dazu(Object.assign({ gespeichert:true }, l));
+  }
+  if(a.mieterId) dazu({ art:'mieter', id:a.mieterId, herkunft:'feld' });
+  else if(a.weNr != null && a.weNr !== '' && a.objektId){
+    const k = _a554Kontakt.byWe[a.objektId + '|' + String(a.weNr)];
+    if(k) dazu({ art:'mieter', id:k.id, herkunft:'we' });
+  }
+  if(!raus.some(l => l.art === 'mieter')){
+    const k = a554MieterAusTitel(a);
+    if(k) dazu({ art:'mieter', id:k.id, herkunft:'titel' });
+  }
+  for(const g of a554GmxVerweise(a)) dazu(g);
+  return raus;
+}
+function a554LinkErlaubt(l){
+  const def = AUF_LINK_ARTEN[l.art];
+  if(!def) return l.art === 'mieter';
+  return !def.verwalter || istVerwalter();
+}
+
+/* ---------- Anzeige ---------- */
+const A554_KNOPF = 'padding:3px 8px;font-size:11px;min-height:0;line-height:1.4;text-decoration:none';
+function a554KontaktKnoepfe(k, kompakt){
+  if(!k) return '';
+  const p = k.personen.find(x => x.tel) || k.personen[0] || {};
+  const email = (k.personen.find(x => x.email) || {}).email || '';
+  const h = [];
+  const stop = 'onclick="event.stopPropagation()"';
+  if(p.tel){
+    h.push(`<a class="btn btn-sm" style="${A554_KNOPF}" href="tel:${escAttr(telNorm(p.tel))}" ${stop} title="${escAttr('Anrufen: ' + (p.name || k.anzeige) + ', ' + p.tel)}" aria-label="${escAttr('Anrufen ' + k.anzeige)}"><i class="ti ti-phone"></i>${kompakt ? '' : ' Anrufen'}</a>`);
+    const wa = waLink(p.tel);
+    if(wa) h.push(`<a class="btn btn-sm" style="${A554_KNOPF};color:#128C7E" href="${escAttr(wa)}" target="_blank" rel="noopener" ${stop} title="${escAttr('WhatsApp an ' + (p.name || k.anzeige))}" aria-label="${escAttr('WhatsApp an ' + k.anzeige)}"><i class="ti ti-brand-whatsapp"></i>${kompakt ? '' : ' WhatsApp'}</a>`);
+  }
+  if(email && !kompakt) h.push(`<a class="btn btn-sm" style="${A554_KNOPF}" href="mailto:${escAttr(email)}" ${stop} title="${escAttr('E-Mail an ' + email)}"><i class="ti ti-mail"></i> E-Mail</a>`);
+  return h.join('');
+}
+/* kompakt = Tagesliste (nur Symbole); sonst Karte der To-Do-Liste. */
+function aufLinksKnoepfeHTML(a, kompakt){
+  let links;
+  try{ links = aufLinks(a).filter(a554LinkErlaubt); }catch(e){ console.warn('aufLinks:', e); return ''; }
+  if(!links.length) return '';
+  const h = [];
+  for(const l of links){
+    if(l.art === 'mieter'){
+      const k = _a554Kontakt.byId[l.id];
+      if(!k) continue;
+      if(!kompakt) h.push(`<button class="btn btn-sm" style="${A554_KNOPF}" data-action-click="aufLinkOeffnen" data-stop data-arg="mieter" data-arg2="${escAttr(l.id)}" title="Mieter öffnen${l.herkunft === 'titel' ? ' (aus dem Titel erkannt)' : ''}"><i class="ti ti-user"></i> ${esc(k.anzeige || k.name)}${l.herkunft === 'titel' ? ' <span style="color:var(--ink-40)">(erkannt)</span>' : ''}</button>`);
+      h.push(a554KontaktKnoepfe(k, true));   // Karte und Tagesliste: nur Symbole (Kartenbreite 157 px bei 412 px)
+      continue;
+    }
+    const def = AUF_LINK_ARTEN[l.art];
+    if(l.art === 'gmx'){
+      h.push(`<button class="btn btn-sm" style="${A554_KNOPF}" data-action-click="aufGmxVerweis" data-stop data-arg="${escAttr(l.id)}" data-arg2="${escAttr(l.titel || '')}" title="Liegt in GMX – Verweis kopieren"><i class="ti ${def.icon}"></i>${kompakt ? '' : ' GMX-Mail'}</button>`);
+      continue;
+    }
+    h.push(`<button class="btn btn-sm" style="${A554_KNOPF}" data-action-click="aufLinkOeffnen" data-stop data-arg="${escAttr(l.art)}" data-arg2="${escAttr(l.id)}" data-arg3="${escAttr(l.titel || '')}" title="${escAttr(def.label + (l.titel ? ': ' + l.titel : ''))}" aria-label="${escAttr(def.label)}"><i class="ti ${def.icon}"></i>${kompakt ? '' : ' ' + esc(def.label.replace(' öffnen', ''))}</button>`);
+  }
+  const inhalt = h.filter(Boolean).join('');
+  if(!inhalt) return '';
+  return kompakt
+    ? `<span class="a554-links" style="display:inline-flex;gap:4px;flex-shrink:0">${inhalt}</span>`
+    : `<div class="a554-links" style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">${inhalt}</div>`;
+}
+/* Block im To-Do-Detail: alle Verknüpfungen mit Titel, Entfernen und „Verknüpfen“. */
+function aufLinksDetailHTML(a){
+  const links = aufLinks(a).filter(a554LinkErlaubt);
+  const zeilen = links.map((l, i) => {
+    let text = '', knoepfe = '';
+    if(l.art === 'mieter'){
+      const k = _a554Kontakt.byId[l.id];
+      if(!k) return '';
+      const o = getObj(k.objektId);
+      text = `<i class="ti ti-user"></i> ${esc(k.name || k.anzeige)} <span style="color:var(--ink-40)">· ${esc(o?.name || '')}${k.weNr ? ' · WE ' + esc(k.weNr) : ''}${l.herkunft === 'titel' ? ' · aus dem Titel erkannt' : l.herkunft === 'we' ? ' · Mieter der Wohnung' : ''}</span>`;
+      const tels = k.personen.filter(p => p.tel);
+      knoepfe = `<button class="btn btn-sm" style="${A554_KNOPF}" data-action-click="aufLinkOeffnen" data-arg="mieter" data-arg2="${escAttr(k.id)}"><i class="ti ti-external-link"></i> Mieter</button>`
+        + (tels.length > 1
+          ? tels.map(p => `<a class="btn btn-sm" style="${A554_KNOPF}" href="tel:${escAttr(telNorm(p.tel))}"><i class="ti ti-phone"></i> ${esc(nachnameAus(p.name) || p.name || p.tel)}</a>`
+              + (waLink(p.tel) ? `<a class="btn btn-sm" style="${A554_KNOPF};color:#128C7E" href="${escAttr(waLink(p.tel))}" target="_blank" rel="noopener" aria-label="${escAttr('WhatsApp ' + (p.name || ''))}"><i class="ti ti-brand-whatsapp"></i></a>` : '')).join('')
+            + ((k.personen.find(x => x.email) || {}).email ? `<a class="btn btn-sm" style="${A554_KNOPF}" href="mailto:${escAttr(k.personen.find(x => x.email).email)}"><i class="ti ti-mail"></i> E-Mail</a>` : '')
+          : a554KontaktKnoepfe(k, false));
+      if(!tels.length && !k.personen.some(p => p.email)) knoepfe += ' <span style="font-size:11px;color:var(--ink-40)">keine Telefonnummer hinterlegt</span>';
+    } else {
+      const def = AUF_LINK_ARTEN[l.art];
+      text = `<i class="ti ${def.icon}"></i> ${esc(def.label.replace(' öffnen', ''))}${l.titel ? ': <span style="color:var(--ink-60)">' + esc(l.titel) + '</span>' : ''}`;
+      knoepfe = l.art === 'gmx'
+        ? `<button class="btn btn-sm" style="${A554_KNOPF}" data-action-click="aufGmxVerweis" data-arg="${escAttr(l.id)}" data-arg2="${escAttr(l.titel || '')}"><i class="ti ti-copy"></i> Verweis kopieren</button>`
+        : `<button class="btn btn-sm" style="${A554_KNOPF}" data-action-click="aufLinkOeffnen" data-arg="${escAttr(l.art)}" data-arg2="${escAttr(l.id)}" data-arg3="${escAttr(l.titel || '')}"><i class="ti ti-external-link"></i> Öffnen</button>`;
+    }
+    if(l.gespeichert) knoepfe += `<button class="btn btn-sm" style="${A554_KNOPF}" data-action-click="aufLinkEntfernen" data-arg="${escAttr(a.id)}" data-arg2="${escAttr(l.art)}" data-arg3="${escAttr(l.id)}" title="Verknüpfung entfernen" aria-label="Verknüpfung entfernen"><i class="ti ti-unlink"></i></button>`;
+    return `<div style="padding:6px 0;border-bottom:1px solid var(--ink-10)">
+      <div style="font-size:13px;overflow-wrap:anywhere">${text}</div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px">${knoepfe}</div></div>`;
+  }).filter(Boolean).join('');
+  return `<div style="margin-bottom:12px">
+    <div class="card-hdr" style="margin-bottom:2px"><i class="ti ti-link"></i> Verknüpfungen</div>
+    ${zeilen || '<div style="font-size:12px;color:var(--ink-40);padding:4px 0">Noch nichts verknüpft.</div>'}
+    <button class="btn btn-sm" style="margin-top:8px" data-action-click="aufVerknuepfenModal" data-arg="${escAttr(a.id)}"><i class="ti ti-link"></i> Verknüpfen …</button>
+  </div>`;
+}
+
+/* ---------- Öffnen ---------- */
+async function aufLinkOeffnen(art, id, titel){
+  try{
+    if(art === 'mieter'){
+      const m = await idbGet('mieter', id).catch(() => null);
+      if(!m){ toast('Mieter nicht mehr vorhanden'); return; }
+      closeModal(); await showMieter(id); return;
+    }
+    if(art === 'mangel'){
+      if(await idbGet('maengel', id).catch(() => null)){ closeModal(); await showMangelDetail(id, 'maengel'); return; }
+      if(await idbGet('reparaturen', id).catch(() => null)){ closeModal(); await showMangelDetail(id, 'reparaturen'); return; }
+      toast('Mangel nicht mehr vorhanden'); return;
+    }
+    if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+    if(art === 'rechnung'){
+      if(!await idbGet('rechnungen', id).catch(() => null)){ toast('Rechnung nicht mehr vorhanden'); return; }
+      closeModal(); await modalRechnungDetail(id); return;
+    }
+    if(art === 'mail' || art === 'web'){ closeModal(); await aufMailOeffnen(art, id, titel); return; }
+    toast('Unbekannte Verknüpfung');
+  }catch(e){ console.warn('aufLinkOeffnen:', e); toast('Konnte nicht geöffnet werden'); }
+}
+/* Mail: Posteingang mit Suche nach dem Betreff öffnen (sucht in Offen und Erledigt),
+   dann die Mail aufklappen und hinscrollen. */
+async function aufMailOeffnen(art, id, titel){
+  window._mailTab = 'postfach';
+  window._postfachOrdner = 'offen';
+  window._postfachArt = 'alle';
+  window._postfachSuche = String(titel || '').trim().slice(0, 60);
+  nav('mail');
+  const zielId = art === 'mail' ? 'mailDetail_' + id : 'pfListe';
+  let el = null;
+  for(let i = 0; i < 40 && !el; i++){
+    await new Promise(r => setTimeout(r, 200));
+    el = document.getElementById(zielId);
+    if(art === 'mail' && !el && document.getElementById('pfZahl') && i > 10) break;   // Liste steht, Mail nicht dabei
+  }
+  if(!el){
+    toast(art === 'mail' ? 'Die Mail ist nicht mehr im Posteingang (Papierkorb oder gelöscht).' : 'Nachricht nicht gefunden.', 5000);
+    return;
+  }
+  if(art === 'mail'){
+    if(!el.innerHTML) postfachDetailZeigen(id);
+    const karte = el.closest('.pe-karte') || el;
+    karte.scrollIntoView({ behavior:'smooth', block:'start' });
+    karte.style.boxShadow = '0 0 0 2px var(--copper)';
+    setTimeout(() => { karte.style.boxShadow = ''; }, 2500);
+  } else el.scrollIntoView({ behavior:'smooth', block:'start' });
+}
+async function aufGmxVerweis(id, titel){
+  const text = (titel ? titel + ' ' : '') + '(Mail-ID ' + id + ')';
+  let kopiert = false;
+  try{ await navigator.clipboard.writeText(text); kopiert = true; }catch(_){}
+  toast('Die Mail liegt in GMX, nicht im App-Postfach. ' + (kopiert ? 'Verweis kopiert – ' : '') + 'Claude kann sie über diesen Verweis öffnen.', 6000);
+}
+
+/* ---------- Speichern / Entfernen ---------- */
+async function aufLinkHinzufuegen(aufgabeId, link){
+  const a = await idbGet('aufgaben', aufgabeId).catch(() => null);
+  if(!a || !link || !link.art || !link.id) return false;
+  const liste = Array.isArray(a.links) ? a.links.filter(l => l && l.art && l.id) : [];
+  if(liste.some(l => l.art === link.art && l.id === link.id)) return true;
+  liste.push({ art:link.art, id:String(link.id), titel:String(link.titel || '').slice(0, 160) });
+  a.links = liste; a.geaendert = now(); a.updatedAt = nowIso();
+  await idbPut('aufgaben', a);
+  try{ bcSend('aufgabe_changed', { id:aufgabeId }); }catch(_){}
+  syncSoon();
+  return true;
+}
+async function aufLinkEntfernen(aufgabeId, art, id){
+  const a = await idbGet('aufgaben', aufgabeId).catch(() => null);
+  if(!a) return;
+  a.links = (Array.isArray(a.links) ? a.links : []).filter(l => !(l && l.art === art && String(l.id) === String(id)));
+  a.geaendert = now(); a.updatedAt = nowIso();
+  await idbPut('aufgaben', a);
+  try{ bcSend('aufgabe_changed', { id:aufgabeId }); }catch(_){}
+  syncSoon();
+  toast('Verknüpfung entfernt');
+  await showAufgabeDetail(aufgabeId);
+  await heuteNeuZeichnen().catch(() => {});
+}
+
+/* Neue Aufgabe: Verknüpfung vormerken, saveAufgabe übernimmt sie. */
+function aufNeuLinksSetzen(links){
+  window._aufNeuLinks = (links || []).filter(l => l && l.art && l.id);
+  const box = document.getElementById('aNeuLinks');
+  if(box) box.innerHTML = window._aufNeuLinks.length
+    ? '<div style="font-size:12px;color:var(--ink-60);margin:-4px 0 10px"><i class="ti ti-link"></i> Wird verknüpft mit: '
+      + window._aufNeuLinks.map(l => esc((AUF_LINK_ARTEN[l.art] ? AUF_LINK_ARTEN[l.art].label.replace(' öffnen', '') : 'Mieter') + (l.titel ? ' „' + l.titel + '“' : ''))).join(', ') + '</div>'
+    : '';
+}
+function aufNeuLinksFeld(){
+  const l = Array.isArray(window._aufNeuLinks) ? window._aufNeuLinks : [];
+  window._aufNeuLinks = null;
+  return l.length ? { links: l.map(x => ({ art:x.art, id:String(x.id), titel:String(x.titel || '').slice(0, 160) })) } : {};
+}
+
+/* ---------- Dialog „Verknüpfen“ ---------- */
+async function aufVerknuepfenModal(aufgabeId){
+  const a = await idbGet('aufgaben', aufgabeId).catch(() => null);
+  if(!a){ toast('Aufgabe nicht gefunden'); return; }
+  await a554Vorbereiten();
+  const myObj = await getMyObjekte();
+  const myIds = new Set(myObj.map(o => o.id));
+  const objName = id => (getObj(id) || {}).name || '';
+  const mieter = Object.values(_a554Kontakt.byId).filter(k => myIds.has(k.objektId))
+    .sort((x, y) => (x.objektId === a.objektId ? 0 : 1) - (y.objektId === a.objektId ? 0 : 1) || objName(x.objektId).localeCompare(objName(y.objektId), 'de') || String(x.weNr).localeCompare(String(y.weNr), 'de', { numeric:true }));
+  let rechnungen = [];
+  if(istVerwalter()){
+    try{ rechnungen = (await idbGetAll('rechnungen')).filter(r => r && !r._deleted && !r.bezahlt)
+      .sort((x, y) => String(x.faellig || x.datum || '').localeCompare(String(y.faellig || y.datum || ''))); }catch(_){}
+  }
+  let maengel = [];
+  try{ maengel = (await idbGetAll('maengel')).filter(m => m && !m._deleted && m.status !== 'behoben' && m.status !== 'erledigt' && (!m.objektId || myIds.has(m.objektId)))
+    .sort((x, y) => (x.objektId === a.objektId ? 0 : 1) - (y.objektId === a.objektId ? 0 : 1) || zeitWert(y.erstellt) - zeitWert(x.erstellt)); }catch(_){}
+  showModal(`
+    <div class="m-title"><i class="ti ti-link"></i> Verknüpfen</div>
+    <div style="font-size:12px;color:var(--ink-60);margin-bottom:10px;overflow-wrap:anywhere">${esc(a.titel)}</div>
+    <div class="f"><label for="avMieter">Mieter (Kontakt zum Anrufen)</label><select id="avMieter">
+      <option value="">–</option>
+      ${mieter.map(k => `<option value="${escAttr(k.id)}">${esc(objName(k.objektId))} · WE ${esc(k.weNr)} · ${esc(k.name || k.anzeige)}</option>`).join('')}
+    </select></div>
+    ${istVerwalter() ? `<div class="f"><label for="avRechnung">Offene Rechnung</label><select id="avRechnung">
+      <option value="">–</option>
+      ${rechnungen.map(r => `<option value="${escAttr(r.id)}">${esc((r.lieferant || 'ohne Lieferant') + (r.rechnungsnr ? ' · ' + r.rechnungsnr : '') + ' · ' + fmtEur(r.betrag) + (r.faellig ? ' · fällig ' + fmtDatumKurz(r.faellig) : ''))}</option>`).join('')}
+    </select></div>` : ''}
+    <div class="f"><label for="avMangel">Offener Mangel</label><select id="avMangel">
+      <option value="">–</option>
+      ${maengel.map(m => `<option value="${escAttr(m.id)}">${esc((m.nummer ? m.nummer + ' · ' : '') + (m.titel || '') + (m.objektId ? ' · ' + objName(m.objektId) : '') + (m.weNr ? ' WE ' + m.weNr : ''))}</option>`).join('')}
+    </select></div>
+    <div style="font-size:11px;color:var(--ink-40);margin-bottom:10px">Mails verknüpfen Sie im Posteingang mit „To Do“ an der Nachricht.</div>
+    <div class="f-row">
+      <button class="btn btn-copper btn-full" data-action-click="aufVerknuepfenSpeichern" data-arg="${escAttr(a.id)}"><i class="ti ti-check"></i> Verknüpfen</button>
+      <button class="btn btn-full" data-action-click="showAufgabeDetail" data-arg="${escAttr(a.id)}">Zurück</button>
+    </div>`);
+}
+async function aufVerknuepfenSpeichern(aufgabeId){
+  const wert = id => (document.getElementById(id) || {}).value || '';
+  const neu = [];
+  const mId = wert('avMieter');
+  if(mId){ const k = _a554Kontakt.byId[mId]; neu.push({ art:'mieter', id:mId, titel:k ? (k.name || k.anzeige) : '' }); }
+  const rId = wert('avRechnung');
+  if(rId){ const r = await idbGet('rechnungen', rId).catch(() => null); neu.push({ art:'rechnung', id:rId, titel:r ? (r.lieferant || '') + (r.rechnungsnr ? ' ' + r.rechnungsnr : '') : '' }); }
+  const gId = wert('avMangel');
+  if(gId){ const m = await idbGet('maengel', gId).catch(() => null); neu.push({ art:'mangel', id:gId, titel:m ? (m.nummer ? m.nummer + ' · ' : '') + (m.titel || '') : '' }); }
+  if(!neu.length){ toast('Bitte etwas auswählen'); return; }
+  for(const l of neu) await aufLinkHinzufuegen(aufgabeId, l);
+  toast('Verknüpft ✓');
+  await showAufgabeDetail(aufgabeId);
+  await heuteNeuZeichnen().catch(() => {});
+}
+
+/* ---------- To Do aus Rechnung / Mangel ---------- */
+async function aufgabeAusRechnung(rechnungId){
+  const r = await idbGet('rechnungen', rechnungId).catch(() => null);
+  if(!r){ toast('Rechnung nicht gefunden'); return; }
+  closeModal();
+  await modalAddAufgabe(r.mieterId || '', r.objektId || ALLGEMEIN_ID);
+  setTimeout(() => {
+    const t = document.getElementById('aTitel');
+    if(t) t.value = ('Überweisen: ' + (r.lieferant || 'Rechnung') + (r.rechnungsnr ? ' ' + r.rechnungsnr : '') + ' (' + fmtEur(r.betrag) + ')').slice(0, 120);
+    const d = document.getElementById('aDatum');
+    if(d && /^\d{4}-\d{2}-\d{2}$/.test(String(r.faellig || ''))) d.value = r.faellig;
+    const p = document.getElementById('aPrio');
+    if(p && r.faellig && r.faellig <= today()) p.value = 'hoch';
+    aufNeuLinksSetzen([{ art:'rechnung', id:r.id, titel:(r.lieferant || '') + (r.rechnungsnr ? ' ' + r.rechnungsnr : '') }]);
+  }, 60);
+}
+async function aufgabeAusMangel(mangelId, store){
+  const m = await idbGet(store || 'maengel', mangelId).catch(() => null);
+  if(!m){ toast('Mangel nicht gefunden'); return; }
+  closeModal();
+  await modalAddAufgabe(m.mieterId || '', m.objektId || ALLGEMEIN_ID);
+  setTimeout(() => {
+    const t = document.getElementById('aTitel');
+    if(t) t.value = ((m.nummer ? m.nummer + ': ' : 'Mangel: ') + (m.titel || '')).slice(0, 120);
+    aufNeuLinksSetzen([{ art:'mangel', id:m.id, titel:(m.nummer ? m.nummer + ' · ' : '') + (m.titel || '') }]);
+  }, 60);
+}
+
+registerActions({ aufLinkOeffnen, aufGmxVerweis, aufLinkEntfernen, aufVerknuepfenModal, aufVerknuepfenSpeichern,
+  aufgabeAusRechnung, aufgabeAusMangel, showAufgabeDetail });
+
 
 /* ---------- Aktionen Tagesliste ---------- */
 async function aufHeuteSetzen(id, an){
@@ -43000,6 +43437,7 @@ async function showAufgabeDetail(id) {
   const a = await idbGet('aufgaben', id);
   if (!a) return;
   await bearbeiterUsersLaden();   // A465
+  await a554Vorbereiten();   // A554
   const obj = getObj(a.objektId);
   const done = a.status === 'erledigt';
   const pc = a.prio==='hoch'?'var(--red)':a.prio==='mittel'?'var(--amber)':'var(--green)';
@@ -43016,6 +43454,7 @@ async function showAufgabeDetail(id) {
       ${done?erledigtZeileHTML(a):''}
     </div>
     ${a.beschreibung?`<div style="background:var(--ink-05);border-radius:8px;padding:10px;font-size:13px;line-height:1.6;margin-bottom:12px">${esc(a.beschreibung)}</div>`:''}
+    ${aufLinksDetailHTML(a)}
     ${done?'':bearbeiterBlockHTML('aufgaben', a)}
     <div style="display:flex;gap:7px;flex-wrap:wrap">
       <button class="btn ${done?'':'btn-success'}" onclick="toggleAufgabe('${id}');closeModal()">
@@ -44584,6 +45023,7 @@ async function modalAddAufgabe(mieterId,objektId,editId){
   const a = editId ? await idbGet('aufgaben', editId).catch(()=>null) : null;
   if(editId && !a){ toast('Aufgabe nicht gefunden'); return; }
   if(a){ mieterId = a.mieterId||''; objektId = a.objektId||''; }
+  else window._aufNeuLinks = null;   // A554: Verknüpfung setzt der Aufrufer nach dem Öffnen
   const myObj=await getMyObjekte();
   const mieter=await idbGetAll('mieter');
   const myMieter=mieter.filter(m=>myObj.some(o=>o.id===m.objektId));
@@ -44602,6 +45042,7 @@ async function modalAddAufgabe(mieterId,objektId,editId){
       ${mieterId && !myMieter.some(m=>m.id===mieterId) ? `<option value="${escAttr(mieterId)}" selected>WE ${esc(x.weNr||'?')}</option>` : ''}
     </select></div>
     <div class="f"><label for="aTitel">Titel *</label><input type="text" id="aTitel" value="${escAttr(x.titel||'')}" placeholder="z. B. Heizung prüfen lassen" spellcheck="true" lang="de"></div>
+    ${a?'':'<div id="aNeuLinks"></div>'}
     <div class="f-row">
       <div class="f"><label for="aPrio">Priorität</label><select id="aPrio">
         <option value="niedrig" ${prio==='niedrig'?'selected':''}>Niedrig</option>
@@ -44655,7 +45096,7 @@ async function saveAufgabe(editId){
     weNr:m?.weNr||'',
     status:'offen',erstellt:now(),ersteller:CU?.name||'',erstellerId:CU?.id||'',
     zugewiesen:felder.zugewiesen||'', zugewiesenName:felder.zugewiesenName||'',
-  }));
+  }, aufNeuLinksFeld()));   // A554
   closeModal(); bcSend('aufgabe_changed',{});
   await refreshAufgaben(); await renderDash(); toast('Aufgabe gespeichert ✓');
 }
@@ -62979,6 +63420,7 @@ async function modalRechnungDetail(id){
     </div>
     ${belegHtml}
     <button class="btn btn-full" style="margin-bottom:6px" onclick="rechnBezahltUmschalten('${r.id}')"><i class="ti ti-cash"></i> Als ${r.bezahlt?'offen':'bezahlt'} markieren</button>
+    ${r.bezahlt?'':`<button class="btn btn-full" style="margin-bottom:6px" data-action-click="aufgabeAusRechnung" data-arg="${escAttr(r.id)}"><i class="ti ti-checklist"></i> To Do: überweisen</button>`}
     <button class="btn btn-full" style="margin-bottom:6px" onclick="closeModal();modalRechnungBearbeiten('${r.id}')"><i class="ti ti-pencil"></i> Bearbeiten</button>
     <button class="btn btn-full btn-danger" style="margin-bottom:6px" onclick="rechnungLoeschen('${r.id}')"><i class="ti ti-trash"></i> Löschen</button>
     <button class="btn btn-full" data-action-click="closeModal">Schließen</button>`);
@@ -66128,6 +66570,7 @@ async function showMangelDetail(id, store='maengel') {
       </button>
       <button class="btn btn-sm" onclick="editMangel('${id}','${store}')"><i class="ti ti-pencil"></i> Bearbeiten</button>
       <button class="btn btn-sm" onclick="materialFuerMangel('${id}','${store}')"><i class="ti ti-package"></i> Material</button>
+      <button class="btn btn-sm" data-action-click="aufgabeAusMangel" data-arg="${escAttr(id)}" data-arg2="${escAttr(store)}"><i class="ti ti-checklist"></i> To Do</button>
       ${done && m.mieterId && istVerwalter()?`<button class="btn btn-sm" onclick="modalKrAbrechnung('${escJs(m.mieterId)}','${escJs(id)}','')"><i class="ti ti-receipt"></i> Kostenerstattung</button>`:''}
       <button class="btn btn-sm" onclick="mangelAnHandwerker('${id}','${store}')" style="background:#25D366;color:#fff;border-color:#25D366"><i class="ti ti-brand-whatsapp"></i> An Handwerker senden</button>
       <button class="btn btn-sm" onclick="modalSchadenMelden('${id}','${store}')"><i class="ti ti-shield-check"></i> An Versicherung melden</button>
