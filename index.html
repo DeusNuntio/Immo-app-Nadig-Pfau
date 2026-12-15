@@ -1203,6 +1203,9 @@ body.printing-active #printRoot{display:block!important}
         <div class="pin-dot" data-action-click="pinPress" data-arg="0">0</div>
         <div class="pin-dot del" data-action-click="pinDel"><i class="ti ti-backspace"></i></div>
       </div>
+      <div id="fpLoginBox" style="display:none;margin-top:14px;text-align:center">   <!-- A542 -->
+        <button class="btn btn-primary" style="min-width:220px" data-action-click="fpAnmelden" aria-label="Mit Fingerabdruck anmelden"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-3px"><path d="M18.9 7a8 8 0 0 1 1.1 5v1a6 6 0 0 0 .8 3"/><path d="M8 11a4 4 0 0 1 8 0v1a10.05 10.05 0 0 0 2 6"/><path d="M12 11v2a14 14 0 0 0 2.5 8"/><path d="M8 15a18 18 0 0 0 1.8 6"/><path d="M4.9 19a22 22 0 0 1-.9-7v-1a8 8 0 0 1 12-6.95"/></svg> Mit Fingerabdruck</button>
+      </div>
       <div class="login-err" id="loginErr">Falscher PIN – bitte erneut versuchen</div>
     </div>
   </div>
@@ -1496,7 +1499,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=41;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
-const APP_VERSION = '2026-12-11-A540';
+const APP_VERSION = '2026-12-15-A548';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -3878,6 +3881,8 @@ async function loadLoginUsers(){
   const sel=document.getElementById('loginUserSel');
   sel.innerHTML='<option value="">– Benutzer wählen –</option>'+
     active.map(u=>`<option value="${escAttr(u.id)}" ${u.id===lastUser?'selected':''}>${esc(u.name)} · ${esc(rollenLabel(u.role))}</option>`).join('');   // v243 (R27)
+  if(!sel.dataset.fpHook){ sel.dataset.fpHook = '1'; sel.addEventListener('change', () => { fpKnopfAktualisieren().catch(()=>{}); }); }   // A542
+  setTimeout(() => { fpKnopfAktualisieren().catch(()=>{}); }, 0);   // A542 (nach dem Vorwählen des Benutzers)
 }
 
 function pinPress(d){
@@ -3936,7 +3941,6 @@ async function tryLogin(){
       : 'Falscher PIN');
     pinBuf='';updatePinDisplay();return;
   }
-  anmeldeSperreLoeschen(uid);   // v273 (S1): erfolgreiche Anmeldung setzt den Zähler zurück
   // v239 (R4): PIN transparent auf PBKDF2 anheben – wenn das pinKdf-Flag fehlt
   // ODER der gespeicherte Hash nicht dem korrekten PBKDF2-Wert entspricht
   // (Merge-Feld-Mix, siehe pinPruefen). Nur nach ERFOLGREICHER Prüfung; schlägt
@@ -3949,6 +3953,12 @@ async function tryLogin(){
       await idbPut('users', user);
     }
   }catch(e){ console.warn('PIN-Migration für Benutzer:', e); }   // v244 (R26)
+  await loginAbschliessen(user, uid);   // A542: gemeinsamer Abschluss für PIN und Fingerabdruck
+}
+
+/* A542: Abschluss einer erfolgreichen Anmeldung (PIN oder Fingerabdruck). */
+async function loginAbschliessen(user, uid){
+  anmeldeSperreLoeschen(uid);   // v273 (S1): erfolgreiche Anmeldung setzt den Zähler zurück
   localStorage.setItem('lastLoginUser', uid);
   // Session-Marker: erlaubt Auto-Wiederanmeldung nach OS-Reload (z. B. nach Kamera-Nutzung)
   try { sessionStorage.setItem('activeSession', uid); } catch(e) {}
@@ -4420,6 +4430,7 @@ async function renderDash() {
   const myObj = await getMyObjekte();
   await bearbeiterUsersLaden().catch(()=>{});   // A465
   await syncIntervallTodos().catch(()=>{});
+  await tlRegelnAusfuehren().catch(e => console.warn('tlRegelnAusfuehren:', e));   // A541
   await aktiviereFaelligeMieterwechsel();
   await mhFaelligeAnwenden().catch(()=>{});   // A488 (SP-25)
   const allMieter = await idbGetAll('mieter');
@@ -5851,7 +5862,10 @@ async function renderInteressenten(el, objektId){
 
   let h = `<div class="s-hdr" style="margin-bottom:12px">
     <div class="s-title">Interessenten (${liste.filter(k=>k.status!=='uebernommen'&&k.status!=='absage').length} offen)</div>
-    <button class="btn btn-sm btn-copper" onclick="modalInteressentNeu('${objektId||''}')"><i class="ti ti-user-plus"></i> Erfassen</button>
+    <div style="display:flex;gap:5px;flex-wrap:wrap">
+      ${objektId ? `<button class="btn btn-sm" data-action-click="bewerberVergleichAuswahl" data-arg="${escAttr(objektId)}"><i class="ti ti-columns"></i> Vergleichen</button>` : ''}
+      <button class="btn btn-sm btn-copper" onclick="modalInteressentNeu('${objektId||''}')"><i class="ti ti-user-plus"></i> Erfassen</button>
+    </div>
   </div>`;
 
   if(!liste.length){
@@ -9718,7 +9732,9 @@ async function portalVerzeichnisZeichnen(){
     }
   }
 
-  const liste = await portalVerzeichnisAbgleich(_portalVerz.wohnungen||[]);
+  const gesamt = await portalVerzeichnisAbgleich(_portalVerz.wohnungen||[]);
+  const auswahl = portalVerzAuswahlHTML(gesamt);   // A548: Standort + Sortierung
+  const liste = _portalVerzStandort ? gesamt.filter(x => portalVerzStandortVon(x) === _portalVerzStandort) : gesamt;
   const verwaist = (_portalVerz.verwaisteRowkeys||[]);
   const ohneMv = liste.filter(x => !x._aktiv);
   const registriert = liste.filter(x => x.registriert).length;
@@ -9734,7 +9750,7 @@ async function portalVerzeichnisZeichnen(){
       <button class="btn btn-sm" data-action-click="portalVerzFilterUmschalten">
         <i class="ti ti-filter"></i> ${_portalVerzNurAlt?'Alle anzeigen':'Nur ohne Mietverhältnis'}</button>
       <button class="btn btn-sm" data-action-click="portalVerzeichnisNeuLaden"><i class="ti ti-refresh"></i> Neu laden</button>
-    </div>`;
+    </div>` + auswahl;
 
   /* Die veralteten Kleinschreibungs-Zeilen meldet das Backend selbst. Sie sind
      im Portal wirkungslos (die Suche laeuft ueber die kanonische Schreibweise),
@@ -9759,11 +9775,11 @@ async function portalVerzeichnisZeichnen(){
   if(!zeigen.length){
     el.innerHTML = kopf + altBlock + `<div class="empty"><i class="ti ti-check"></i><p>${
       _portalVerzNurAlt ? 'Jeder Portal-Eintrag hat ein aktives Mietverhältnis.'
-                        : 'Im Portal ist zurzeit keine Wohnung hinterlegt.'}</p></div>`;
+                        : (_portalVerzStandort ? 'Für diesen Standort ist im Portal keine Wohnung hinterlegt.' : 'Im Portal ist zurzeit keine Wohnung hinterlegt.')}</p></div>`;
     return;
   }
 
-  el.innerHTML = kopf + altBlock + zeigen.map(x => portalVerzKarte(x)).join('');
+  el.innerHTML = kopf + altBlock + portalVerzKartenHTML(zeigen);   // A548
 }
 
 function portalVerzKarte(x){
@@ -12628,7 +12644,8 @@ async function whNvMieterKarteHTML(m){
     <div style="font-size:13px;line-height:1.5;margin-top:4px">${r ? whNvErgebnisHTML(r) : '<span style="color:var(--ink-60)">Neue Miete noch nicht eingetragen.</span>'}</div>
     ${info.nachher ? `<div style="font-size:12px;color:var(--ink-60);margin-top:4px">Neuer Mieter ab ${esc(fmtDate(_isoDatum(_einzugISOvon(info.nachher))))}</div>` : ''}
     <div style="font-size:12px;color:var(--ink-60);margin-top:6px"><i class="ti ti-users"></i> ${inter.length} offene Bewerbung${inter.length === 1 ? '' : 'en'} für diese Wohnung${eingeladen ? ' · ' + eingeladen + ' zur Besichtigung eingeladen' : ''}</div>
-    <div style="margin-top:8px"><button class="btn btn-sm btn-copper" data-action-click="mvAusWohnungModal" data-arg="${escAttr(m.objektId)}" data-arg2="${escAttr(String(m.weNr || ''))}"><i class="ti ti-file-text"></i> Mietvertrag erstellen</button></div>   <!-- A486 -->
+    <div style="margin-top:8px"><button class="btn btn-sm btn-copper" data-action-click="mvAusWohnungModal" data-arg="${escAttr(m.objektId)}" data-arg2="${escAttr(String(m.weNr || ''))}"><i class="ti ti-file-text"></i> Mietvertrag erstellen</button>
+      ${inter.length ? `<button class="btn btn-sm" data-action-click="bewerberVergleichModal" data-arg="${escAttr(m.objektId)}" data-arg2="${escAttr(String(m.weNr || ''))}"><i class="ti ti-columns"></i> Bewerber vergleichen (${inter.length})</button>` : ''}</div>   <!-- A486, A544 -->
     ${wohntHier ? `<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-top:8px;cursor:pointer;line-height:1.45">
       <input type="checkbox" style="width:16px;height:16px;flex-shrink:0;margin-top:1px" ${bk.ok ? 'checked' : ''} data-action-change="besichtigungZustimmungSetzen" data-arg="${escAttr(m.id)}">
       <span>Mieter ist einverstanden, dass Bewerber ihn für Besichtigungen anrufen. Sein Name und seine Telefonnummer${tel ? ' (' + esc(tel) + ')' : ''} stehen dann im Text an Bewerber.
@@ -13047,6 +13064,8 @@ async function absageModal(objektId, weNr){
       ${ohneMail ? `<div style="font-size:11px;color:var(--amber-d,#9a6b00);margin-top:4px">${ohneMail} Bewerber ohne E-Mail-Adresse – bitte anrufen.</div>` : ''}
       <div class="f" style="margin-top:10px"><label for="absBetreff">Betreff</label><input type="text" id="absBetreff" value="${escAttr(mailVorlageFuellen(v.betreff, { wohnung:wt }))}"></div>
       <div class="f"><label for="absText">Text (die Anrede setzt die App je Bewerber)</label><textarea id="absText" lang="de" spellcheck="true" style="min-height:150px">${esc(mailVorlageFuellen(v.text, { wohnung:wt }))}</textarea></div>
+      <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:4px 0 6px">
+        <input type="checkbox" id="absAblegen" checked style="width:16px;height:16px"> Selbstauskünfte danach als abgelehnt ablegen</label>
       <div class="f-row" style="margin-top:8px">
         <button class="btn btn-copper btn-full" data-action-click="absageSenden"><i class="ti ti-send"></i> Absagen senden</button>
         <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button></div>`
@@ -13061,8 +13080,9 @@ async function absageSenden(){
   if(!ids.length){ toast('Niemand ausgewählt'); return; }
   if(!betreff || !koerper){ toast('Bitte Betreff und Text angeben'); return; }
   if(!confirm(ids.length + ' Absage' + (ids.length === 1 ? '' : 'n') + ' jetzt senden?')) return;
+  const ablegen = !!document.getElementById('absAblegen')?.checked;   // A546: wie bei der Einzelabsage
   closeModal();
-  let ok = 0; const fehler = [];
+  let ok = 0; const fehler = []; const saIds = [];
   for(const id of ids){
     const k = await idbGet('interessenten', id).catch(() => null);
     if(!k || !k.email) continue;
@@ -13072,12 +13092,15 @@ async function absageSenden(){
       ok++;
       k.status = 'absage'; k.absageAm = nowIso(); k.geaendert = nowIso();
       try{ await idbPut('interessenten', k); }catch(_){}
+      if(k.quelleId) saIds.push(k.quelleId);
     } else fehler.push((k.name || k.email) + (r.grund ? ' (' + r.grund + ')' : ''));
   }
   window._absage = null;
+  const abgelegt = ablegen ? await a546SaAblegen(saIds) : 0;
   syncSoon();
-  if(fehler.length) alert(ok + ' Absage(n) gesendet.\n\nNicht gesendet:\n· ' + fehler.join('\n· '));
-  else toast(ok + ' Absage' + (ok === 1 ? '' : 'n') + ' gesendet ✓');
+  const zusatz = abgelegt ? ' · ' + abgelegt + ' Selbstauskunft' + (abgelegt === 1 ? '' : 'e') + ' abgelegt' : '';
+  if(fehler.length) alert(ok + ' Absage(n) gesendet' + zusatz + '.\n\nNicht gesendet:\n· ' + fehler.join('\n· '));
+  else toast(ok + ' Absage' + (ok === 1 ? '' : 'n') + ' gesendet' + zusatz + ' ✓');
   if(typeof curPage !== 'undefined' && curPage === 'objekt' && typeof renderObjTab === 'function') try{ await renderObjTab('interessenten'); }catch(_){}
 }
 
@@ -15068,7 +15091,9 @@ async function renderEigentuemerLeistung(el){
 
   // Kleinreparaturen/Reparaturen nur eigener Objekte
   const repAll = (await idbGetAll('reparaturen').catch(()=>[]))
-    .filter(r=>r && myIds.has(r.objektId));
+    .filter(r=>r && myIds.has(r.objektId))
+    .concat((await idbGetAll('maengel').catch(()=>[]))   // A546: Kleinreparaturen aus „Mangel erfassen“
+      .filter(r=>r && (r.istReparatur||r.type==='reparatur') && myIds.has(r.objektId)));
   // nach Jahr (laufendes + Vorjahr) sortiert, neueste zuerst
   const rep = repAll.sort((a,b)=>zeitWert(b.datum||b.erstellt)-zeitWert(a.datum||a.erstellt));   // A482
 
@@ -15102,12 +15127,12 @@ async function renderEigentuemerLeistung(el){
       <span><i class="ti ti-building"></i> ${esc(obj?.name||oid)}</span>
       <span style="color:var(--copper-d)">${fmtEur(summe)}</span></div>`;
     for(const r of liste){
-      const stColor = r.status==='erledigt' ? 'var(--green)' : 'var(--amber)';
+      const stColor = (r.status==='erledigt'||r.status==='behoben') ? 'var(--green)' : 'var(--amber)';
       h+=`<div class="card" style="margin-bottom:6px">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
           <div style="flex:1;min-width:0">
             <div style="font-size:14px;font-weight:600">${esc(r.titel||r.beschreibung||'Reparatur')}</div>
-            <div style="font-size:11px;color:var(--ink-40)">${r.weNr?'WE '+esc(String(r.weNr))+' · ':''}${r.datum?fmtDatumKurz(r.datum):''}${r.extern?' · extern':''}</div>
+            <div style="font-size:11px;color:var(--ink-40)">${r.weNr?'WE '+esc(String(r.weNr))+' · ':''}${r.datum?fmtDatumKurz(r.datum):''}${r.extern==='extern'?' · extern':''}</div>
           </div>
           <div style="text-align:right">
             <div style="font-size:14px;font-weight:700">${fmtEur(Number(r.kosten||r.gesamt)||0)}</div>
@@ -15336,6 +15361,7 @@ function taetigkeitLogRow(x){
     <div style="flex:1;min-width:0">
       <div style="font-size:14px;font-weight:600">${esc(x.taetigkeit||'Tätigkeit')}</div>
       <div style="font-size:11px;color:var(--ink-40)">${esc(x.ziel||'')}${x.wegpunkt?' · Wegpunkt '+x.wegpunkt:''}</div>
+      ${x.notiz?`<div style="font-size:11px;color:var(--ink-60)">${esc(x.notiz)}</div>`:''}
     </div>
     <div style="font-size:13px;font-weight:600;color:var(--ink-60)">${fmtUhr(x.zeit)}</div>
     <button class="btn btn-sm btn-danger" onclick="taetigkeitLogLoeschen('${x.id}')"><i class="ti ti-x"></i></button>
@@ -15364,14 +15390,24 @@ async function taetigkeitLogLoeschen(id){
 // Manuelle Tätigkeitserfassung (ohne QR)
 async function modalTaetigkeitManuell(){
   const kats=await getTaetigkeitKat();
+  const objekte=await getMyObjekte();
+  /* A546: Objekt/Standort als Auswahl wie bei „Tätigkeit starten“ (gespeichert wird weiterhin der Name), dazu eine Notiz. */
   showModal(`
     <div class="m-title"><i class="ti ti-plus"></i> Tätigkeit erfassen</div>
     <div class="f"><label>Tätigkeit</label>
       <select id="tmKat">${(kats||[]).map(k=>`<option value="${esc(k.name)}">${esc(k.name)}</option>`).join('')}<option value="__sonst">Sonstige …</option></select></div>
     <div class="f" id="tmSonstWrap" style="display:none"><label for="tmSonst">Bezeichnung</label>
       <input type="text" id="tmSonst" spellcheck="true" lang="de" placeholder="z. B. Sonderreinigung"></div>
-    <div class="f"><label for="tmZiel">Objekt / Standort (optional)</label>
+    <div class="f"><label for="tmZielSel">Objekt / Standort (optional)</label>
+      <select id="tmZielSel" data-action-change="a546TmZielWechsel">
+        <option value="">– ohne –</option>
+        <optgroup label="Objekte">${(objekte||[]).map(o=>`<option value="${escAttr(o.name)}" data-obj="${escAttr(o.id)}">${esc(o.name)}</option>`).join('')}</optgroup>
+        ${istVerwalter()?`<optgroup label="Standorte">${VERWALTUNG_STANDORTE.map(st=>`<option value="${escAttr(st.name)}" data-obj="${escAttr(st.id)}">${esc(st.name)}</option>`).join('')}</optgroup>`:''}
+        <option value="__frei">Anderer Ort …</option>
+      </select></div>
+    <div class="f" id="tmZielFreiWrap" style="display:none"><label for="tmZiel">Ort</label>
       <input type="text" id="tmZiel" spellcheck="true" lang="de" placeholder="z. B. Wilmendyk 7"></div>
+    <div class="f"><label for="tmNotiz">Notiz (optional)</label><input type="text" id="tmNotiz" spellcheck="true" lang="de" placeholder="z. B. Leuchtmittel 3. OG"></div>
     <div class="f-row" style="margin-top:12px">
       <button class="btn btn-copper btn-full" data-action-click="saveTaetigkeitManuell"><i class="ti ti-check"></i> Speichern</button>
       <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
@@ -15382,8 +15418,13 @@ async function modalTaetigkeitManuell(){
 async function saveTaetigkeitManuell(){
   const sel=document.getElementById('tmKat')?.value;
   const taetigkeit = sel==='__sonst' ? (document.getElementById('tmSonst')?.value?.trim()||'Tätigkeit') : sel;
-  const ziel=document.getElementById('tmZiel')?.value?.trim()||'';
-  await speichereTaetigkeit(taetigkeit, ziel);
+  const zs=document.getElementById('tmZielSel');
+  const frei=zs && zs.value==='__frei';
+  const ziel=frei ? (document.getElementById('tmZiel')?.value?.trim()||'') : (zs?.value||'');
+  const objId=(!frei && zs && zs.selectedOptions && zs.selectedOptions[0]) ? (zs.selectedOptions[0].getAttribute('data-obj')||'') : '';
+  const notiz=document.getElementById('tmNotiz')?.value?.trim()||'';
+  const extra={}; if(objId) extra.objId=objId; if(notiz) extra.notiz=notiz;
+  await speichereTaetigkeit(taetigkeit, ziel, extra);
   closeModal();
   toast('Tätigkeit erfasst ✓');
   if(document.getElementById('page-zeit')?.classList.contains('active')) renderZeiterfassung();
@@ -15647,6 +15688,7 @@ async function modalMitarbeiterTaetigkeiten(userId){
         <div style="flex:1;min-width:0">
           <div style="font-size:14px;font-weight:600">${esc(x.taetigkeit||'Tätigkeit')}</div>
           <div style="font-size:11px;color:var(--ink-40)">${esc(x.ziel||'')}${x.wegpunkt?' · Wegpunkt '+x.wegpunkt:''}</div>
+          ${x.notiz?`<div style="font-size:11px;color:var(--ink-60)">${esc(x.notiz)}</div>`:''}
         </div>
         <div style="font-size:13px;font-weight:600;color:var(--ink-60)">${fmtUhr(x.zeit)}</div>
       </div>`).join('');
@@ -20802,14 +20844,7 @@ ${nurTg?'':`
   </div>
   ${typeof whNvMieterKarteHTML === 'function' ? await whNvMieterKarteHTML(m) : ''}
   ${personenBlockHTML(m)}
-  ${altListe.length?`<div class="card" style="margin-bottom:12px">
-    <div class="card-hdr"><i class="ti ti-history"></i> Ehemalige Mieter dieser Wohnung (${altListe.length})</div>
-    ${altListe.map(v=>`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);cursor:pointer" onclick="showMieter('${v.id}')">
-      <div><span class="chip chip-warn" style="font-size:9px;margin-right:6px">ehem.</span>${esc(v.mieter||'')}
-        <div style="font-size:11px;color:var(--ink-40)">${v.einzug?('Einzug '+esc(v.einzug)+' · '):''}${v.auszug?('Auszug '+esc(v.auszug)):'Auszug unbekannt'}${v._importHinweis?' · aus Bankimport':''}</div></div>
-      <i class="ti ti-chevron-right" style="color:var(--ink-40)"></i>
-    </div>`).join('')}
-  </div>`:''}
+  ${ehemListeHTML(m, altListe)}
   ${m.zusatzkontakt&&m.zusatzkontakt.name?`<div class="card" style="margin-bottom:12px">
     <div class="card-hdr"><i class="ti ti-heart-handshake"></i> ${esc(m.zusatzkontakt.rolle||'Zusatzkontakt')}</div>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
@@ -20830,7 +20865,7 @@ ${nurTg?'':`
     <button class="btn btn-copper" onclick="newProtokollForMieter('${m.id}')"><i class="ti ti-clipboard-check"></i> Protokoll</button>
     <button class="btn" onclick="modalAddAufgabe('${m.id}','${m.objektId}')"><i class="ti ti-plus"></i> ToDo</button>
     <button class="btn" onclick="modalAddMangel('${m.id}','${m.objektId}','mangel')"><i class="ti ti-alert-triangle"></i> Mangel</button>
-    <button class="btn btn-sm" onclick="modalAddReparatur('${m.id}','${m.objektId}')"><i class="ti ti-tools"></i> Reparatur</button>`;
+    <button class="btn btn-sm" onclick="modalAddMangel('${m.id}','${m.objektId}','reparatur')"><i class="ti ti-tools"></i> Reparatur</button>`;
     const gVertrag = `
     ${istVerwalter()?(m.mvEntwurf
       ? `<button class="btn btn-sm btn-copper" onclick="mvBearbeiteEntwurf('${m.id}')"><i class="ti ti-file-text"></i> MV-Entwurf bearbeiten</button>`
@@ -20855,8 +20890,7 @@ ${nurTg?'':`
     ${(istVerwalter() && !m._vormieter && (m.leerstand || m.auszug || m.auszugISO))?`<button class="btn btn-sm" style="border-color:var(--copper);color:var(--copper-d)" onclick="modalAushangErstellen('${m.objektId}','${escJs(String(m.weNr||''))}','${m.id}')"><i class="ti ti-printer"></i> Aushang „Wohnung frei“</button>`:''}`;
     const gVerwaltung = `
     <button class="btn btn-sm" onclick="modalEditMieter('${m.id}')"><i class="ti ti-pencil"></i> Bearbeiten</button>
-    ${m._vormieterId?`<button class="btn btn-sm" onclick="zeigeVormieter('${m._vormieterId}')"><i class="ti ti-history"></i> Vormieter</button>`:(istVerwalter()&&!m._vormieter&&!m._zukuenftig?`<button class="btn btn-sm" onclick="modalVormieterAnlegen('${m.id}')"><i class="ti ti-history"></i> Vormieter anlegen</button>`:'')}
-    ${m._vormieter?`<button class="btn btn-sm" onclick="modalNeueAdresse('${m.id}')"><i class="ti ti-map-pin"></i> Neue Anschrift</button>`:''}
+    ${m._vormieter&&istVerwalter()?`<button class="btn btn-sm" data-action-click="ehemBearbeiten" data-arg="${escAttr(m.id)}"><i class="ti ti-map-pin"></i> Neue Anschrift / Daten ergänzen</button>`:''}
     ${(m._vormieter&&istVerwalter())?`<button class="btn btn-sm btn-copper" onclick="mieterReaktivieren('${m.id}')"><i class="ti ti-rotate-2"></i> Als aktuellen Mieter reaktivieren</button>`:''}
     ${istVerwalter()?`<button class="btn btn-sm btn-danger" aria-label="Mieter löschen" title="Löschen" onclick="deleteMieterConfirm('${m.id}')"><i class="ti ti-trash"></i></button>`:''}`;
     const grp = (label, html) => html.trim()
@@ -21382,6 +21416,7 @@ async function maengelFuerFilter(myIds, flt){
 }
 async function renderAufgaben(){
   await syncIntervallTodos().catch(()=>{});
+  await tlRegelnAusfuehren().catch(e => console.warn('tlRegelnAusfuehren:', e));   // A541
   await bearbeiterUsersLaden().catch(()=>{});   // A465
   const myObj=await getMyObjekte();
   const myIds=myObj.map(o=>o.id);
@@ -25252,7 +25287,7 @@ async function eingangAbholen(key){
     /* A482: &bezahlt=1 - B24 liefert „rechnung_bezahlt“ nur an eine App, die es ausfuehrt. */
     /* A511: &papier=1 - B28 liefert Papierrechnungen (rechnung_anlegen) nur an eine App, die sie anlegt. */
     /* A512: &posten=1 - B29 liefert Posten der Monatsübersicht (finanzposten_anlegen) nur an eine App, die sie eintraegt. */
-    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1&onedrive=1&bargeld=1&zaehler=1&brief=1&beilage=1', { headers:{ 'x-functions-key':key } });   // A531: zaehler, brief, beilage (B36)
+    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1&onedrive=1&bargeld=1&zaehler=1&brief=1&beilage=1&alltag=1', { headers:{ 'x-functions-key':key } });   // A531: zaehler, brief, beilage (B36)
     if(!r || !r.ok) return erg;
     const liste = await r.json().catch(() => []);
     if(!Array.isArray(liste) || !liste.length) return erg;
@@ -25316,6 +25351,14 @@ async function eingangAbholen(key){
         if(a.warten) continue;
         erledigt.push(e.id); ergebnisse[e.id] = a.text;
         if(a.ok && !a.schon) erg.auftr++; else if(!a.ok) hinweise.push('Claude-' + (e.art === 'zaehlerstand' ? 'Zählerstand' : e.art === 'brief' ? 'Brief' : 'Anhang') + ' ' + a.text);
+        continue;
+      }
+      if(e && (e.art === 'pe_wichtig' || e.art === 'tl_regel')){   // A543 (B38)
+        let a;
+        try{ a = e.art === 'pe_wichtig' ? await eingangPeWichtig(e) : await eingangTlRegel(e); }
+        catch(err){ console.warn('Claude-' + e.art + ':', err && err.message); continue; }   // nicht abhaken - naechster Versuch
+        erledigt.push(e.id); ergebnisse[e.id] = a.text;
+        if(a.ok) erg.auftr++; else hinweise.push('Claude-Auftrag ' + a.text);
         continue;
       }
       if(e && e.art === 'kaution'){   // A524 (B32)
@@ -25696,8 +25739,9 @@ async function spiegelBauen(modus){
   const ROLLE = { admin:'Verwalter', eigentuemer:'Eigentümer', hm:'Hausmeister' };
   const personen = (await idbGetAll('users').catch(() => [])).filter(u => u && u.aktiv !== false && u.name)
     .map(u => ({ name:kurz(u.name, 80), rolle:ROLLE[u.role] || '' })).slice(0, 60);
+  const alltag = await alltagSpiegel(privat, name, kurz).catch(err => { console.warn('Spiegel Alltag:', err && err.message); return {}; });   // A543 (B38)
   return Object.assign({ version:1, stand:nowIso(), modus, aufgaben, termine, wohnungen, vertraege, taetigkeiten, stempeluhr, maengel, kisten, lager, rechnungen,
-    zaehler, wartung, personen }, bargeld ? { bargeld } : {}, zahl);
+    zaehler, wartung, personen }, bargeld ? { bargeld } : {}, zahl, alltag);
 }
 
 /* Rueckgabe { status, grund } - status: geschoben | unveraendert | geloescht | aus |
@@ -32056,7 +32100,9 @@ function mvVertragHTML(d){
   para16 += '<p>'+(nrS++)+'. Vertragsänderungen bedürfen der Schriftform. Eine darüber hinausgehende Form für sonstige Erklärungen wird nicht verlangt; hierfür genügt die Textform (§ 126b BGB).</p>';
 
   // Mieterzeile zusammensetzen
-  const mieter2 = d.mieter2Name ? ('sowie ' + mvEsc(mvNameAnzeige(d.mieter2Name))) : '';   // A507
+  /* A545: Mieter 2 wie Mieter 1 mit Geburtsdatum und Anschrift (leere Angaben als Linie zum Ausfüllen). */
+  const mieter2 = d.mieter2Name ? ('sowie <b>' + mvEsc(mvNameAnzeige(d.mieter2Name)) + '</b>, geb. ' + mvLine(d.mieter2Gebdat,12)
+    + ', derzeit wohnhaft ' + mvLine(d.mieter2Anschrift,30)) : '';   // A507
   const mieterWeitere = d.mieterWeitere ? (' ' + mvEsc(d.mieterWeitere)) : '';
 
   // Anlagen-Checkboxen mit fortlaufender Nummerierung (lückenlos)
@@ -32564,8 +32610,8 @@ async function mvOeffneGenerator(opts){
     arbeitgeber: k.arbeitgeber || '',
     haustiere: !!k.haustiere,
     raucher: !!k.raucher,
-    // Person 2 / weitere
-    mieter2Name: '',
+    // Person 2 / weitere (A545: eigene Felder)
+    mieter2Anrede: '', mieter2Name: '', mieter2Gebdat: '', mieter2Anschrift: '', mieter2Telefon: '', mieter2Email: '',
     mieterWeitere: '',
     // Objekt/Wohnung
     objektId: k.objektId || '',
@@ -32573,6 +32619,7 @@ async function mvOeffneGenerator(opts){
     // Defaults
     mietbeginn: k.mietbeginnISO || (/^\d{4}-\d{2}-\d{2}$/.test(String(k.mietbeginn || '')) ? k.mietbeginn : ''),   // A487 (SP-12): Selbstauskunft liefert das Datum in mietbeginn
   };
+  if(opts.quelleInteressentId) await mvVorbelegungAusSA(MV_DRAFT, k).catch(err => console.warn('MV-Vorbelegung:', err));   // A545
   await mvRenderGeneratorModal();
 }
 
@@ -32616,6 +32663,8 @@ async function mvStartFuerMieter(mieterId){
     haustiere: !!m.haustiere,
     raucher: !!m.raucher,
     mieter2Name: personen[1]?.name || '',
+    mieter2Anrede: personen[1]?.anrede || '', mieter2Gebdat: personen[1]?.geburtsdatum || '', mieter2Anschrift: personen[1]?.anschrift || '',   // A545
+    mieter2Telefon: personen[1]?.telefon || '', mieter2Email: personen[1]?.email || '',
     mieterWeitere: personen.slice(2).map(pp=>pp.name).filter(Boolean).join(', '),
     objektId: m.objektId || '',
     weNr: m.weNr || '',
@@ -32673,7 +32722,9 @@ function mvObjektOptionen(selId){
 }
 
 async function mvRenderGeneratorModal(){
+  await mvEntwurfAnbieten();   // A545: gespeicherten Entwurf beim ersten Aufbau anbieten
   const d = MV_DRAFT;
+  mvMieter2Normalisieren(d);
   const objOpts = mvObjektOptionen(d.objektId);
   const weOpts  = await mvWeOptionen(d.objektId, d.weNr);
   const reguliert = mvObjektReguliert(d.objektId);
@@ -32690,7 +32741,9 @@ async function mvRenderGeneratorModal(){
       Alle Felder sind änderbar. Es wird ein PDF zur Prüfung erzeugt und beim Mieter abgelegt${_istEdit?'; der bisherige Entwurf wird ersetzt':''}.
       <b>Unterschrift erfolgt ausschließlich handschriftlich auf Papier</b> (§ 126 BGB).
     </div>
-    <div style="max-height:64vh;overflow-y:auto;padding-right:4px">
+    <div id="mvSprung" style="position:sticky;top:-18px;z-index:3;background:var(--white,#fff);display:flex;gap:4px;overflow-x:auto;padding:6px 0;margin:0 0 6px;border-bottom:1px solid var(--ink-10)"></div>
+    <div id="mvEntwurfInfo" style="font-size:11px;color:var(--ink-60);margin-bottom:6px"></div>
+    <div id="mvFormular">
 
       <div class="f-section-title"><i class="ti ti-user"></i> Mieter 1</div>
       <div class="f-row">
@@ -32716,11 +32769,26 @@ async function mvRenderGeneratorModal(){
         <label style="font-size:12px"><input type="checkbox" id="mvRaucher" ${d.raucher?'checked':''}> Raucher</label>
       </div>
 
-      <div class="f-section-title" style="margin-top:8px"><i class="ti ti-users"></i> Weitere Mietpartei (optional)</div>
-      <div class="f"><label>Mieter 2 (Name, geb.)</label><input type="text" id="mvName2" value="${esc(d.mieter2Name)}" placeholder="z. B. Erika Muster, geb. 12.03.1985"></div>
-      <div class="f"><label for="mvWeitere">Weitere Mieter (Freitext)</label><input type="text" id="mvWeitere" value="${esc(d.mieterWeitere)}" placeholder="optional"></div>
+      <div class="f-section-title" style="margin-top:8px"><i class="ti ti-users"></i> Mieter 2 (optional)</div>
+      <div class="f-row">
+        <div class="f" style="flex:0 0 90px"><label for="mvAnrede2">Anrede</label>
+          <select id="mvAnrede2"><option value="">–</option>
+            ${['Herr','Frau','Divers'].map(a=>`<option ${d.mieter2Anrede===a?'selected':''}>${a}</option>`).join('')}
+          </select></div>
+        <div class="f"><label for="mvName2">Name</label><input type="text" id="mvName2" value="${esc(d.mieter2Name)}" placeholder="z. B. Muster, Erika"></div>
+      </div>
+      <div class="f-row">
+        <div class="f"><label for="mvGeb2">Geburtsdatum</label><input type="date" id="mvGeb2" value="${esc(d.mieter2Gebdat)}"></div>
+        <div class="f"><label for="mvTel2">Telefon</label><input type="text" id="mvTel2" value="${esc(d.mieter2Telefon)}"></div>
+      </div>
+      <div class="f"><label for="mvAnschrift2">Derzeitige Anschrift</label><input type="text" id="mvAnschrift2" value="${esc(d.mieter2Anschrift)}">
+        <button type="button" class="btn btn-sm" style="margin-top:4px" data-action-click="mvAnschrift2WieMieter1"><i class="ti ti-copy"></i> wie Mieter 1</button></div>
+      <div class="f"><label for="mvMail2">E-Mail</label><input type="text" id="mvMail2" value="${esc(d.mieter2Email)}"></div>
+      <div style="font-size:11px;color:var(--ink-40);margin:-2px 0 6px">Im Vertrag stehen Name, Geburtsdatum und Anschrift; Telefon und E-Mail kommen nur in die Mieterdaten.</div>
+      <div class="f"><label for="mvWeitere">Weitere Mieter ab Person 3 (Freitext)</label><input type="text" id="mvWeitere" value="${esc(d.mieterWeitere)}" placeholder="optional"></div>
 
       <div class="f-section-title" style="margin-top:8px"><i class="ti ti-building"></i> Objekt &amp; Wohnung</div>
+      ${d._objektVorschlag ? `<div style="font-size:11px;color:var(--amber-d,#9a6b00);margin-bottom:4px"><i class="ti ti-info-circle"></i> Objekt vorgeschlagen aus der Anfrage „${esc(d._objektVorschlag)}“ – bitte prüfen und die Wohnung wählen.</div>` : ''}
       <div class="f"><label for="mvObjekt">Objekt / Standort</label>
         <select id="mvObjekt" onchange="mvOnObjektChange()">
           <option value="">– Objekt wählen –</option>${objOpts}
@@ -32869,12 +32937,16 @@ async function mvRenderGeneratorModal(){
       </div>
     </div>
 
-    <div class="f-row" style="margin-top:12px">
+    <div style="position:sticky;bottom:-18px;z-index:3;background:var(--white,#fff);border-top:1px solid var(--ink-10);padding:8px 0 4px;margin-top:12px">
       <button class="btn btn-copper btn-full" data-action-click="mvErzeugen"><i class="ti ti-file-download"></i> ${_istEdit?'PDF neu erzeugen &amp; Entwurf ersetzen':'PDF erzeugen &amp; beim Mieter ablegen'}</button>
-      <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
+      <div class="f-row" style="margin-top:6px">
+        <button class="btn btn-full" data-action-click="mvEntwurfSpeichern"><i class="ti ti-device-floppy"></i> Als Entwurf speichern</button>
+        <button class="btn btn-full" data-action-click="mvSchliessen">Schließen</button>
+      </div>
     </div>`);
 
-  setTimeout(()=>{ mvBerechneGesamt(); mvWarnKr(); mvOnHeizVarChange(); mvRenderSchluessel(); mvRenderGemeinschaft(); mvMpbVorbefuellen(); mvWohnungVorbelegen(); }, 50);   // A493
+  setTimeout(()=>{ mvBerechneGesamt(); mvWarnKr(); mvOnHeizVarChange(); mvRenderSchluessel(); mvRenderGemeinschaft(); mvMpbVorbefuellen(); mvWohnungVorbelegen();
+    mvSprungleisteBauen(); mvEntwurfInfoZeigen(); mvAutosaveAnmelden(); }, 50);   // A493, A545
 }
 
 // ── Live-UI-Helfer ──
@@ -33103,6 +33175,8 @@ function mvSammleAusFormular(){
   D.telefon=v('mvTel')??D.telefon; D.email=v('mvMail')??D.email; D.personenzahl=v('mvPersZ')??D.personenzahl;
   D.haustiere=c('mvTiere'); D.raucher=c('mvRaucher');
   D.mieter2Name=v('mvName2')??D.mieter2Name; D.mieterWeitere=v('mvWeitere')??D.mieterWeitere;
+  D.mieter2Anrede=v('mvAnrede2')??D.mieter2Anrede; D.mieter2Gebdat=v('mvGeb2')??D.mieter2Gebdat;   // A545
+  D.mieter2Anschrift=v('mvAnschrift2')??D.mieter2Anschrift; D.mieter2Telefon=v('mvTel2')??D.mieter2Telefon; D.mieter2Email=v('mvMail2')??D.mieter2Email;
   D.etage=v('mvEtage')??D.etage; D.lage=v('mvLage')??D.lage; D.raeume=v('mvRaeume')??D.raeume;
   D.wohnflaeche=v('mvFlaeche')??D.wohnflaeche; D.schluessel=v('mvSchluessel')??D.schluessel;
   D.mitbenutzung=v('mvMitbenutzung')??D.mitbenutzung;
@@ -33193,6 +33267,7 @@ async function mvBaueRenderdaten(){
     mieter1Name: D.mieter1Name||'', mieter1Gebdat: D.mieter1Gebdat? fmtDate(D.mieter1Gebdat):'',
     mieter1Anschrift: D.mieter1Anschrift||'',
     mieter2Name: D.mieter2Name||'', mieterWeitere: D.mieterWeitere||'',
+    mieter2Gebdat: D.mieter2Gebdat? fmtDate(D.mieter2Gebdat):'', mieter2Anschrift: D.mieter2Anschrift||'',   // A545
     telefon: D.telefon||'', email: D.email||'',   // v294: bisher erfasst, aber nie gedruckt (Nutzerbefund)
     // § 1
     objektAnschrift: [obj?.name, obj?.ort].filter(Boolean).join(', '),
@@ -33323,6 +33398,7 @@ async function mvErzeugen(){
 
   // 1) Neuen Mieter-Datensatz anlegen (Status zukünftig/Entwurf)
   const mieterId = await mvLegeMieterAn(D, rd);
+  if(mieterId){ clearTimeout(window._mvAutosaveTimer); await mvEntwurfLoeschen(D._entwurfSchluessel); }   // A545: Entwurf ist jetzt beim Mieter
 
   // 2) Vertrag als druckbares Dokument beim Mieter archivieren (-> Mieterportal)
   //    Bei erneuter Erzeugung (Re-Edit) vorhandene Vertragsdokumente ersetzen.
@@ -33438,7 +33514,8 @@ async function mvLegeMieterAn(D, rd){
       vertragspartner:true, ab: beginnISO||'',
     }];
     if(D.mieter2Name && D.mieter2Name.trim()){
-      personen.push({ anrede:'', name: D.mieter2Name.trim(), vertragspartner:true, ab: beginnISO||'' });
+      personen.push({ anrede: D.mieter2Anrede||'', name: D.mieter2Name.trim(), geburtsdatum: D.mieter2Gebdat||'',   // A545
+        telefon: D.mieter2Telefon||'', email: D.mieter2Email||'', anschrift: D.mieter2Anschrift||'', vertragspartner:true, ab: beginnISO||'' });
     }
 
     const nachname = (typeof hauptmieterNachnamen==='function')
@@ -37751,6 +37828,1388 @@ registerActions({ aufHeuteUmschalten, heuteAbhaken, heuteNeu, heuteUebernehmenMo
   modalStartseiteAnpassen, dashKonfSchieben, dashKonfSichtbar, dashKonfStandard, dashKonfUebernehmen });
 
 /* ═══════════════════════════════════════════════════════════
+   A541 (11.12.2026): Regelmäßige Punkte für die Tagesliste „Heute“
+   Eine Regel (monatlich am Tag X, wöchentlich am Wochentag, jährlich am Tag.Monat) legt am Stichtag ein NORMALES To Do an,
+   das gleich auf der Tagesliste steht (Feld heute). Feste ID je Regel und Stichtag (tl_<regel>_<JJJJ-MM-TT>):
+   mehrere Geräte erzeugen dasselbe To Do nur einmal; ein gelöschtes To Do kommt nicht wieder (Grabstein).
+   Fällt der Stichtag aufs Wochenende: Freitag davor (Standard), Montag danach oder am Tag selbst.
+   Nicht Erledigtes bleibt wie jeder Tageslisten-Punkt an den Folgetagen drauf.
+   Regeln liegen in settings 'tl_regeln' (für alle Benutzer, über den Abgleich verteilt).
+   ═══════════════════════════════════════════════════════════ */
+const TL_REGELN_ID = 'tl_regeln';
+const TL_RUECKBLICK_TAGE = 40;   // verpasste Stichtage (App länger nicht offen) höchstens so weit zurück nachholen
+const TL_WOCHENTAGE = ['', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
+const TL_MONATE = ['', 'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const TL_WOCHENENDE = { vor: 'Freitag davor', nach: 'Montag danach', tag: 'am Tag selbst' };
+
+/* Vorschlag beim ersten Start: Mieten einziehen + je Haus Heizkosten anfordern, NK-Abrechnung erstellen, Fristwarnung.
+   Abrechnungszeiträume laut letzter Abrechnungen: Ruhrtal 01.11.–31.10., Mindener 01.07.–30.06., Krefeld Kalenderjahr,
+   Kyffhäuser 01.02.–31.01. Frist: § 556 Abs. 3 Satz 2 BGB – zwölf Monate nach Ende des Abrechnungszeitraums. */
+function tlRegelnVorschlag(ab){
+  const r = (id, titel, objektId, tag, monat, prio) => ({ id, titel, objektId, rhythmus: monat ? 'jahr' : 'monat', tag, monat: monat || 0,
+    wochentag: 1, wochenende: 'vor', prio: prio || 'mittel', aktiv: true, ab });
+  const haus = (kurz, name, objektId, ende, tagM) => [
+    r('tl_' + kurz + '_hk', 'Heizkostenabrechnung ' + name + ' beim Ablesedienst anfordern (Zeitraum endete ' + ende + ')', objektId, 15, tagM[0]),
+    r('tl_' + kurz + '_nka', 'NK-Abrechnung ' + name + ' erstellen – liegt die Heizkostenabrechnung vor?', objektId, 15, tagM[1]),
+    r('tl_' + kurz + '_frist', 'Frist: NK-Abrechnung ' + name + ' muss in einem Monat bei allen Mietern sein (§ 556 Abs. 3 BGB)', objektId, 1, tagM[2], 'hoch')
+  ];
+  return [
+    r('tl_mieten', 'Mieten einziehen – Mieteingänge prüfen', ALLGEMEIN_ID, 15, 0, 'hoch'),
+    ...haus('rt', 'Ruhrtalstr. 41', 'ruhrt41', '31.10.', [11, 1, 10]),
+    ...haus('min', 'Mindener Str. 23/25', 'mind23', '30.06.', [7, 9, 6]),
+    ...haus('kr', 'Krefeld', 'inr181', '31.12.', [1, 3, 12]),
+    ...haus('mg', 'Kyffhäuser 28–32', 'kyff30', '31.01.', [2, 4, 1])
+  ];
+}
+
+async function tlRegelnLaden(){
+  try{
+    const rec = await idbGet('settings', TL_REGELN_ID);
+    if(rec && Array.isArray(rec.value)) return rec.value;
+  }catch(_){}
+  return null;   // noch nie gespeichert
+}
+async function tlRegelnSpeichern(liste){
+  await idbPut('settings', { id: TL_REGELN_ID, value: liste, geaendert: nowIso() });
+  try{ syncSoon(); }catch(_){}
+}
+
+/* Stichtag einer Regel für einen Monat (monatlich/jährlich) – Tag 31 im kurzen Monat = Monatsletzter. */
+function tlTagImMonat(jahr, monat, tag){
+  const letzter = new Date(jahr, monat, 0).getDate();
+  return new Date(jahr, monat - 1, Math.min(Math.max(1, tag), letzter));
+}
+function tlWochenende(d, art){
+  const w = d.getDay(), x = new Date(d);
+  if(art === 'tag' || (w !== 0 && w !== 6)) return x;
+  if(art === 'nach') x.setDate(x.getDate() + (w === 6 ? 2 : 1));
+  else x.setDate(x.getDate() - (w === 6 ? 1 : 2));
+  return x;
+}
+/* Alle Stichtage (eigentlicher Termin → Tag des Erscheinens) im Fenster [von, bis], als JJJJ-MM-TT. */
+function tlTermine(regel, von, bis){
+  const out = [];
+  const vonD = new Date(von + 'T12:00:00'), bisD = new Date(bis + 'T12:00:00');
+  const push = (termin) => {
+    termin.setHours(12, 0, 0, 0);
+    const zeigen = regel.rhythmus === 'woche' ? new Date(termin) : tlWochenende(termin, regel.wochenende || 'vor');   // A542: wöchentlich ohne Verschiebung
+    const z = ymd(zeigen);
+    if(z >= von && z <= bis) out.push({ termin: ymd(termin), zeigen: z });
+  };
+  if(regel.rhythmus === 'woche'){
+    const d = new Date(vonD); d.setDate(d.getDate() - 3);
+    for(; d <= new Date(bisD.getTime() + 3 * 86400000); d.setDate(d.getDate() + 1)){
+      if((d.getDay() || 7) === Number(regel.wochentag || 1)) push(new Date(d));
+    }
+  } else {
+    for(let j = vonD.getFullYear() - 1; j <= bisD.getFullYear() + 1; j++){
+      const monate = regel.rhythmus === 'jahr' ? [Number(regel.monat) || 1] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+      for(const m of monate) push(tlTagImMonat(j, m, Number(regel.tag) || 1));
+    }
+  }
+  return out;
+}
+
+let _tlLaeuft = false;
+async function tlRegelnAusfuehren(){
+  if(_tlLaeuft || !CU || !istVerwalter()) return 0;   // nur Verwalter/Eigentümer – Hausmeister sehen „Mieten einziehen“ nicht
+  _tlLaeuft = true;
+  try{
+    let regeln = await tlRegelnLaden();
+    if(regeln === null){ regeln = tlRegelnVorschlag(today()); await tlRegelnSpeichern(regeln); }
+    const heute = today();
+    const grenze = (() => { const d = new Date(); d.setDate(d.getDate() - TL_RUECKBLICK_TAGE); return ymd(d); })();
+    const grab = (((await idbGet('settings', 'tombstones').catch(() => null)) || {}).value || {}).aufgaben || {};
+    let neu = 0;
+    for(const r of regeln){
+      if(!r || !r.aktiv || !r.titel) continue;
+      const von = (r.ab && r.ab > grenze) ? r.ab : grenze;
+      for(const t of tlTermine(r, von, heute)){
+        const id = 'tl_' + r.id.replace(/^tl_/, '') + '_' + t.termin;
+        if(grab[id]) continue;
+        if(await idbGet('aufgaben', id).catch(() => null)) continue;
+        await idbPut('aufgaben', {
+          id, objektId: (r.objektId && (istAllgemein(r.objektId) || getObj(r.objektId))) ? r.objektId : ALLGEMEIN_ID,
+          mieterId: null, weNr: '', titel: String(r.titel).slice(0, 200), prio: r.prio || 'mittel',
+          datum: t.termin, heute: heute,
+          beschreibung: 'Regelmäßiger Punkt der Tagesliste (' + tlRhythmusText(r) + '). Einstellungen → Allgemein → Regelmäßige Punkte.',
+          status: 'offen', erstellt: now(), ersteller: 'System (Tagesliste)', erstellerId: 'system',
+          tlRegel: r.id, geaendert: nowIso()
+        });
+        neu++;
+      }
+    }
+    if(neu){ try{ syncSoon(); }catch(_){} }
+    return neu;
+  } finally { _tlLaeuft = false; }
+}
+
+function tlRhythmusText(r){
+  const we = r.wochenende && r.wochenende !== 'vor' ? ', Wochenende: ' + TL_WOCHENENDE[r.wochenende] : '';
+  if(r.rhythmus === 'woche') return 'jeden ' + TL_WOCHENTAGE[Number(r.wochentag) || 1];
+  if(r.rhythmus === 'jahr') return 'jährlich am ' + (Number(r.tag) || 1) + '. ' + TL_MONATE[Number(r.monat) || 1] + we;
+  return 'monatlich am ' + (Number(r.tag) || 1) + '.' + we;
+}
+
+/* ---------- Einstellungen ---------- */
+async function modalTlRegeln(){
+  let regeln = await tlRegelnLaden();
+  if(regeln === null) regeln = tlRegelnVorschlag(today());
+  window._tlRegelnEdit = JSON.parse(JSON.stringify(regeln));
+  showModal(`<div class="m-title"><i class="ti ti-calendar-repeat"></i> Regelmäßige Punkte</div>
+    <div style="font-size:12px;color:var(--ink-40);margin-bottom:8px;line-height:1.5">Am Stichtag kommt der Punkt als normales To Do auf die Tagesliste „Heute“.
+      Fällt der Tag aufs Wochenende, standardmäßig am Freitag davor. Gilt für alle Benutzer.</div>
+    <div id="tlRegelListe"></div>
+    <button class="btn ghost btn-full" style="margin-top:8px" data-action-click="tlRegelBearbeiten" data-arg=""><i class="ti ti-plus"></i> Neuer Punkt</button>
+    <div class="m-actions">
+      <button class="btn ghost" data-action-click="closeModal">Abbrechen</button>
+      <button class="btn" data-action-click="tlRegelnUebernehmen"><i class="ti ti-device-floppy"></i> Speichern</button>
+    </div>`);
+  tlRegelListeZeichnen();
+}
+function tlRegelListeZeichnen(){
+  const box = document.getElementById('tlRegelListe'), l = window._tlRegelnEdit;
+  if(!box || !l) return;
+  if(!l.length){ box.innerHTML = '<div style="font-size:13px;color:var(--ink-40);padding:8px 0">Noch keine regelmäßigen Punkte.</div>'; return; }
+  box.innerHTML = l.map(r => {
+    const o = istAllgemein(r.objektId) ? 'Allgemein' : (getObj(r.objektId)?.name || 'Allgemein');
+    return `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--ink-10)">
+      <input type="checkbox" ${r.aktiv ? 'checked' : ''} data-action-change="tlRegelAktiv" data-arg="${escAttr(r.id)}" aria-label="${escAttr(r.titel)} aktiv" style="width:18px;height:18px;flex-shrink:0">
+      <div style="flex:1;min-width:0">
+        <div style="font-size:13px;overflow-wrap:anywhere;${r.aktiv ? '' : 'color:var(--ink-40)'}">${esc(r.titel)}</div>
+        <div style="font-size:11px;color:var(--ink-40)">${esc(tlRhythmusText(r))} · ${esc(o)}${r.prio === 'hoch' ? ' · hoch' : ''}</div>
+      </div>
+      <button class="btn btn-sm" data-action-click="tlRegelBearbeiten" data-arg="${escAttr(r.id)}" aria-label="Bearbeiten"><i class="ti ti-pencil"></i></button>
+      <button class="btn btn-sm" data-action-click="tlRegelLoeschen" data-arg="${escAttr(r.id)}" aria-label="Löschen"><i class="ti ti-trash"></i></button>
+    </div>`;
+  }).join('');
+}
+function tlRegelAktiv(id){
+  const r = (window._tlRegelnEdit || []).find(x => x.id === id);
+  if(r){ r.aktiv = !!this.checked; tlRegelListeZeichnen(); }
+}
+function tlRegelLoeschen(id){
+  const l = window._tlRegelnEdit || [], r = l.find(x => x.id === id);
+  if(!r || !confirm('„' + r.titel + '“ entfernen?\n\nBereits angelegte To Dos bleiben erhalten.')) return;
+  window._tlRegelnEdit = l.filter(x => x.id !== id);
+  tlRegelListeZeichnen();
+}
+async function tlRegelBearbeiten(id){
+  const r = (window._tlRegelnEdit || []).find(x => x.id === id)
+    || { id: '', titel: '', objektId: ALLGEMEIN_ID, rhythmus: 'monat', tag: 15, monat: 1, wochentag: 1, wochenende: 'vor', prio: 'mittel', aktiv: true };
+  const objekte = (await getMyObjekte()).slice().sort((a, b) => (a.nr || 0) - (b.nr || 0));
+  const opt = (werte, aktuell) => werte.map(([v, t]) => `<option value="${escAttr(v)}" ${String(v) === String(aktuell) ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const box = document.getElementById('tlRegelListe'); if(!box) return;
+  box.innerHTML = `<div style="border:1px solid var(--ink-10);border-radius:10px;padding:10px">
+    <input type="hidden" id="tlrId" value="${escAttr(r.id)}">
+    <div class="f"><label for="tlrTitel">Was ist zu tun?</label><input type="text" id="tlrTitel" maxlength="200" value="${escAttr(r.titel)}" placeholder="z. B. Mieten einziehen"></div>
+    <div class="f"><label for="tlrObjekt">Objekt</label><select id="tlrObjekt">${opt([[ALLGEMEIN_ID, 'Allgemein'], ...objekte.map(o => [o.id, o.name])], r.objektId)}</select></div>
+    <div class="f"><label for="tlrRhythmus">Wie oft?</label><select id="tlrRhythmus" data-action-change="tlRegelFormular">${opt([['monat', 'monatlich'], ['woche', 'wöchentlich'], ['jahr', 'jährlich']], r.rhythmus)}</select></div>
+    <div class="f" id="tlrTagBox"><label for="tlrTag">Am Tag</label><input type="number" id="tlrTag" min="1" max="31" value="${escAttr(r.tag || 15)}"></div>
+    <div class="f" id="tlrMonatBox"><label for="tlrMonat">Im Monat</label><select id="tlrMonat">${opt(TL_MONATE.slice(1).map((m, i) => [i + 1, m]), r.monat || 1)}</select></div>
+    <div class="f" id="tlrWochentagBox"><label for="tlrWochentag">Am Wochentag</label><select id="tlrWochentag">${opt(TL_WOCHENTAGE.slice(1).map((m, i) => [i + 1, m]), r.wochentag || 1)}</select></div>
+    <div class="f" id="tlrWeBox"><label for="tlrWochenende">Fällt der Tag aufs Wochenende</label><select id="tlrWochenende">${opt(Object.entries(TL_WOCHENENDE), r.wochenende || 'vor')}</select></div>
+    <div class="f"><label for="tlrPrio">Priorität</label><select id="tlrPrio">${opt([['hoch', 'hoch'], ['mittel', 'mittel'], ['niedrig', 'niedrig']], r.prio || 'mittel')}</select></div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="btn ghost" style="flex:1" data-action-click="tlRegelListeZeichnen">Zurück</button>
+      <button class="btn" style="flex:1" data-action-click="tlRegelFormularUebernehmen"><i class="ti ti-check"></i> Übernehmen</button>
+    </div></div>`;
+  tlRegelFormular();
+}
+function tlRegelFormular(){
+  const rh = document.getElementById('tlrRhythmus')?.value || 'monat';
+  const zeig = (id, an) => { const e = document.getElementById(id); if(e) e.style.display = an ? '' : 'none'; };
+  zeig('tlrTagBox', rh !== 'woche'); zeig('tlrMonatBox', rh === 'jahr'); zeig('tlrWochentagBox', rh === 'woche'); zeig('tlrWeBox', rh !== 'woche');
+}
+function tlRegelFormularUebernehmen(){
+  const wert = id => document.getElementById(id)?.value ?? '';
+  const titel = wert('tlrTitel').trim();
+  if(!titel){ toast('Bitte angeben, was zu tun ist.'); return; }
+  const tag = parseInt(wert('tlrTag'), 10);
+  const rh = wert('tlrRhythmus');
+  if(rh !== 'woche' && !(tag >= 1 && tag <= 31)){ toast('Tag bitte zwischen 1 und 31.'); return; }
+  const l = window._tlRegelnEdit = window._tlRegelnEdit || [];
+  const alt = l.find(x => x.id === wert('tlrId'));
+  const r = Object.assign(alt || { id: 'tl_' + uid(), aktiv: true, ab: today() }, {
+    titel: titel.slice(0, 200), objektId: wert('tlrObjekt') || ALLGEMEIN_ID, rhythmus: rh,
+    tag: rh === 'woche' ? 1 : tag, monat: parseInt(wert('tlrMonat'), 10) || 1, wochentag: parseInt(wert('tlrWochentag'), 10) || 1,
+    wochenende: wert('tlrWochenende') || 'vor', prio: wert('tlrPrio') || 'mittel'
+  });
+  if(alt){ r.ab = today(); }   // geänderter Rhythmus: keine Stichtage aus der Vergangenheit nachholen
+  else l.push(r);
+  tlRegelListeZeichnen();
+}
+async function tlRegelnUebernehmen(){
+  if(document.getElementById('tlrTitel')){ toast('Bitte den geöffneten Punkt erst übernehmen oder „Zurück“.'); return; }
+  try{
+    await tlRegelnSpeichern(window._tlRegelnEdit || []);
+    closeModal();
+    const neu = await tlRegelnAusfuehren();
+    toast('Regelmäßige Punkte gespeichert ✓' + (neu ? ' – ' + neu + ' heute auf die Tagesliste' : ''));
+    await dashAktualisieren();
+    try{ await refreshAufgaben(); }catch(_){}
+  }catch(e){ console.warn('tlRegelnUebernehmen:', e); toast('Speichern fehlgeschlagen.'); }
+}
+
+registerActions({ modalTlRegeln, tlRegelAktiv, tlRegelLoeschen, tlRegelBearbeiten, tlRegelFormular, tlRegelFormularUebernehmen,
+  tlRegelListeZeichnen, tlRegelnUebernehmen });
+
+/* ═══════════════════════════════════════════════════════════
+   A542 (12.12.2026): Anmeldung mit Fingerabdruck / Gesichtserkennung / Windows Hello (WebAuthn)
+   - Je Gerät und Benutzer einrichtbar (Einstellungen → Allgemein). Der Schlüssel liegt im Gerät,
+     der Fingerabdruck verlässt es nie. In der App liegen nur Kennung und öffentlicher Schlüssel (localStorage,
+     wird NICHT synchronisiert).
+   - Die App prüft die Signatur selbst (ES256/RS256) gegen eine frische Zufalls-Challenge, Herkunft und
+     das UV-Flag (Nutzer verifiziert). Ohne Server ist das die stärkste mögliche Prüfung.
+   - Wird die PIN geändert oder neu gesetzt, erlischt die Fingerabdruck-Anmeldung (PIN-Marke).
+   - Gerätebindung und Fehlversuchssperre gelten wie bei der PIN. Die PIN bleibt immer als Ersatz.
+   ═══════════════════════════════════════════════════════════ */
+const FP_PREFIX = 'fpLogin_';
+const FP_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-3px"><path d="M18.9 7a8 8 0 0 1 1.1 5v1a6 6 0 0 0 .8 3"/><path d="M8 11a4 4 0 0 1 8 0v1a10.05 10.05 0 0 0 2 6"/><path d="M12 11v2a14 14 0 0 0 2.5 8"/><path d="M8 15a18 18 0 0 0 1.8 6"/><path d="M4.9 19a22 22 0 0 1-.9-7v-1a8 8 0 0 1 12-6.95"/></svg>';
+
+function fpB64u(buf){
+  const b = new Uint8Array(buf); let s = '';
+  for(let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function fpVonB64u(str){
+  const s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(s + '==='.slice((s.length + 3) % 4));
+  const out = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function fpPinMarke(user){
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(user && user.pinSalt || '') + '|' + String(user && user.pinHash || '')));
+  return fpB64u(d).slice(0, 22);
+}
+function fpEintrag(uid){
+  try{ const r = JSON.parse(localStorage.getItem(FP_PREFIX + uid) || 'null'); return (r && r.credId && r.spki) ? r : null; }catch(_){ return null; }
+}
+function fpEintragLoeschen(uid){ try{ localStorage.removeItem(FP_PREFIX + uid); }catch(_){} }
+function fpTechnikDa(){ return !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext); }
+async function fpGeraetKann(){
+  if(!fpTechnikDa()) return false;
+  try{ return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); }catch(_){ return false; }
+}
+
+/* DER-Signatur (ECDSA) → r||s je 32 Byte, wie WebCrypto sie erwartet. */
+function fpDerZuRaw(der){
+  let i = 2; if(der[1] & 0x80) i = 2 + (der[1] & 0x7f);
+  const teil = () => { if(der[i++] !== 0x02) throw new Error('DER'); const len = der[i++]; let v = der.slice(i, i + len); i += len;
+    while(v.length > 32 && v[0] === 0) v = v.slice(1); const o = new Uint8Array(32); o.set(v, 32 - v.length); return o; };
+  const r = teil(), s = teil(); const raw = new Uint8Array(64); raw.set(r, 0); raw.set(s, 32); return raw;
+}
+async function fpSignaturPruefen(eintrag, authData, clientDataJSON, signatur){
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataJSON));
+  const daten = new Uint8Array(authData.byteLength + hash.length);
+  daten.set(new Uint8Array(authData), 0); daten.set(hash, authData.byteLength);
+  const spki = fpVonB64u(eintrag.spki);
+  if(Number(eintrag.alg) === -257){
+    const key = await crypto.subtle.importKey('spki', spki, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+    return crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, signatur, daten);
+  }
+  const key = await crypto.subtle.importKey('spki', spki, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, fpDerZuRaw(new Uint8Array(signatur)), daten);
+}
+async function fpAntwortPruefen(eintrag, cred, challenge){
+  const r = cred.response;
+  const client = JSON.parse(new TextDecoder().decode(r.clientDataJSON));
+  if(client.type !== 'webauthn.get') return 'Falscher Antworttyp.';
+  if(client.challenge !== fpB64u(challenge)) return 'Challenge passt nicht.';
+  if(client.origin !== location.origin) return 'Herkunft passt nicht.';
+  const auth = new Uint8Array(r.authenticatorData);
+  const rpHash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(location.hostname)));
+  for(let i = 0; i < 32; i++) if(auth[i] !== rpHash[i]) return 'Falsche Seite.';
+  if(!(auth[32] & 0x01) || !(auth[32] & 0x04)) return 'Fingerabdruck nicht bestätigt.';
+  if(!(await fpSignaturPruefen(eintrag, r.authenticatorData, r.clientDataJSON, r.signature))) return 'Signatur ungültig.';
+  return '';
+}
+
+/* ---------- Anmeldemaske ---------- */
+async function fpKnopfAktualisieren(){
+  const box = document.getElementById('fpLoginBox'); if(!box) return;
+  const uid = document.getElementById('loginUserSel')?.value || '';
+  const e = uid ? fpEintrag(uid) : null;
+  box.style.display = (e && fpTechnikDa()) ? '' : 'none';
+}
+async function fpAnmelden(){
+  const uid = document.getElementById('loginUserSel')?.value || '';
+  if(!uid){ showLoginErr('Bitte Benutzer wählen'); return; }
+  const sperre = anmeldeSperreStatus(uid);
+  if(sperre.gesperrt){ showLoginErr('Zu viele Fehlversuche. Erneut möglich in ' + fmtSperrDauer(sperre.restSek) + '.'); return; }
+  const eintrag = fpEintrag(uid);
+  if(!eintrag){ showLoginErr('Fingerabdruck ist für diesen Benutzer auf diesem Gerät nicht eingerichtet.'); fpKnopfAktualisieren(); return; }
+  const user = await idbGet('users', uid);
+  if(!user || user.aktiv === false){ showLoginErr('Benutzer nicht verfügbar.'); return; }
+  if(!bindungErlaubt(user)){ showLoginErr('Dieses Gerät ist fest an ' + (GERAET_BINDUNG?.name || 'einen anderen Benutzer') + ' gebunden.'); return; }
+  if(!user.pinHash || !user.pinSalt || (await fpPinMarke(user)) !== eintrag.pinMarke){
+    fpEintragLoeschen(uid); fpKnopfAktualisieren();
+    showLoginErr('Die PIN wurde geändert – bitte mit PIN anmelden und den Fingerabdruck neu einrichten.');
+    return;
+  }
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  let cred;
+  try{
+    cred = await navigator.credentials.get({ publicKey: { challenge, rpId: location.hostname, timeout: 60000, userVerification: 'required',
+      allowCredentials: [{ type: 'public-key', id: fpVonB64u(eintrag.credId), transports: ['internal'] }] } });
+  }catch(e){
+    showLoginErr(e && e.name === 'NotAllowedError' ? 'Abgebrochen – bitte erneut oder mit PIN.' : 'Fingerabdruck nicht möglich – bitte PIN verwenden.');
+    return;
+  }
+  let fehler = 'Keine Antwort.';
+  try{ if(cred) fehler = await fpAntwortPruefen(eintrag, cred, challenge); }catch(e){ fehler = 'Prüfung fehlgeschlagen.'; console.warn('fpAnmelden:', e && e.message); }
+  if(fehler){
+    const wartezeit = fehlversuchZaehlen(uid);
+    showLoginErr('Anmeldung abgelehnt: ' + fehler + (wartezeit ? ' Nächster Versuch in ' + fmtSperrDauer(wartezeit) + '.' : ''));
+    return;
+  }
+  await loginAbschliessen(user, uid);
+}
+
+/* ---------- Einstellungen ---------- */
+async function fpEinstellungenHTML(){
+  if(!CU) return '';
+  const kann = await fpGeraetKann();
+  const e = fpEintrag(CU.id);
+  const status = !fpTechnikDa() ? 'Dieser Browser unterstützt keine Anmeldung per Fingerabdruck.'
+    : !kann ? 'Auf diesem Gerät ist kein Fingerabdruck, keine Gesichtserkennung und kein Windows Hello eingerichtet.'
+    : e ? 'Eingerichtet am ' + esc(datumDeTT(new Date(e.seit))) + '. Auf dem Anmeldebildschirm erscheint der Knopf „Mit Fingerabdruck“.'
+    : 'Noch nicht eingerichtet. Danach meldest du dich auf diesem Gerät per Fingerabdruck an; die PIN bleibt als Ersatz.';
+  return `<p style="font-size:13px;color:var(--ink-40);margin-bottom:12px;line-height:1.6">${status}</p>`
+    + (kann && !e ? `<button class="btn btn-primary btn-full" data-action-click="fpEinrichten">${FP_SVG} Fingerabdruck einrichten</button>` : '')
+    + (e ? `<button class="btn btn-full" data-action-click="fpEntfernen"><i class="ti ti-trash"></i> Für dieses Gerät entfernen</button>` : '');
+}
+async function fpEinstellungenZeichnen(){
+  const box = document.getElementById('fpEinstBox'); if(box) box.innerHTML = await fpEinstellungenHTML();
+}
+async function fpEinrichten(){
+  if(!CU) return;
+  if(!(await fpGeraetKann())){ toast('Auf diesem Gerät ist keine Fingerabdruck-Anmeldung verfügbar.'); return; }
+  const user = await idbGet('users', CU.id);
+  if(!user || !user.pinHash){ toast('Bitte zuerst eine PIN setzen.'); return; }
+  try{
+    const cred = await navigator.credentials.create({ publicKey: {
+      rp: { name: 'Nadig Pfau Immobilienverwaltung', id: location.hostname },
+      user: { id: new TextEncoder().encode(String(user.id)).slice(0, 64), name: String(user.name || user.id), displayName: String(user.name || user.id) },
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
+      timeout: 60000, attestation: 'none' } });
+    const r = cred && cred.response;
+    const spki = r && typeof r.getPublicKey === 'function' ? r.getPublicKey() : null;
+    const alg = r && typeof r.getPublicKeyAlgorithm === 'function' ? r.getPublicKeyAlgorithm() : null;
+    if(!spki || (alg !== -7 && alg !== -257)){ toast('Dieses Gerät liefert keinen passenden Schlüssel – bitte Browser aktualisieren.'); return; }
+    localStorage.setItem(FP_PREFIX + user.id, JSON.stringify({ credId: fpB64u(cred.rawId), spki: fpB64u(spki), alg,
+      pinMarke: await fpPinMarke(user), seit: Date.now() }));
+    toast('Fingerabdruck eingerichtet ✓');
+  }catch(e){
+    toast(e && e.name === 'NotAllowedError' ? 'Abgebrochen.' : 'Einrichten nicht möglich.');
+    console.warn('fpEinrichten:', e && e.name);
+  }
+  await fpEinstellungenZeichnen();
+}
+async function fpEntfernen(){
+  if(!CU) return;
+  fpEintragLoeschen(CU.id);
+  toast('Fingerabdruck-Anmeldung auf diesem Gerät entfernt.');
+  await fpEinstellungenZeichnen();
+}
+
+registerActions({ fpAnmelden, fpEinrichten, fpEntfernen });
+
+/* ═══════════════════════════════════════════════════════════
+   A543 (12.12.2026): Alltag über Claude (Backend B38)
+   1. Spiegel: „erledigt“ (To Dos und Mängel der letzten 14 Tage), „wichtig“ (markierte Mails des App-Postfachs),
+      „tlRegeln“ (regelmäßige Punkte der Tagesliste, A541). Keine Mieternamen, keine Mailinhalte.
+   2. Claude-Aufträge (nur mit ?alltag=1): 'pe_wichtig' setzt/entfernt die Markierung „Wichtig“ wie der Knopf im Posteingang,
+      'tl_regel' legt einen regelmäßigen Punkt an, ändert oder löscht ihn (settings 'tl_regeln').
+   ═══════════════════════════════════════════════════════════ */
+const ALLTAG_ERLEDIGT_TAGE = 14;
+
+/* Erledigt-Datum eines To Dos/Mangels als JJJJ-MM-TT (+ Uhrzeit, wenn bekannt). */
+function alltagErledigtAm(x){
+  if(x.erledigtZeit){
+    const d = new Date(x.erledigtZeit);
+    if(!isNaN(d)) return { am: ymd(d), uhr: String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') };
+  }
+  const s = String(x.erledigtAm || '').trim();
+  if(/^\d{4}-\d{2}-\d{2}/.test(s)) return { am: s.slice(0, 10), uhr: '' };
+  const m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+  if(m) return { am: m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0'), uhr: '' };
+  return null;
+}
+
+async function alltagSpiegel(privat, name, kurz){
+  const grenze = (() => { const d = new Date(); d.setDate(d.getDate() - ALLTAG_ERLEDIGT_TAGE); return ymd(d); })();
+  const erledigt = [];
+  const nimm = (x, art) => {
+    if(privat.has(x.objektId)) return;
+    const e = alltagErledigtAm(x);
+    if(!e || e.am < grenze) return;
+    erledigt.push({ id: x.id, art, titel: kurz(x.titel, 200), objekt: x.objektId ? name(x.objektId) : '', we: String(x.weNr || ''),
+      am: e.am, uhr: e.uhr, von: kurz(x.erledigtVon, 80), heute: !!(x.heute && art === 'todo') });
+  };
+  for(const a of await idbGetAll('aufgaben').catch(() => [])) if(a && a.status === 'erledigt') nimm(a, 'todo');
+  for(const m of await idbGetAll('maengel').catch(() => [])) if(m && (m.status === 'behoben' || m.status === 'erledigt')) nimm(m, 'mangel');
+  erledigt.sort((x, y) => (y.am + y.uhr).localeCompare(x.am + x.uhr));
+
+  const roh = ((await idbGet('settings', PE_WICHTIG).catch(() => null)) || {}).value || {};
+  const wichtig = Object.keys(roh).filter(k => k.startsWith('mail:')).map(k => ({ k, v: roh[k] }))
+    .filter(x => x.v && !(typeof x.v === 'object' && x.v.aus))
+    .map(x => ({ id: x.k.slice(5), am: peZeit(x.v), von: (typeof x.v === 'object' && x.v.von) || '' }))
+    .sort((a, b) => String(b.am).localeCompare(String(a.am))).slice(0, 500);
+
+  const regeln = (await tlRegelnLaden()) || [];
+  const tlRegeln = regeln.filter(r => r && r.id).map(r => ({ id: r.id, titel: kurz(r.titel, 200),
+    objekt: istAllgemein(r.objektId) ? 'Allgemein' : (getObj(r.objektId)?.name || 'Allgemein'), rhythmus: r.rhythmus || 'monat',
+    tag: Number(r.tag) || 1, monat: Number(r.monat) || 0, wochentag: Number(r.wochentag) || 1, wochenende: r.wochenende || 'vor',
+    prio: r.prio || 'mittel', aktiv: r.aktiv !== false, ab: /^\d{4}-\d{2}-\d{2}$/.test(r.ab || '') ? r.ab : '' })).slice(0, 100);
+  return { erledigt: erledigt.slice(0, 400), wichtig, tlRegeln };
+}
+
+/* Auftrag 'pe_wichtig': { daten: { ids:[…], wichtig:'ja'|'nein' } } */
+async function eingangPeWichtig(e){
+  const d = e.daten || {};
+  const ids = (Array.isArray(d.ids) ? d.ids : []).map(String).filter(id => /^[A-Za-z0-9_.:-]{6,100}$/.test(id)).slice(0, 30);
+  if(!ids.length) return { ok: false, text: 'nicht ausgeführt: keine gültige Mail-ID' };
+  const an = d.wichtig !== 'nein';
+  await peLaden(true);
+  const jetzt = nowIso();
+  _peWichtig = await peSchreiben(PE_WICHTIG, w => ids.forEach(id => {
+    w['mail:' + id] = an ? { am: jetzt, von: 'Claude' } : { am: jetzt, von: 'Claude', aus: true };
+  }));
+  /* Offener Posteingang: Markierung sofort zeigen (wie peWichtigUmschalten). */
+  try{
+    const keys = new Set(ids.map(id => 'mail:' + id));
+    document.querySelectorAll('[data-pe-pill]').forEach(p => { if(keys.has(p.getAttribute('data-pe-pill'))) p.hidden = !an; });
+    document.querySelectorAll('[data-action-click="peWichtigUmschalten"]').forEach(b => {
+      if(b.getAttribute('data-arg') === 'mail' && ids.includes(b.getAttribute('data-arg2'))){
+        b.classList.toggle('pe-an', an); b.innerHTML = '<i class="ti ti-urgent"></i> ' + (an ? 'Wichtig ✓' : 'Wichtig');
+        const karte = b.closest ? b.closest('.pe-karte') : null; if(karte) karte.classList.toggle('pe-wichtig', an);
+      }
+    });
+  }catch(_){}
+  return { ok: true, text: (an ? 'als wichtig markiert: ' : 'Markierung entfernt: ') + ids.length + ' Mail' + (ids.length === 1 ? '' : 's') };
+}
+
+/* Auftrag 'tl_regel': { daten: { aktion:'setzen'|'loeschen', id, regel:{…} } } */
+async function eingangTlRegel(e){
+  const d = e.daten || {};
+  let regeln = await tlRegelnLaden();
+  if(regeln === null) regeln = tlRegelnVorschlag(today());
+  if(d.aktion === 'loeschen'){
+    const r = regeln.find(x => x.id === d.id);
+    if(!r) return { ok: false, text: 'nicht ausgeführt: regelmäßiger Punkt nicht (mehr) vorhanden' };
+    await tlRegelnSpeichern(regeln.filter(x => x.id !== d.id));
+    return { ok: true, text: 'regelmäßiger Punkt gelöscht: „' + r.titel + '“' };
+  }
+  if(d.aktion !== 'setzen' || !d.regel || typeof d.regel !== 'object') return { ok: false, text: 'nicht ausgeführt: unbekannter Auftrag' };
+  const n = d.regel, z = {};
+  if(n.titel) z.titel = String(n.titel).slice(0, 200);
+  if(['monat', 'woche', 'jahr'].includes(n.rhythmus)) z.rhythmus = n.rhythmus;
+  const ganz = (v, a, b) => { const x = Number(v); return Number.isInteger(x) && x >= a && x <= b ? x : undefined; };
+  if(ganz(n.tag, 1, 31) !== undefined) z.tag = ganz(n.tag, 1, 31);
+  if(ganz(n.monat, 1, 12) !== undefined) z.monat = ganz(n.monat, 1, 12);
+  if(ganz(n.wochentag, 1, 7) !== undefined) z.wochentag = ganz(n.wochentag, 1, 7);
+  if(TL_WOCHENENDE[n.wochenende]) z.wochenende = n.wochenende;
+  if(['hoch', 'mittel', 'niedrig'].includes(n.prio)) z.prio = n.prio;
+  if(typeof n.aktiv === 'boolean') z.aktiv = n.aktiv;
+  let hinweis = '';
+  if(n.objekt){
+    if(/^allgemein$/i.test(String(n.objekt).trim())) z.objektId = ALLGEMEIN_ID;
+    else { const o = eingangObjektFinden(n.objekt); if(o) z.objektId = o.id; else { z.objektId = ALLGEMEIN_ID; hinweis = ' (Objekt „' + n.objekt + '“ unbekannt – Allgemein)'; } }
+  }
+  if(d.id){
+    const r = regeln.find(x => x.id === d.id);
+    if(!r) return { ok: false, text: 'nicht ausgeführt: regelmäßiger Punkt nicht (mehr) vorhanden' };
+    const stichtag = ['rhythmus', 'tag', 'monat', 'wochentag', 'wochenende'].some(k => k in z && z[k] !== r[k]);
+    Object.assign(r, z);
+    if(stichtag || (z.aktiv === true)) r.ab = today();   // keine Stichtage aus der Vergangenheit nachholen
+    await tlRegelnSpeichern(regeln);
+    return { ok: true, text: 'regelmäßiger Punkt geändert: „' + r.titel + '“ – ' + tlRhythmusText(r) + hinweis };
+  }
+  if(!z.titel || !z.rhythmus) return { ok: false, text: 'nicht ausgeführt: Titel oder Rhythmus fehlt' };
+  const r = Object.assign({ id: 'tl_' + uid(), objektId: ALLGEMEIN_ID, tag: 1, monat: 1, wochentag: 1, wochenende: 'vor', prio: 'mittel', aktiv: true, ab: today() }, z);
+  regeln.push(r);
+  await tlRegelnSpeichern(regeln);
+  return { ok: true, text: 'regelmäßiger Punkt angelegt: „' + r.titel + '“ – ' + tlRhythmusText(r) + hinweis };
+}
+
+/* ═══════════════════════════════════════════════════════════
+   A544 (14.12.2026): Bewerbervergleich je Wohnung
+   Alle Bewerber einer Wohnung als Tabelle nebeneinander: Einzug, Personen, Beruf, Einkommen,
+   Mietbelastung (Gesamtmiete / Netto-Haushaltseinkommen), Haustiere, Raucher, Erklärungen aus der
+   Selbstauskunft, Besichtigung, Notiz. Aufruf aus „Interessenten“ (Knopf „Vergleichen“) und aus der
+   Neuvermietungs-Karte des Mieters. Drucken als A4 quer. Nur für Verwalter; Daten verlassen das Gerät nicht.
+   ═══════════════════════════════════════════════════════════ */
+window._bv = window._bv || { objektId:'', weNr:'', alle:false, sort:'eingang' };
+
+/* Betrag aus Freitext: „2.500 €“, „ca. 2500,50“, „2500“ → Zahl; sonst null. */
+function bvZahl(v){
+  if(typeof v === 'number') return isFinite(v) && v > 0 ? v : null;
+  const m = String(v == null ? '' : v).match(/\d[\d.\s]*(?:,\d{1,2})?/);
+  if(!m) return null;
+  const n = parseBetrag(m[0].replace(/\s/g, ''));
+  return isFinite(n) && n > 0 ? n : null;
+}
+/* Datum aus ISO-Zeit oder JJJJ-MM-TT als TT.MM.JJJJ (lokale Zeit). */
+function bvDatum(v){
+  if(!v) return '';
+  if(/^\d{4}-\d{2}-\d{2}$/.test(String(v))) return datumAnzeige(String(v));
+  const d = zeitDatum(v);
+  return (d instanceof Date && !isNaN(d)) ? datumAnzeige(ymd(d)) : String(v);
+}
+function bvEur(n){ return n == null ? '' : whNvEur(n); }
+function bvJaNein(v){
+  if(v === true) return 'ja';
+  if(v === false || v == null) return '';
+  const s = String(v).trim();
+  if(/^(nein|n|no|false|0|keine?)$/i.test(s)) return 'nein';
+  return s;
+}
+
+/* Gesamtmiete der Wohnung: neue Werte aus der Neuvermietung, sonst Miete + NK des letzten Mieters. */
+async function bvMiete(objektId, weNr){
+  try{
+    const info = await wohnungNeuvermietungInfo(objektId, weNr);
+    const w = (info && info.werte) || {};
+    const kalt = whNvZahl(w.kalt), nk = whNvZahl(w.nk);
+    if(kalt != null && nk != null) return { gesamt: kalt + nk, kalt, quelle:'Neuvermietung' };
+  }catch(_){}
+  try{
+    const ms = (await idbGetAll('mieter', 'objektId', objektId)).filter(m => m && weSchluessel(m.weNr) === weSchluessel(weNr));
+    ms.sort((a, b) => zeitWert(b.updatedAt || b.erstellt) - zeitWert(a.updatedAt || a.erstellt));
+    for(const m of ms){
+      const kalt = whNvZahl(m.miete ?? m.kaltmiete), nk = whNvZahl(m.nk ?? m.nkVorschuss);
+      if(kalt != null) return { gesamt: kalt + (nk || 0), kalt, quelle:'bisherige Miete' };
+    }
+  }catch(_){}
+  return null;
+}
+
+/* Alle Angaben eines Bewerbers in eine flache Form bringen (Interessent + Selbstauskunft). */
+function bvDaten(k, sa){
+  sa = sa || {};
+  const b = sa.basis || {}, s = sa.selbstauskunft || {}, p1 = s.person1 || {}, p2 = s.person2 || {};
+  const erw = parseInt(b.erwachsene, 10) || 0, ki = parseInt(b.kinder, 10) || 0;
+  let personen = k.personen ? String(k.personen) : '';
+  if(!personen && (erw || ki)) personen = String(erw + ki);
+  const pDetail = (erw || ki) ? `${erw} Erw.${ki ? ' + ' + ki + ' Kind' + (ki > 1 ? 'er' : '') + (b.kinderAlter ? ' (' + b.kinderAlter + ')' : '') : ''}` : '';
+  const e1 = bvZahl(p1.einkommen), e2 = bvZahl(p2.einkommen), eK = bvZahl(k.einkommen);
+  const gesamt = (e1 != null || e2 != null) ? (e1 || 0) + (e2 || 0) : eK;
+  const p2da = !!(p2 && (p2.vorname || p2.nachname || p2.einkommen || p2.beruf));
+  const job = (beruf, art) => [beruf, art].filter(Boolean).join(', ');
+  return {
+    id: k.id, name: k.name || [b.vorname, b.nachname].filter(Boolean).join(' ') || '(ohne Name)',
+    status: interessentStatusInfo(k.status, k),
+    eingang: bvDatum(k.erstellt),
+    eingangWert: zeitWert(k.erstellt),
+    einzug: datumAnzeige(k.mietbeginn || b.einzug || ''),
+    personen, pDetail,
+    beruf1: job(p1.beruf || k.beruf, p1.beschaeftigung), ag1: p1.arbeitgeber || k.arbeitgeber || '', seit1: p1.seit || k.beschaeftigtSeit || '',
+    p2: p2da ? [[p2.vorname, p2.nachname].filter(Boolean).join(' '), job(p2.beruf, p2.beschaeftigung), p2.arbeitgeber].filter(Boolean).join(' · ') : '',
+    e1, e2: p2da ? e2 : null, gesamt,
+    bisher: s.bisherigeMiete || '', vermieter: s.vermieter || '',
+    haustiere: bvJaNein(s.haustiere != null && s.haustiere !== '' ? s.haustiere : (k.haustiere ? true : '')),
+    raucher: bvJaNein(s.raucher != null && s.raucher !== '' ? s.raucher : (k.raucher ? true : '')),
+    sozial: bvJaNein(s.sozial != null && s.sozial !== '' ? s.sozial : (k.sozialleistung ? true : '')),
+    sa: !!(sa.basis || sa.selbstauskunft),
+    rueck: s.erkl_keineRueckstaende ? 'bestätigt' : (sa.selbstauskunft ? 'nicht bestätigt' : ''),
+    vollstr: s.erkl_keineVollstreckung ? 'bestätigt' : (sa.selbstauskunft ? 'nicht bestätigt' : ''),
+    besichtigung: bvDatum(k.besichtigungTermin),
+    notiz: k.notiz || '', nachricht: b.nachricht || ''
+  };
+}
+
+async function bvLaden(objektId, weNr, alle){
+  const liste = (await idbGetAll('interessenten').catch(() => [])).filter(k => k && k.objektId === objektId
+    && weSchluessel(k.weNr) === weSchluessel(weNr) && (alle ? k.status !== 'uebernommen' : interessentOffen(k)));
+  const out = [];
+  for(const k of liste) out.push(bvDaten(k, await saAuskunftZuInteressent(k).catch(() => null)));
+  return out;
+}
+
+function bvSortieren(d, sort, miete){
+  const q = x => (miete && x.gesamt) ? miete.gesamt / x.gesamt : 9;
+  if(sort === 'einkommen') d.sort((a, b) => (b.gesamt || 0) - (a.gesamt || 0));
+  else if(sort === 'belastung') d.sort((a, b) => q(a) - q(b));
+  else d.sort((a, b) => a.eingangWert - b.eingangWert);
+  return d;
+}
+
+/* Zeilen der Tabelle: [Beschriftung, Funktion → Zellinhalt (Text), Funktion → Hervorhebung]. */
+function bvZeilen(miete, maxEink){
+  const quote = x => (miete && x.gesamt) ? miete.gesamt / x.gesamt : null;
+  const ampel = q => q == null ? '' : (q <= 0.30 ? 'gut' : (q <= 0.40 ? 'mittel' : 'schlecht'));
+  return [
+    ['Status', x => x.status.label],
+    ['Bewerbung vom', x => x.eingang],
+    ['Einzug gewünscht', x => x.einzug],
+    ['Personen', x => [x.personen, x.pDetail && x.pDetail !== x.personen ? x.pDetail : ''].filter(Boolean).join(' – ')],
+    ['Beruf / Beschäftigung', x => x.beruf1],
+    ['Arbeitgeber', x => x.ag1],
+    ['beschäftigt seit', x => x.seit1],
+    ['Netto Person 1', x => bvEur(x.e1)],
+    ['Person 2', x => x.p2],
+    ['Netto Person 2', x => bvEur(x.e2)],
+    ['Netto-Haushaltseinkommen', x => bvEur(x.gesamt), x => (x.gesamt && x.gesamt === maxEink) ? 'gut' : ''],
+    ['Mietbelastung' + (miete ? ' (' + bvEur(miete.gesamt) + ' Gesamtmiete)' : ''),
+      x => { const q = quote(x); return q == null ? '' : Math.round(q * 100) + ' %'; }, x => ampel(quote(x))],
+    ['Bisherige Miete', x => x.bisher],
+    ['Derzeitiger Vermieter', x => x.vermieter],
+    ['Haustiere', x => x.haustiere, x => (x.haustiere && x.haustiere !== 'nein') ? 'mittel' : ''],
+    ['Raucher', x => x.raucher, x => (x.raucher && x.raucher !== 'nein') ? 'mittel' : ''],
+    ['Sozialleistungen (freiwillig)', x => x.sozial],
+    ['Keine Mietrückstände', x => x.rueck, x => x.rueck === 'nicht bestätigt' ? 'schlecht' : ''],
+    ['Keine Vollstreckung', x => x.vollstr, x => x.vollstr === 'nicht bestätigt' ? 'schlecht' : ''],
+    ['Selbstauskunft', x => x.sa ? 'liegt vor' : 'fehlt', x => x.sa ? '' : 'schlecht'],
+    ['Besichtigung', x => x.besichtigung],
+    ['Notiz', x => x.notiz],
+    ['Nachricht', x => x.nachricht]
+  ];
+}
+
+async function bewerberVergleichModal(objektId, weNr){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const st = window._bv;
+  if(objektId !== undefined){ st.objektId = objektId; st.weNr = String(weNr == null ? '' : weNr); }
+  const [d, miete, wt] = await Promise.all([bvLaden(st.objektId, st.weNr, st.alle), bvMiete(st.objektId, st.weNr), wohnungText(st.objektId, st.weNr)]);
+  bvSortieren(d, st.sort, miete);
+  const maxEink = Math.max(0, ...d.map(x => x.gesamt || 0)) || null;
+  const zeilen = bvZeilen(miete, maxEink);
+  const farbe = { gut:'var(--green-l,#E8F5EC)', mittel:'var(--amber-l,#FFF6E0)', schlecht:'var(--red-l,#FDECEA)' };
+  const sichtbar = zeilen.filter(z => d.some(x => z[1](x)));
+  const knopf = (wert, text) => `<button class="btn btn-sm${st.sort === wert ? ' btn-copper' : ''}" data-action-click="bvSortierenSetzen" data-arg="${wert}">${text}</button>`;
+  const th = 'position:sticky;left:0;z-index:1;background:var(--white,#fff);text-align:left;font-weight:600;padding:6px 8px;border-bottom:1px solid var(--ink-10);min-width:130px;max-width:170px;font-size:12px';
+  const td = 'padding:6px 8px;border-bottom:1px solid var(--ink-10);border-left:1px solid var(--ink-10);vertical-align:top;font-size:12px;min-width:140px;max-width:220px;overflow-wrap:anywhere';
+  let tabelle = '';
+  if(d.length){
+    tabelle = `<div style="overflow-x:auto;border:1px solid var(--ink-10);border-radius:8px;margin-top:8px"><table style="border-collapse:collapse;width:max-content;min-width:100%">
+      <thead><tr><th style="${th}">Bewerber</th>${d.map(x => `<th style="${td};text-align:left;background:var(--ink-05)">
+        <div style="font-size:13px">${esc(x.name)}</div>
+        <button class="btn btn-sm" style="margin-top:4px" onclick="modalInteressentDetail('${escJs(x.id)}')"><i class="ti ti-eye"></i> Details</button></th>`).join('')}</tr></thead>
+      <tbody>${sichtbar.map(z => `<tr><th style="${th}">${esc(z[0])}</th>${d.map(x => {
+        const wert = z[1](x), hl = z[2] ? z[2](x) : '';
+        return `<td style="${td}${hl ? ';background:' + farbe[hl] : ''}">${wert ? esc(wert) : '<span style="color:var(--ink-20,#ccc)">–</span>'}</td>`;
+      }).join('')}</tr>`).join('')}</tbody></table></div>`;
+  }
+  showModal(`
+    <div class="m-title"><i class="ti ti-columns"></i> Bewerber vergleichen</div>
+    <div style="font-size:13px;margin-bottom:6px">${esc(wt)} · ${d.length} Bewerber${miete ? ` · Gesamtmiete ${esc(bvEur(miete.gesamt))} <span style="color:var(--ink-40)">(${esc(miete.quelle)})</span>` : ''}</div>
+    <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+      <span style="font-size:12px;color:var(--ink-60)">Sortieren:</span>${knopf('eingang', 'Eingang')}${knopf('einkommen', 'Einkommen')}${miete ? knopf('belastung', 'Mietbelastung') : ''}
+      <label style="display:flex;gap:6px;align-items:center;font-size:12px;margin-left:6px"><input type="checkbox" style="width:16px;height:16px" ${st.alle ? 'checked' : ''} data-action-change="bvAlleUmschalten"> auch abgesagte</label>
+    </div>
+    ${d.length ? tabelle : '<div class="empty" style="margin-top:10px"><i class="ti ti-users"></i><p>Keine Bewerber für diese Wohnung.</p></div>'}
+    ${d.length ? `<div style="font-size:11px;color:var(--ink-40);margin-top:8px;line-height:1.5">
+      Mietbelastung = Gesamtmiete ÷ Netto-Haushaltseinkommen: grün bis 30 %, gelb bis 40 %, rot darüber. Angaben der Bewerber, nicht geprüft.
+      Nur zur Auswahl verwenden; Unterlagen abgelehnter Bewerber löschen, sobald die Wohnung vermietet ist (Art. 5 Abs. 1 lit. e DSGVO).</div>` : ''}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px">
+      ${d.length ? '<button class="btn btn-sm" data-action-click="bewerberVergleichDrucken"><i class="ti ti-printer"></i> Drucken</button>' : ''}
+      <button class="btn btn-full" data-action-click="closeModal">Schließen</button>
+    </div>`);
+}
+async function bvSortierenSetzen(wert){ window._bv.sort = wert || 'eingang'; await bewerberVergleichModal(); }
+async function bvAlleUmschalten(){ window._bv.alle = !!(this && this.checked); await bewerberVergleichModal(); }
+
+async function bewerberVergleichDrucken(){
+  const st = window._bv;
+  const [d, miete, wt] = await Promise.all([bvLaden(st.objektId, st.weNr, st.alle), bvMiete(st.objektId, st.weNr), wohnungText(st.objektId, st.weNr)]);
+  bvSortieren(d, st.sort, miete);
+  const maxEink = Math.max(0, ...d.map(x => x.gesamt || 0)) || null;
+  const zeilen = bvZeilen(miete, maxEink).filter(z => d.some(x => z[1](x)));
+  const farbe = { gut:'#E8F5EC', mittel:'#FFF6E0', schlecht:'#FDECEA' };
+  const html = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Bewerbervergleich</title><style>
+body{font-family:Arial,sans-serif;font-size:9.5pt;color:#222;padding:0}
+h2{font-size:13pt;margin:0 0 4px}.sub{color:#666;margin-bottom:8px}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:4px 5px;vertical-align:top;text-align:left}
+thead th{background:#EEF2F7}tbody th{background:#F7F7F5;width:130px;font-weight:600}
+.foot{font-size:7.5pt;color:#888;margin-top:8px}
+@page{size:A4 landscape;margin:1.2cm}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style></head><body>
+<h2>Bewerbervergleich – ${esc(wt)}</h2>
+<div class="sub">Stand ${esc(fmtDate(today()))} · ${d.length} Bewerber${miete ? ' · Gesamtmiete ' + esc(bvEur(miete.gesamt)) : ''}</div>
+<table><thead><tr><th></th>${d.map(x => `<th>${esc(x.name)}</th>`).join('')}</tr></thead>
+<tbody>${zeilen.map(z => `<tr><th>${esc(z[0])}</th>${d.map(x => { const v = z[1](x), hl = z[2] ? z[2](x) : '';
+  return `<td${hl ? ` style="background:${farbe[hl]}"` : ''}>${v ? esc(v) : '–'}</td>`; }).join('')}</tr>`).join('')}</tbody></table>
+<div class="foot">Vertraulich – nur zur Mieterauswahl. Angaben der Bewerber, nicht geprüft. Nach der Vermietung vernichten (Art. 5 Abs. 1 lit. e DSGVO).</div>
+</body></html>`;
+  druckHTML(html, 'Bewerbervergleich ' + wt, null, true);
+}
+
+/* Auswahl der Wohnung aus „Interessenten“ eines Objekts. */
+async function bewerberVergleichAuswahl(objektId){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const offen = (await idbGetAll('interessenten').catch(() => [])).filter(k => k && k.objektId === objektId && k.weNr && interessentOffen(k));
+  const je = {};
+  offen.forEach(k => { const w = weSchluessel(k.weNr); je[w] = (je[w] || 0) + 1; });
+  const wes = Object.keys(je).sort((a, b) => (parseFloat(a) || 0) - (parseFloat(b) || 0) || a.localeCompare(b));
+  if(!wes.length){ toast('Keine offenen Bewerber mit Wohnung in diesem Objekt.'); return; }
+  if(wes.length === 1){ await bewerberVergleichModal(objektId, wes[0]); return; }
+  showModal(`
+    <div class="m-title"><i class="ti ti-columns"></i> Bewerber vergleichen – Wohnung wählen</div>
+    <div style="display:flex;flex-direction:column;gap:6px">${wes.map(w => `<button class="btn" data-action-click="bewerberVergleichModal" data-arg="${escAttr(objektId)}" data-arg2="${escAttr(w)}">
+      WE ${esc(w)} · ${je[w]} Bewerber</button>`).join('')}</div>
+    <button class="btn btn-full" style="margin-top:12px" data-action-click="closeModal">Abbrechen</button>`);
+}
+registerActions({ bewerberVergleichModal, bewerberVergleichDrucken, bewerberVergleichAuswahl, bvSortierenSetzen, bvAlleUmschalten });
+
+/* ═══════════════════════════════════════════════════════════
+   A545 (14.12.2026): Mietvertrag-Dialog
+   1. Der ganze Dialog scrollt (kein innerer Scrollkasten mehr), oben eine Sprungleiste zu den Abschnitten,
+      unten bleiben die Knöpfe stehen.
+   2. „Als Entwurf speichern“ ohne PDF + automatisches Speichern (settings 'mv_entwurf_<schluessel>', synchronisiert).
+      Schlüssel: m_<mieterId> | i_<interessentId> | w_<objektId>_<weNr> | neu. Beim nächsten Öffnen desselben
+      Mieters/Interessenten/derselben Wohnung wird der Entwurf angeboten; nach „PDF erzeugen“ wird er gelöscht.
+   3. Mieter 2 mit eigenen Feldern: Anrede, Name, Geburtsdatum, Anschrift, Telefon, E-Mail.
+      Im Vertrag: Name, Geburtsdatum, Anschrift. Telefon/E-Mail nur in der Personenliste des Mieters.
+   4. Vorbelegung aus der Selbstauskunft: Geburtsdatum, Anschrift, Personen, Beruf, zweite Person; ohne Objekt
+      wird das Objekt aus der Anfrage vorgeschlagen.
+   ═══════════════════════════════════════════════════════════ */
+const MV_ENTWURF_PREFIX = 'mv_entwurf_';
+
+/* TT.MM.JJJJ oder JJJJ-MM-TT → JJJJ-MM-TT; sonst ''. */
+function mvDatumISO(v){
+  const s = String(v == null ? '' : v).trim();
+  if(/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  return m ? m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0') : '';
+}
+
+/* Alte Entwürfe: „Erika Muster, geb. 12.03.1985“ im Namensfeld → Name + Geburtsdatum trennen. */
+function mvMieter2Normalisieren(d){
+  if(!d) return;
+  ['mieter2Anrede', 'mieter2Gebdat', 'mieter2Anschrift', 'mieter2Telefon', 'mieter2Email'].forEach(k => { if(d[k] == null) d[k] = ''; });
+  const roh = String(d.mieter2Name || '');
+  const m = /,?\s*geb\.\s*([0-9.]+)\s*$/i.exec(roh);
+  if(m){
+    d.mieter2Name = roh.replace(/,?\s*geb\..*$/i, '').trim();
+    if(!d.mieter2Gebdat) d.mieter2Gebdat = mvDatumISO(m[1]);
+  }
+}
+
+/* Fehlende Felder aus der Selbstauskunft des Interessenten ergänzen (vorhandene Eingaben bleiben). */
+async function mvVorbelegungAusSA(D, k){
+  if(!k || !k.id) return;
+  const sa = await saAuskunftZuInteressent(k).catch(() => null);
+  const b = (sa && sa.basis) || {}, s = (sa && sa.selbstauskunft) || {}, p1 = s.person1 || {}, p2 = s.person2 || {};
+  const setz = (feld, wert) => { if(!D[feld] && wert) D[feld] = wert; };
+  setz('mieter1Gebdat', mvDatumISO(p1.geboren));
+  setz('mieter1Anschrift', s.anschrift);
+  setz('telefon', b.telefon); setz('email', b.email);
+  setz('beruf', p1.beruf); setz('arbeitgeber', p1.arbeitgeber);
+  const erw = parseInt(b.erwachsene, 10) || 0, ki = parseInt(b.kinder, 10) || 0;
+  if(!D.personenzahl && (erw || ki)) D.personenzahl = String(erw + ki);
+  if(!D.mietbeginn) D.mietbeginn = mvDatumISO(b.einzug);
+  if(!D.haustiere && /^(ja|true)/i.test(String(s.haustiere || ''))) D.haustiere = true;
+  if(!D.raucher && /^(ja|true)/i.test(String(s.raucher || ''))) D.raucher = true;
+  const name2 = [p2.vorname, p2.nachname].filter(Boolean).join(' ');
+  if(name2 && !D.mieter2Name){
+    D.mieter2Name = name2;
+    setz('mieter2Gebdat', mvDatumISO(p2.geboren));
+    setz('mieter2Email', p2.email);
+    setz('mieter2Telefon', p2.telefon);
+    setz('mieter2Anschrift', p2.anschrift || s.anschrift);   // meist dieselbe Anschrift wie Person 1
+  }
+  if(!D.objektId){
+    const text = k.objektName || b.objektName || '';
+    const o = text ? eingangObjektFinden(text) : null;
+    if(o){ D.objektId = o.id; D._objektVorschlag = text; }
+  }
+}
+
+function mvEntwurfSchluesselVon(d){
+  if(d.mieterId) return 'm_' + d.mieterId;
+  if(d.quelleInteressentId) return 'i_' + d.quelleInteressentId;
+  if(d.objektId && d.weNr && d.weNr !== '__neu') return 'w_' + d.objektId + '_' + d.weNr;
+  return 'neu';
+}
+async function mvEntwurfLaden(schluessel){
+  const r = await idbGet('settings', MV_ENTWURF_PREFIX + schluessel).catch(() => null);
+  return (r && r.value && r.value.daten) ? r.value : null;
+}
+
+/* Beim ersten Aufbau des Dialogs: gespeicherten Entwurf anbieten. */
+async function mvEntwurfAnbieten(){
+  const d = MV_DRAFT;
+  if(!d || d._entwurfGeprueft) return;
+  d._entwurfGeprueft = true;
+  d._entwurfSchluessel = mvEntwurfSchluesselVon(d);
+  const e = await mvEntwurfLaden(d._entwurfSchluessel);
+  if(!e) return;
+  const wann = e.stand ? fmtDate(e.stand) + ' ' + new Date(e.stand).toLocaleTimeString('de-DE', { hour:'2-digit', minute:'2-digit' }) : '';
+  if(confirm('Es gibt einen gespeicherten Vertragsentwurf' + (e.titel ? ' („' + e.titel + '“)' : '') + (wann ? ' vom ' + wann : '') + (e.von ? ' von ' + e.von : '') + '.\n\n'
+      + 'OK = Entwurf fortsetzen\nAbbrechen = neu beginnen (der Entwurf bleibt gespeichert, bis Sie speichern oder den Vertrag erzeugen)')){
+    MV_DRAFT = Object.assign({}, e.daten, { _entwurfGeprueft:true, _entwurfSchluessel:d._entwurfSchluessel, _entwurfStand:e.stand });
+    if(d.mieterId) MV_DRAFT.mieterId = d.mieterId;
+  }
+}
+
+async function mvEntwurfSpeichern(still){
+  if(!MV_DRAFT || !document.getElementById('mvName1')) return false;
+  mvSammleAusFormular();
+  const D = MV_DRAFT;
+  const schluessel = D._entwurfSchluessel || mvEntwurfSchluesselVon(D);
+  D._entwurfSchluessel = schluessel;
+  const daten = {}; Object.keys(D).forEach(k => { if(!k.startsWith('_')) daten[k] = D[k]; });
+  const obj = getObj(D.objektId);
+  const titel = [D.mieter1Name, obj ? obj.name : '', D.weNr && D.weNr !== '__neu' ? 'WE ' + D.weNr : ''].filter(Boolean).join(' · ');
+  const stand = nowIso();
+  try{
+    await idbPut('settings', { id: MV_ENTWURF_PREFIX + schluessel, value:{ daten, stand, titel, von:(CU && CU.name) || '' }, geaendert:stand });
+    syncSoon();
+  }catch(err){ console.warn('MV-Entwurf speichern:', err); if(!still) toast('Entwurf konnte nicht gespeichert werden.'); return false; }
+  D._entwurfStand = stand;
+  try{ _modalGeaendert = false; }catch(_){}
+  mvEntwurfInfoZeigen();
+  if(!still) toast('Entwurf gespeichert ✓ – öffnen Sie den Vertrag später wieder über den Interessenten bzw. die Wohnung.');
+  return true;
+}
+function mvEntwurfInfoZeigen(){
+  const el = document.getElementById('mvEntwurfInfo'); if(!el || !MV_DRAFT) return;
+  const st = MV_DRAFT._entwurfStand;
+  el.innerHTML = st ? `<i class="ti ti-device-floppy"></i> Entwurf gespeichert ${esc(fmtDate(st))}, ${esc(new Date(st).toLocaleTimeString('de-DE', { hour:'2-digit', minute:'2-digit' }))} Uhr`
+    + ` · <button type="button" class="btn btn-sm" style="padding:1px 8px;font-size:11px" data-action-click="mvEntwurfVerwerfen">Entwurf verwerfen</button>` : 'Noch nicht gespeichert – Änderungen werden automatisch gesichert.';
+}
+async function mvEntwurfLoeschen(schluessel){
+  if(!schluessel) return;
+  try{ if(await idbGet('settings', MV_ENTWURF_PREFIX + schluessel).catch(() => null)) await deleteMitTombstone('settings', MV_ENTWURF_PREFIX + schluessel); }
+  catch(err){ console.warn('MV-Entwurf löschen:', err); }
+}
+async function mvEntwurfVerwerfen(){
+  if(!MV_DRAFT) return;
+  if(!confirm('Gespeicherten Entwurf verwerfen?\n\nDie Eingaben im offenen Formular bleiben stehen, bis Sie es schließen.')) return;
+  await mvEntwurfLoeschen(MV_DRAFT._entwurfSchluessel);
+  MV_DRAFT._entwurfStand = null;
+  mvEntwurfInfoZeigen();
+  toast('Entwurf verworfen');
+}
+
+/* Automatisch sichern: 2,5 s nach der letzten Eingabe im offenen Mietvertrag-Dialog. */
+function mvAutosaveAnmelden(){
+  const mb = document.getElementById('modalBody');
+  if(!mb || mb.dataset.mvAutosave) return;
+  mb.dataset.mvAutosave = '1';
+  const planen = () => {
+    if(!document.getElementById('mvName1')) return;
+    clearTimeout(window._mvAutosaveTimer);
+    window._mvAutosaveTimer = setTimeout(() => { mvEntwurfSpeichern(true); }, 2500);
+  };
+  mb.addEventListener('input', planen);
+  mb.addEventListener('change', planen);
+}
+/* „Schließen“: offene Eingaben noch sichern, dann zu. */
+async function mvSchliessen(){
+  clearTimeout(window._mvAutosaveTimer);
+  if(document.getElementById('mvName1')) await mvEntwurfSpeichern(true);
+  closeModal();
+}
+
+/* Sprungleiste zu den Abschnitten. */
+function mvSprungleisteBauen(){
+  const leiste = document.getElementById('mvSprung'), form = document.getElementById('mvFormular');
+  if(!leiste || !form) return;
+  const titel = [...form.querySelectorAll('.f-section-title')];
+  leiste.innerHTML = titel.map((t, i) => {
+    t.id = 'mvAbs' + i; t.style.scrollMarginTop = '56px';
+    const text = t.textContent.replace(/\(.*?\)/g, '').replace(/§\s*\d+/g, '').trim();
+    const w = text.split(/[\s/&]+/).filter(Boolean);
+    const kurz = w[0].charAt(0) + w[0].slice(1).toLowerCase() + (/^\d+$/.test(w[1] || '') ? ' ' + w[1] : '');   // „Mieter 1“, „Mieter 2“
+    return `<button type="button" class="btn btn-sm" style="white-space:nowrap;flex-shrink:0" data-action-click="mvSpringen" data-arg="${i}">${esc(kurz)}</button>`;
+  }).join('');
+}
+function mvSpringen(i){
+  const el = document.getElementById('mvAbs' + i);
+  if(el) el.scrollIntoView({ behavior:'smooth', block:'start' });
+}
+function mvAnschrift2WieMieter1(){
+  const a = document.getElementById('mvAnschrift1'), b = document.getElementById('mvAnschrift2');
+  if(a && b){ b.value = a.value; b.dispatchEvent(new Event('input', { bubbles:true })); }
+}
+registerActions({ mvEntwurfSpeichern, mvEntwurfVerwerfen, mvSchliessen, mvSpringen, mvAnschrift2WieMieter1 });
+
+/* ═══════════════════════════════════════════════════════════
+   A546 (14.12.2026): doppelte Eingabemasken zusammengeführt
+   1. Termin und To Do: EINE Maske für Neu und Bearbeiten (modalAddTermin / modalAddAufgabe mit editId).
+   2. Mangel bearbeiten: dieselben Felder wie beim Erfassen (Objekt, Mieter/WE, Datum, Status).
+   3. Kleinreparatur: nur noch über die Mangel-Maske mit Haken „Kleinreparatur“; neu dort
+      „Ausgeführt durch“ und „Fremdrechnung (€)“. Alte Einträge im Store 'reparaturen' bleiben lesbar
+      und bearbeitbar. Eigentümer-Leistungen und Rechnungszuordnung sehen beide Quellen.
+   4. Vormieter / Alt-Mieter: gemeinsamer Feldblock (Anrede, Telefon, E-Mail, Miete, NK, neue Anschrift).
+   5. Absage an mehrere Bewerber legt verknüpfte Selbstauskünfte wie die Einzelabsage als abgelehnt ab.
+   6. Tätigkeit manuell: Objekt/Standort als Auswahl + Notiz.
+   ═══════════════════════════════════════════════════════════ */
+
+/* Objektauswahl, die einen gespeicherten Wert nie still verliert: Steht das gespeicherte Objekt nicht
+   in der Liste (anderer Benutzer, Allgemein, gelöscht), wird es als eigene Option geführt. */
+function a546ObjektOptionen(myObj, gewaehlt){
+  const liste = (myObj || []).map(o => `<option value="${escAttr(o.id)}" ${o.id === gewaehlt ? 'selected' : ''}>${esc(o.name)}</option>`);
+  if(gewaehlt && gewaehlt !== ALLGEMEIN_ID && !(myObj || []).some(o => o.id === gewaehlt)){
+    const o = getObj(gewaehlt);
+    liste.push(`<option value="${escAttr(gewaehlt)}" selected>${esc(o ? o.name : gewaehlt)}</option>`);
+  }
+  return liste.join('');
+}
+
+/* Termin „Zugewiesen an“: gespeichert wird die Benutzer-ID; ältere Einträge können einen Namen tragen. */
+function a546ZugewiesenOptionen(users, wert){
+  let treffer = false;
+  const opts = (users || []).map(u => {
+    const sel = !!wert && (u.id === wert || u.name === wert);
+    if(sel) treffer = true;
+    return `<option value="${escAttr(u.id)}" ${sel ? 'selected' : ''}>${esc(u.name)}</option>`;
+  });
+  if(wert && !treffer) opts.push(`<option value="${escAttr(wert)}" selected>${esc(wert)}</option>`);
+  return opts.join('');
+}
+function a546BenutzerName(users, wert){
+  if(!wert) return '';
+  const u = (users || []).find(x => x && (x.id === wert || x.name === wert));
+  return u ? (u.name || wert) : wert;
+}
+
+/* ── Kleinreparatur-Zusatzfelder (Mangel erfassen und bearbeiten) ─────────── */
+function a546RepFelderHTML(p, m){
+  m = m || {};
+  const ext = m.extern === 'extern';
+  return `<div id="${p}RepFelder" style="display:${(m.istReparatur || m.type === 'reparatur') ? 'block' : 'none'}">
+    <div class="f-row">
+      <div class="f"><label for="${p}Extern">Ausgeführt durch</label><select id="${p}Extern" onchange="a546KostenNeu('${p}')">
+        <option value="intern" ${ext ? '' : 'selected'}>Intern (Hausmeister/Eigentümer)</option>
+        <option value="extern" ${ext ? 'selected' : ''}>Extern (Fremdfirma)</option></select></div>
+      <div class="f"><label for="${p}ExtBetrag">Fremdrechnung (€)</label><input type="number" inputmode="decimal" id="${p}ExtBetrag" step="0.01" placeholder="0,00"
+        value="${m.extBetrag ? escAttr(String(m.extBetrag)) : ''}" oninput="a546KostenNeu('${p}')"></div>
+    </div></div>`;
+}
+function a546RepFelderUmschalten(p){
+  const cb = document.getElementById(p === 'em' ? 'em_istRep' : 'mgIstRep');
+  const box = document.getElementById(p + 'RepFelder');
+  if(box) box.style.display = cb && cb.checked ? 'block' : 'none';
+  const t = document.getElementById('mgTitelKopf');
+  if(p === 'mg' && t) t.textContent = cb && cb.checked ? 'Kleinreparatur erfassen' : 'Mangel erfassen';
+  a546KostenNeu(p);
+}
+function a546KostenNeu(p){ if(p === 'em') emKostenUpdate(); else mangelKostenUpdate(); }
+/* Betrag der Fremdrechnung - nur wenn Kleinreparatur angehakt ist. */
+function a546ExtBetrag(p){
+  const cb = document.getElementById(p === 'em' ? 'em_istRep' : 'mgIstRep');
+  if(!cb || !cb.checked) return 0;
+  return parseFloat(document.getElementById(p + 'ExtBetrag')?.value) || 0;
+}
+/* Summe der Positionen alter Einträge aus dem Store 'reparaturen' (Arbeit-/Teile-Listen). */
+function a546AltPositionen(m){
+  const s = l => (Array.isArray(l) ? l : []).reduce((a, x) => a + (Number(x && x.betrag) || 0), 0);
+  return rc(s(m && m.arbeit) + s(m && m.teile));
+}
+
+/* Mieterliste der Bearbeiten-Maske passend zum Objekt */
+function a546EmObjWechsel(vorwahl){
+  const objId = document.getElementById('em_obj')?.value;
+  const sel = document.getElementById('em_miet');
+  if(!sel) return;
+  const liste = (window._mangelAlleMieter || []).filter(x => x.objektId === objId);
+  sel.innerHTML = '<option value="">– keinem Mieter –</option>' +
+    liste.map(x => `<option value="${escAttr(x.id)}" ${x.id === vorwahl ? 'selected' : ''}>${esc(x.mieter)} (WE ${esc(x.weNr)})</option>`).join('');
+}
+
+/* ── Vormieter / Alt-Mieter: gemeinsamer Feldblock ───────────────────────── */
+function a546VmFelderHTML(w){
+  w = w || {};
+  return `
+    <div class="f-row">
+      <div class="f" style="max-width:110px"><label for="vmzAnrede">Anrede</label><select id="vmzAnrede">
+        ${['', 'Herr', 'Frau', 'Divers'].map(a => `<option value="${a}" ${(w.anrede || '') === a ? 'selected' : ''}>${a || '–'}</option>`).join('')}</select></div>
+      <div class="f"><label for="vmzTel">Telefon (optional)</label><input type="tel" id="vmzTel" value="${escAttr(w.telefon || '')}"></div>
+    </div>
+    <div class="f"><label for="vmzMail">E-Mail (optional)</label><input type="email" id="vmzMail" value="${escAttr(w.email || '')}"></div>
+    <div class="f-row">
+      <div class="f"><label for="vmzMiete">Kaltmiete (€/Mon.)</label><input type="text" inputmode="decimal" id="vmzMiete" placeholder="z. B. 735,00" value="${escAttr(w.miete || '')}"></div>
+      <div class="f"><label for="vmzNk">NK-Vorauszahlung (€/Mon.)</label><input type="text" inputmode="decimal" id="vmzNk" placeholder="z. B. 120,00" value="${escAttr(w.nk || '')}"></div>
+    </div>
+    <div style="font-size:11px;color:var(--ink-40);margin:-4px 0 8px">Ohne Beträge beträgt das Soll 0,00 € – Zahlungen erscheinen dann als „Guthaben“. Später in der Mieterakte änderbar.</div>
+    <div class="f"><label for="vmzAdresse">Neue Anschrift (für NKA-Nachsendung, optional)</label>
+      <textarea id="vmzAdresse" spellcheck="true" lang="de" style="min-height:44px" placeholder="Straße Hausnr.&#10;PLZ Ort">${esc(w.neueAdresse || '')}</textarea></div>`;
+}
+function a546VmFelderLesen(){
+  const v = id => (document.getElementById(id)?.value || '').trim();
+  const miete = parseBetrag(v('vmzMiete')) || 0, nk = parseBetrag(v('vmzNk')) || 0;
+  return { anrede:v('vmzAnrede'), telefon:v('vmzTel'), email:v('vmzMail'), neueAdresse:v('vmzAdresse'),
+    miete:miete || '', nk:nk || '', gesamt:(miete || nk) ? rc(miete + nk) : '' };
+}
+
+/* ── Tätigkeit manuell: Objekt/Standort-Auswahl ──────────────────────────── */
+function a546TmZielWechsel(){
+  const sel = document.getElementById('tmZielSel');
+  const w = document.getElementById('tmZielFreiWrap');
+  if(w) w.style.display = sel && sel.value === '__frei' ? '' : 'none';
+}
+
+/* ── Absage an mehrere: Selbstauskünfte mit ablegen ──────────────────────── */
+/* Legt die Selbstauskünfte (quelleId der Interessenten) wie bei der Einzelabsage als abgelehnt ab.
+   Ist die Liste der Selbstauskünfte auf diesem Gerät noch nicht geladen, wird sie einmal abgerufen.
+   Liefert die Zahl der abgelegten Selbstauskünfte. Fehler bleiben still - die Absagen sind gesendet. */
+async function a546SaAblegen(saIds){
+  const ids = [...new Set((saIds || []).filter(Boolean))];
+  if(!ids.length) return 0;
+  window._saInbox = window._saInbox || {};
+  if(ids.some(id => !window._saInbox[id])){
+    try{
+      const key = (await idbGet('settings', 'backendKey').catch(() => null))?.value;
+      if(key){
+        const res = await peAbruf(key, '/api/inbox-sa');
+        if(res && res.ok && Array.isArray(res.daten)) res.daten.forEach(e => { if(e && e.id && !window._saInbox[e.id]) window._saInbox[e.id] = e; });
+      }
+    }catch(e){ console.warn('Absage: Selbstauskünfte nicht abrufbar', e && e.message); }
+  }
+  const bw = new Set((await bwAblageLaden().catch(() => [])).map(x => x.id));
+  let n = 0;
+  for(const id of ids){
+    if(bw.has(id) || !window._saInbox[id]) continue;
+    try{ await saAblehnen(id, '', { still:true, absageMail:true }); n++; }catch(_){}
+  }
+  return n;
+}
+
+registerActions({ a546RepFelderUmschalten, a546TmZielWechsel });
+
+/* ═══════════════════════════════════════════════════════════
+   A547 (14.12.2026): Vor-/Altmieter – EINE Maske, eine Liste je Wohnung
+   Vorher zwei Masken für denselben Datensatz (mieter mit _vormieter:true):
+   „Vormieter anlegen“ (beim Mieter) und „Alt-Mieter anlegen“ (Zahlungsabgleich). Jetzt:
+   - modalEhemaligerMieter(ctx): neu vom Mieter, von der leeren Wohnung, aus dem Zahlungsabgleich – oder bearbeiten.
+   - Gemeinsame Regeln: Doppelanlage-Prüfung, Auszug höchstens Tag vor Einzug des jetzigen Mieters,
+     Auszug wird nur dann automatisch gesetzt, wenn der Platz „direkter Vormieter“ noch frei ist.
+   - Hinweise, wenn Zeitraum, neue Anschrift oder Miete fehlen oder sich Zeiträume überschneiden.
+   ═══════════════════════════════════════════════════════════ */
+
+function ehemDatumDe(iso){ return iso ? new Date(iso + 'T12:00:00').toLocaleDateString('de-DE') : ''; }
+function ehemIso(m, feld){
+  if(feld === 'ein') return (typeof _einzugISOvon === 'function' ? _einzugISOvon(m) : m.einzugISO) || '';
+  return (typeof _auszugISOvon === 'function' ? _auszugISOvon(m) : m.auszugISO) || '';
+}
+
+/* Hinweise zu einem ehemaligen Mieter. andere = übrige Mieter derselben Wohnung (aktive eingeschlossen). */
+function ehemHinweise(v, andere){
+  const h = [];
+  const ein = v.einzugISO || '', aus = v.auszugISO || '';
+  if(!ein && !aus) h.push('Zeitraum fehlt');
+  else { if(!ein) h.push('Einzug fehlt'); if(!aus) h.push('Auszug fehlt'); }
+  if(ein && aus && aus < ein) h.push('Auszug liegt vor dem Einzug');
+  if(!String(v.neueAdresse || '').trim()) h.push('Neue Anschrift fehlt');
+  if(!(Number(v.miete) || Number(v.nk))) h.push('Miete fehlt');
+  if(ein && aus){
+    for(const x of (andere || [])){
+      if(!x || x.id === v.id) continue;
+      const xe = ehemIso(x, 'ein'), xa = ehemIso(x, 'aus') || (x._vormieter ? '' : '9999-12-31');
+      if(xe && xa && ein <= xa && xe <= aus) h.push('überschneidet sich mit ' + (x.mieter || '?'));
+    }
+  }
+  return h;
+}
+function ehemHinweisChips(h){
+  return (h || []).map(t => `<span class="chip" style="font-size:9px;background:var(--amber-l,#FFF4E0);color:var(--amber-d,#9a6b00);margin:2px 4px 0 0">${esc(t)}</span>`).join('');
+}
+
+/* Mieter derselben Wohnung und der jetzige (aktive) Mieter */
+async function ehemWohnung(objektId, weNr){
+  const alle = (window._zaMieterCache && window._zaMieterCache.length) ? window._zaMieterCache : await idbGetAll('mieter').catch(() => []);
+  const hier = (alle || []).filter(m => m && String(m.objektId || '') === String(objektId) && String(m.weNr || '') === String(weNr));
+  const aktiv = hier.find(m => !m._vormieter && !m._zukuenftig && m.mieter) || null;
+  return { alle, hier, aktiv, grenze: aktiv ? auszugVorEinzug(ehemIso(aktiv, 'ein')) : '' };
+}
+
+/* ctx: { mieterId } | { objektId, weNr } | { zaIndex } | { editId } */
+async function modalEhemaligerMieter(ctx){
+  ctx = ctx || {};
+  if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  let alt = null, nach = null, r = null, objektId = ctx.objektId || '', weNr = String(ctx.weNr || ''), objekte = [];
+  if(ctx.editId){
+    alt = await idbGet('mieter', ctx.editId).catch(() => null);
+    if(!alt){ toast('Mieter nicht gefunden'); return; }
+    objektId = alt.objektId; weNr = String(alt.weNr || '');
+  } else if(ctx.mieterId){
+    nach = await idbGet('mieter', ctx.mieterId).catch(() => null);
+    if(!nach){ toast('Mieter nicht gefunden'); return; }
+    objektId = nach.objektId; weNr = String(nach.weNr || '');
+  } else if(ctx.zaIndex !== undefined){
+    r = ZA_STATE.results[ctx.zaIndex]; const konto = ZA_STATE.konto;
+    if(!r || !konto) return;
+    objekte = konto.objekte.map(oid => getObj(oid)).filter(Boolean);
+    if(!objekte.length){ toast('Kein Objekt für dieses Konto gefunden.'); return; }
+    objektId = objekte[0].id; weNr = String(r.buchung.weHint || '');
+  }
+  window._ehemCtx = { editId: alt ? alt.id : '', nachId: (nach && !nach._vormieter) ? nach.id : '', zaIndex: r ? ctx.zaIndex : undefined, objektId, weNr };
+  const v = alt || {};
+  const name = alt ? (alt.mieter || '') : (r ? (r.buchung.name || '') : '');
+  const w = await ehemWohnung(objektId, weNr);
+  let wohnung;
+  if(r){
+    const objOpts = objekte.map((o, ix) => `<option value="${o.id}"${ix === 0 ? ' selected' : ''}>${esc(o.name)}</option>`).join('');
+    const weOpts = await zaWeAuswahlOptionen(objektId, weNr);
+    wohnung = `<div class="f-row">
+      <div class="f"><label for="zaAltObj">Objekt *</label><select id="zaAltObj" onchange="zaAltObjWechsel()">${objOpts}</select></div>
+      <div class="f"><label for="zaAltWe">WE-Nr. *</label><div id="zaAltWeBox"><select id="zaAltWe" onchange="zaAltWeWechsel()">${weOpts}</select></div></div></div>`;
+  } else {
+    wohnung = `<div style="background:var(--ink-05);border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:13px;color:var(--ink-60)">
+      <i class="ti ti-home"></i> ${esc(getObj(objektId)?.name || '')} · WE ${esc(weNr)}${w.aktiv ? ' · jetziger Mieter: ' + esc(w.aktiv.mieter) + (ehemIso(w.aktiv, 'ein') ? ' (Einzug ' + esc(ehemDatumDe(ehemIso(w.aktiv, 'ein'))) + ')' : '') : ''}</div>`;
+  }
+  showModal(`
+    <div class="m-title"><i class="ti ti-history"></i> ${alt ? 'Vor-/Altmieter bearbeiten' : 'Vor-/Altmieter anlegen'}</div>
+    <div style="font-size:12px;color:var(--ink-60);margin-bottom:10px;line-height:1.5">
+      Ehemaliger Mieter dieser Wohnung – erscheint nicht in der aktiven Übersicht, aber in der Liste „Vor-/Altmieter“ der Wohnung.
+      ${r ? `Die IBAN <b>${esc(fmtIban(r.buchung.iban))}</b> wird hinterlegt; künftige Zahlungen dieser Person ordnet die App automatisch zu.` : ''}
+    </div>
+    ${wohnung}
+    <div class="f"><label for="ehName">Name (Nachname, Vorname) *</label>
+      <input type="text" id="ehName" spellcheck="true" lang="de" placeholder="Nachname, Vorname" value="${escAttr(name)}"></div>
+    <div class="f-row">
+      <div class="f"><label for="ehEinzug">Einzug (von)</label><input type="date" id="ehEinzug" value="${escAttr(v.einzugISO || ehemIso(v, 'ein') || '')}"></div>
+      <div class="f"><label for="ehAuszug">Auszug (bis)</label><input type="date" id="ehAuszug" value="${escAttr(v.auszugISO || ehemIso(v, 'aus') || '')}"></div>
+    </div>
+    ${w.grenze && !r ? `<button type="button" class="btn btn-sm" style="margin:-4px 0 10px" data-action-click="ehemAuszugVorschlag" data-arg="${escAttr(w.grenze)}">
+      <i class="ti ti-calendar"></i> Auszug = Tag vor Einzug des jetzigen Mieters (${esc(ehemDatumDe(w.grenze))})</button>` : ''}
+    ${a546VmFelderHTML(v)}
+    <div id="ehHinweise" style="margin:4px 0 8px"></div>
+    <div class="f-row" style="margin-top:8px">
+      <button class="btn btn-copper btn-full" data-action-click="ehemSpeichern"><i class="ti ti-check"></i> ${r ? 'Anlegen &amp; zuordnen' : 'Speichern'}</button>
+      <button class="btn btn-full" data-action-click="ehemAbbrechen">Abbrechen</button>
+    </div>`);
+  document.getElementById('modalBox')?.addEventListener('input', ehemHinweiseZeigen);
+  document.getElementById('modalBox')?.addEventListener('change', ehemHinweiseZeigen);
+  await ehemHinweiseZeigen();
+}
+
+function ehemFormularLesen(){
+  const z = a546VmFelderLesen();
+  return Object.assign(z, {
+    mieter: (document.getElementById('ehName')?.value || '').trim(),
+    einzugISO: document.getElementById('ehEinzug')?.value || '',
+    auszugISO: document.getElementById('ehAuszug')?.value || '',
+  });
+}
+function ehemZielWohnung(){
+  const c = window._ehemCtx || {};
+  if(c.zaIndex === undefined) return { objektId: c.objektId, weNr: c.weNr };
+  let we = (document.getElementById('zaAltWe')?.value || '').trim();
+  if(we === '__frei__') we = '';
+  return { objektId: document.getElementById('zaAltObj')?.value || '', weNr: we };
+}
+async function ehemHinweiseZeigen(){
+  const box = document.getElementById('ehHinweise');
+  if(!box) return;
+  const v = ehemFormularLesen(); v.id = (window._ehemCtx || {}).editId || '';
+  const zw = ehemZielWohnung();
+  const w = (zw.objektId && zw.weNr) ? await ehemWohnung(zw.objektId, zw.weNr) : { hier: [], grenze: '' };
+  const h = ehemHinweise(v, w.hier);
+  if(w.grenze && v.auszugISO && v.auszugISO > w.grenze) h.push('Auszug nach Einzug des jetzigen Mieters – wird auf ' + ehemDatumDe(w.grenze) + ' gesetzt');
+  box.innerHTML = h.length
+    ? `<div style="border:1px solid var(--amber,#d99a00);border-radius:8px;padding:8px 10px;font-size:12px;background:var(--amber-l,#FFF4E0)">
+        <b><i class="ti ti-alert-triangle"></i> Noch unvollständig – speichern geht trotzdem:</b><br>${h.map(t => '· ' + esc(t)).join('<br>')}
+        ${h.some(t => /Zeitraum|Auszug fehlt|Einzug fehlt/.test(t)) ? '<div style="color:var(--ink-60);margin-top:4px">Ohne Zeitraum kann die App Zahlungen und Nebenkostenabrechnung nicht sicher zuordnen.</div>' : ''}
+      </div>` : '';
+}
+function ehemAuszugVorschlag(iso){
+  const el = document.getElementById('ehAuszug');
+  if(el){ el.value = iso; ehemHinweiseZeigen(); }
+}
+function ehemAbbrechen(){
+  const c = window._ehemCtx || {};
+  window._ehemCtx = null;
+  closeModal();
+  if(c.zaIndex !== undefined && typeof zaRenderErgebnis === 'function') zaRenderErgebnis();
+}
+
+async function ehemSpeichern(){
+  const c = window._ehemCtx || {};
+  const f = ehemFormularLesen();
+  if(!f.mieter){ toast('Bitte den Namen angeben.'); return; }
+  const { objektId, weNr } = ehemZielWohnung();
+  if(!objektId || !weNr){ toast('Bitte Objekt und WE-Nummer angeben.'); return; }
+  if(f.einzugISO && f.auszugISO && f.auszugISO < f.einzugISO){ toast('Der Auszug liegt vor dem Einzug – bitte prüfen.'); return; }
+  const w = await ehemWohnung(objektId, weNr);
+  let auszugISO = f.auszugISO;
+  /* Ein ehemaliger Mieter kann nicht länger gewohnt haben als bis zum Tag vor dem Einzug des jetzigen (v354/v356). */
+  if(w.grenze && auszugISO && auszugISO > w.grenze){
+    toast('Auszug auf ' + ehemDatumDe(w.grenze) + ' gesetzt – der jetzige Mieter zieht am ' + ehemDatumDe(ehemIso(w.aktiv, 'ein')) + ' ein.', 7000);
+    auszugISO = w.grenze;
+  }
+  const r = c.zaIndex !== undefined ? ZA_STATE.results[c.zaIndex] : null;
+
+  /* Bearbeiten */
+  if(c.editId){
+    const m = await idbGet('mieter', c.editId).catch(() => null);
+    if(!m){ toast('Mieter nicht gefunden'); return; }
+    Object.assign(m, {
+      mieter: f.mieter, anrede: f.anrede, telefon: f.telefon, email: f.email, neueAdresse: f.neueAdresse,
+      miete: f.miete, nk: f.nk, gesamt: f.gesamt,
+      einzugISO: f.einzugISO, einzug: ehemDatumDe(f.einzugISO), auszugISO, auszug: ehemDatumDe(auszugISO),
+    });
+    if(Array.isArray(m.personen_liste) && m.personen_liste.length === 1){
+      Object.assign(m.personen_liste[0], { name: f.mieter, anrede: f.anrede, telefon: f.telefon, email: f.email });
+    }
+    m.updatedAt = nowIso();
+    await idbPut('mieter', m);
+    window._ehemCtx = null; closeModal(); syncSoon();
+    if(curPage === 'mieter') await showMieter(m.id);
+    toast('Gespeichert ✓');
+    return;
+  }
+
+  /* Doppelanlage: gleicher Nachname in derselben Wohnung */
+  const nk = zaNachname(f.mieter);
+  const doppel = w.hier.find(m => zaNachname(m.mieter) === nk);
+  if(doppel){
+    if(r){
+      if(!confirm(`Ein Mieter mit dem Nachnamen „${f.mieter.split(',')[0].trim()}“ gibt es in WE ${weNr} schon („${doppel.mieter}“, ${doppel._vormieter ? 'ehem.' : 'aktuell'}).\n\nBestehenden Datensatz stattdessen zuordnen?`)) return;
+      window._ehemCtx = null; closeModal();
+      await zaIbanAnMieter(doppel.id, r.buchung.iban, r.buchung.name);
+      r.match = { mieterId: doppel.id, name: doppel.mieter, weNr: doppel.weNr, via: 'iban', status: doppel._vormieter ? 'ehem' : 'aktiv', ehem: !!doppel._vormieter, score: 100, manuell: true };
+      delete r.einnahme;
+      zaAutoUebernehmen(c.zaIndex); zaRenderErgebnis();
+      return;
+    }
+    if(!confirm(`In WE ${weNr} gibt es schon „${doppel.mieter}“ (${doppel._vormieter ? 'ehem.' : 'aktuell'}).\n\nTrotzdem einen weiteren Eintrag anlegen?`)) return;
+  }
+
+  /* Auszug offen: automatisch nur, wenn der Platz „direkter Vormieter“ noch frei ist. Sonst bleibt er leer (Hinweis). */
+  let auto = false;
+  if(!auszugISO && w.grenze && !w.hier.some(x => x._vormieter && ehemIso(x, 'aus') === w.grenze)){
+    auszugISO = w.grenze; auto = true;
+  }
+  const merk = await weMerkmaleVonWohnung(objektId, weNr, w.alle);
+  if(merk.flaeche === undefined) toast('Für WE ' + weNr + ' ist keine Wohnfläche hinterlegt – bitte im Mieterdatensatz nachtragen.', 6000);
+  const obj = getObj(objektId);
+  const iban = r ? zaNormIban(r.buchung.iban) : '';
+  const vm = {
+    id: 'm_' + objektId + '_' + weNr + '_VM_' + f.mieter.replace(/\W/g, '').slice(0, 10) + '_' + Date.now().toString(36),
+    objektId, objekt: obj?.name || '', weNr,
+    etage: merk.etage || '', flaeche: merk.flaeche || '', lage: merk.lage || '',
+    mieter: f.mieter, anrede: f.anrede,
+    personen_liste: [{ name: f.mieter, anrede: f.anrede, telefon: f.telefon, email: f.email, vertragspartner: true }],
+    personen: 1,
+    telefon: f.telefon, email: f.email, neueAdresse: f.neueAdresse,
+    einzugISO: f.einzugISO, einzug: ehemDatumDe(f.einzugISO), auszugISO, auszug: ehemDatumDe(auszugISO),
+    miete: f.miete, nk: f.nk, gesamt: f.gesamt,
+    leerstand: false, _vormieter: true, updatedAt: nowIso(),
+  };
+  if(r){
+    Object.assign(vm, { iban: iban || '', ibans: iban ? [{ iban, inhaber: f.mieter, bic: '', status: 'aktiv', seit: nowIso(), bis: '' }] : [],
+      _importHinweis: 'Aus Bankimport angelegt – Daten prüfen' });
+  }
+  /* Verknüpfung mit dem jetzigen Mieter nur, wenn dies der direkte Vormieter ist (Auszug = Tag vor dessen Einzug). */
+  const nach = w.aktiv && w.grenze && auszugISO === w.grenze ? w.aktiv : null;
+  if(nach) vm._nachmieterId = nach.id;
+  await idbPut('mieter', vm);
+  if(nach && !nach._vormieterId){ nach._vormieterId = vm.id; await idbPut('mieter', nach); }
+  if(Array.isArray(window._zaMieterCache)) window._zaMieterCache.push(vm);
+  window._ehemCtx = null;
+  syncSoon(); closeModal();
+  toast('„' + f.mieter + '“ angelegt ✓' + (auto ? ' · Auszug ' + ehemDatumDe(auszugISO) + ' (Tag vor Einzug des jetzigen Mieters)' : ''), auto ? 6000 : undefined);
+  if(r){
+    r.match = { mieterId: vm.id, name: f.mieter, weNr, via: 'iban', status: 'ehem', ehem: true, score: 100, manuell: true };
+    delete r.einnahme;
+    zaAutoUebernehmen(c.zaIndex); zaRenderErgebnis();
+    return;
+  }
+  if(curPage === 'mieter' && c.nachId) await showMieter(c.nachId);
+  else if(curPage === 'mieter' && typeof currentMieterId !== 'undefined' && currentMieterId) await showMieter(currentMieterId);
+}
+
+/* Liste „Vor-/Altmieter dieser Wohnung“ in der Mieteransicht */
+function ehemListeHTML(m, altListe){
+  const verw = istVerwalter();
+  if(!altListe.length && !(verw && !istReinerTgMieter(m))) return '';
+  const alleWe = [m, ...altListe];
+  return `<div class="card" style="margin-bottom:12px">
+    <div class="card-hdr" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <span><i class="ti ti-history"></i> Vor-/Altmieter dieser Wohnung (${altListe.length})</span>
+      ${verw ? `<button class="btn btn-sm" data-action-click="ehemNeu" data-arg="${escAttr(m.id)}"><i class="ti ti-plus"></i> Anlegen</button>` : ''}
+    </div>
+    ${altListe.length ? '' : '<div style="font-size:12px;color:var(--ink-40);padding:4px 0">Noch keine erfasst.</div>'}
+    ${altListe.map(v => {
+      const ein = ehemIso(v, 'ein'), aus = ehemIso(v, 'aus');
+      const h = verw ? ehemHinweise({ ...v, einzugISO: ein, auszugISO: aus }, alleWe) : [];
+      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);cursor:pointer" onclick="showMieter('${escJs(v.id)}')">
+      <div style="min-width:0"><span class="chip chip-warn" style="font-size:9px;margin-right:6px">ehem.</span>${esc(v.mieter || '')}
+        <div style="font-size:11px;color:var(--ink-40)">${ein ? 'Einzug ' + esc(ehemDatumDe(ein)) + ' · ' : ''}${aus ? 'Auszug ' + esc(ehemDatumDe(aus)) : 'Auszug unbekannt'}${v._importHinweis ? ' · aus Bankimport' : ''}</div>
+        ${h.length ? `<div>${ehemHinweisChips(h)}</div>` : ''}</div>
+      ${verw ? `<button class="btn btn-sm" title="Daten ergänzen" data-stop data-action-click="ehemBearbeiten" data-arg="${escAttr(v.id)}"><i class="ti ti-pencil"></i></button>` : '<i class="ti ti-chevron-right" style="color:var(--ink-40)"></i>'}
+    </div>`; }).join('')}
+  </div>`;
+}
+function ehemNeu(mieterId){ return modalEhemaligerMieter({ mieterId }); }
+function ehemNeuWE(objektId, weNr){ return modalEhemaligerMieter({ objektId, weNr }); }
+function ehemBearbeiten(id){ return modalEhemaligerMieter({ editId: id }); }
+
+registerActions({ ehemSpeichern, ehemAbbrechen, ehemAuszugVorschlag, ehemNeu, ehemNeuWE, ehemBearbeiten });
+
+/* ═══════════════════════════════════════════════════════════
+   A548 (15.12.2026): Portal-Verzeichnis nach Standort
+   Auswahl eines Standorts, Gruppierung mit Zwischenüberschriften und
+   natürliche Reihenfolge der Wohnungen (WE2 vor WE10). Zusätzlich
+   Sortierung nach Name oder Status.
+   ═══════════════════════════════════════════════════════════ */
+let _portalVerzStandort = '';          // '' = alle Standorte
+let _portalVerzSortierung = 'standort'; // standort | name | status
+
+function portalVerzStandortVon(x){
+  return String(x.objektName || '').trim() || String(x.kennung || '').split('-')[0] || 'Ohne Standort';
+}
+function portalVerzVergleich(a, b){
+  const n = (s1, s2) => String(s1 || '').localeCompare(String(s2 || ''), 'de', { numeric:true, sensitivity:'base' });
+  if(_portalVerzSortierung === 'name') return n(a.name, b.name) || n(a.kennung, b.kennung);
+  if(_portalVerzSortierung === 'status'){
+    const rang = x => x.registriert ? 2 : (x.regOffen ? 1 : 0);   // nicht eingelöst zuerst
+    return (rang(a) - rang(b)) || n(portalVerzStandortVon(a), portalVerzStandortVon(b)) || n(a.kennung, b.kennung);
+  }
+  return n(portalVerzStandortVon(a), portalVerzStandortVon(b)) || n(a.kennung, b.kennung);
+}
+/* Auswahlleiste: Standort + Sortierung */
+function portalVerzAuswahlHTML(liste){
+  const zaehl = {};
+  for(const x of liste){ const s = portalVerzStandortVon(x); zaehl[s] = (zaehl[s] || 0) + 1; }
+  const orte = Object.keys(zaehl).sort((a, b) => a.localeCompare(b, 'de', { numeric:true }));
+  if(_portalVerzStandort && !zaehl[_portalVerzStandort]) _portalVerzStandort = '';
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+    <div class="f" style="flex:1 1 200px;margin:0"><label for="portalVerzOrt">Standort</label>
+      <select id="portalVerzOrt" data-action-change="portalVerzStandortSetzen">
+        <option value="">Alle Standorte (${liste.length})</option>
+        ${orte.map(o => `<option value="${escAttr(o)}" ${o === _portalVerzStandort ? 'selected' : ''}>${esc(o)} (${zaehl[o]})</option>`).join('')}
+      </select></div>
+    <div class="f" style="flex:1 1 160px;margin:0"><label for="portalVerzSort">Sortieren nach</label>
+      <select id="portalVerzSort" data-action-change="portalVerzSortierungSetzen">
+        <option value="standort" ${_portalVerzSortierung === 'standort' ? 'selected' : ''}>Standort und WE</option>
+        <option value="name" ${_portalVerzSortierung === 'name' ? 'selected' : ''}>Name</option>
+        <option value="status" ${_portalVerzSortierung === 'status' ? 'selected' : ''}>Status (nicht registriert zuerst)</option>
+      </select></div>
+  </div>`;
+}
+/* Karten in gewählter Reihenfolge; bei „Standort und WE“ mit Zwischenüberschrift je Standort */
+function portalVerzKartenHTML(zeigen){
+  const sortiert = zeigen.slice().sort(portalVerzVergleich);
+  if(_portalVerzSortierung !== 'standort') return sortiert.map(x => portalVerzKarte(x)).join('');
+  let h = '', akt = null;
+  for(const x of sortiert){
+    const s = portalVerzStandortVon(x);
+    if(s !== akt){
+      akt = s;
+      const gruppe = sortiert.filter(y => portalVerzStandortVon(y) === s);
+      const reg = gruppe.filter(y => y.registriert).length;
+      h += `<div style="font-size:12px;font-weight:700;color:var(--ink-60);margin:14px 0 6px;display:flex;gap:8px;align-items:baseline">
+        <i class="ti ti-building"></i> ${esc(s)}
+        <span style="font-weight:400;color:var(--ink-40)">${gruppe.length} Einträge · ${reg} registriert</span></div>`;
+    }
+    h += portalVerzKarte(x);
+  }
+  return h;
+}
+function portalVerzStandortSetzen(){ _portalVerzStandort = this && this.value || ''; portalVerzeichnisZeichnen(); }
+function portalVerzSortierungSetzen(){ _portalVerzSortierung = this && this.value || 'standort'; portalVerzeichnisZeichnen(); }
+
+registerActions({ portalVerzStandortSetzen, portalVerzSortierungSetzen });
+
+/* ═══════════════════════════════════════════════════════════
    SERIENBRIEF EIGENTÜMERWECHSEL (v301)
 
    Erzeugt je belegter Wohneinheit ein Anschreiben mit neuer Bankverbindung,
@@ -39959,7 +41418,7 @@ registerActions({ modalKontaktUebersicht, kontaktStandortWechseln, kontaktSchlie
 async function modalAushang(objektId) {
   const obj = getObj(objektId);
   showModal(`
-    <div class="m-title"><i class="ti ti-news"></i> Aushang erstellen</div>
+    <div class="m-title"><i class="ti ti-news"></i> Hausaushang erstellen</div>
     <div class="f"><label>Objekt</label>
       <input type="text" value="${obj?.name||''}" readonly style="background:var(--ink-05)"></div>
     <div class="f"><label for="aushAbsender">Absender</label>
@@ -40057,6 +41516,8 @@ body{font-family:Arial,sans-serif;background:#fff;padding:20px;max-width:190mm;m
 /* ═══════════════════════════════════════════════════════════
    KLEINREPARATUREN – Detailliert
 ═══════════════════════════════════════════════════════════ */
+/* A546: wird nicht mehr aufgerufen - Kleinreparaturen laufen über modalAddMangel(…,'reparatur').
+   Bleibt nur, damit ältere Aufrufer (Lesezeichen, alte Links) nicht ins Leere laufen. */
 async function modalAddReparatur(mieterId, objektId) {
   const myObj = await getMyObjekte();
   const mieter = await idbGetAll('mieter');
@@ -42357,62 +43818,70 @@ async function kalDayClick(dateStr) {
     <button class="btn btn-full" style="margin-top:6px" data-action-click="closeModal">Schließen</button>`);
 }
 
-async function modalAddTermin(prefillDate) {
+async function modalAddTermin(prefillDate, editId) {
+  /* A546: eine Maske für Neu und Bearbeiten. Früher fehlten beim Bearbeiten Erinnerung, Mieter und „Zugewiesen an“. */
+  const t = editId ? await idbGet('termine', editId).catch(()=>null) : null;
+  if (editId && !t) { toast('Termin nicht gefunden'); return; }
   const myObj  = await getMyObjekte();
-  const mieter = (await idbGetAll('mieter')).filter(m=>myObj.some(o=>o.id===m.objektId)).sort((a,b)=>Number(a.weNr)-Number(b.weNr));
+  let mieter = (await idbGetAll('mieter')).filter(m=>myObj.some(o=>o.id===m.objektId)).sort((a,b)=>Number(a.weNr)-Number(b.weNr));
+  if (t && t.objektId) mieter = mieter.filter(m=>m.objektId===t.objektId);
+  const users = (await idbGetAll('users')).filter(u=>u.aktiv!==false);
+  const x = t || {};
+  const erin = String(x.erinnerung||'');
   showModal(`
-    <div class="m-title"><i class="ti ti-calendar-plus"></i> Termin eintragen</div>
+    <div class="m-title"><i class="ti ${t?'ti-pencil':'ti-calendar-plus'}"></i> ${t?'Termin bearbeiten':'Termin eintragen'}</div>
     <div class="f"><label for="tTitel">Bezeichnung *</label>
-      <input type="text" id="tTitel" placeholder="z. B. Heizungswartung WE 3, Besichtigung..." spellcheck="true" lang="de"></div>
+      <input type="text" id="tTitel" value="${escAttr(x.titel||'')}" placeholder="z. B. Heizungswartung WE 3, Besichtigung..." spellcheck="true" lang="de"></div>
     <div class="f"><label for="tTyp">Typ</label>
       <select id="tTyp">
-        ${TERMIN_TYPEN.map(t=>`<option value="${t.val}">${t.label}</option>`).join('')}
+        ${TERMIN_TYPEN.map(tp=>`<option value="${tp.val}" ${tp.val===x.typ?'selected':''}>${tp.label}</option>`).join('')}
       </select>
     </div>
     <div class="f-row">
       <div class="f"><label for="tDatum">Datum *</label>
-        <input type="date" id="tDatum" value="${prefillDate||today()}"></div>
+        <input type="date" id="tDatum" value="${escAttr(x.datum||prefillDate||today())}"></div>
       <div class="f"><label for="tUhrzeit">Uhrzeit (von)</label>
-        <input type="time" id="tUhrzeit"></div>
+        <input type="time" id="tUhrzeit" value="${escAttr(x.uhrzeit||'')}"></div>
     </div>
     <div class="f-row">
       <div class="f"><label for="tUhrzeitEnd">Uhrzeit (bis)</label>
-        <input type="time" id="tUhrzeitEnd"></div>
+        <input type="time" id="tUhrzeitEnd" value="${escAttr(x.uhrzeitEnd||'')}"></div>
       <div class="f"><label for="tErinnerung">Erinnerung</label>
         <select id="tErinnerung">
           <option value="">Keine</option>
-          <option value="1">1 Tag vorher</option>
-          <option value="2">2 Tage vorher</option>
-          <option value="7">1 Woche vorher</option>
+          <option value="1" ${erin==='1'?'selected':''}>1 Tag vorher</option>
+          <option value="2" ${erin==='2'?'selected':''}>2 Tage vorher</option>
+          <option value="7" ${erin==='7'?'selected':''}>1 Woche vorher</option>
         </select>
       </div>
     </div>
     <div class="f"><label for="tObjekt">Objekt</label>
       <select id="tObjekt" onchange="loadMieterForTermin(this.value)">
         <option value="">– Kein Objekt –</option>
-        ${myObj.map(o=>`<option value="${o.id}">${esc(o.name)}</option>`).join('')}
+        ${a546ObjektOptionen(myObj, x.objektId||'')}
       </select>
     </div>
     <div class="f"><label for="tMieter">Mieter (optional)</label>
       <select id="tMieter">
         <option value="">– Kein Mieter –</option>
-        ${mieter.map(m=>`<option value="${esc(m.id)}">${esc(m.mieter)} (WE ${esc(m.weNr)} · ${esc(m.objekt||'')})</option>`).join('')}
+        ${mieter.map(m=>`<option value="${escAttr(m.id)}" ${m.id===x.mieterId?'selected':''}>${esc(m.mieter)} (WE ${esc(m.weNr)} · ${esc(m.objekt||'')})</option>`).join('')}
+        ${x.mieterId && !mieter.some(m=>m.id===x.mieterId) ? `<option value="${escAttr(x.mieterId)}" selected>${esc(x.mieterName||x.mieterId)}</option>` : ''}
       </select>
     </div>
     <div class="f"><label for="tNotiz">Notiz / Details</label>
-      <textarea spellcheck="true" lang="de" id="tNotiz" style="min-height:60px" placeholder="Weitere Infos, Ansprechpartner, Zugangscode..."></textarea></div>
+      <textarea spellcheck="true" lang="de" id="tNotiz" style="min-height:60px" placeholder="Weitere Infos, Ansprechpartner, Zugangscode...">${esc(x.notiz||'')}</textarea></div>
     <div class="f-row">
       <div class="f"><label for="tErsteller">Erstellt von</label>
-        <input type="text" id="tErsteller" value="${CU?.name||''}" readonly style="background:var(--ink-05)"></div>
+        <input type="text" id="tErsteller" value="${escAttr(t ? (x.ersteller||'') : (CU?.name||''))}" readonly style="background:var(--ink-05)"></div>
       <div class="f"><label for="tZugewiesen">Zugewiesen an</label>
         <select id="tZugewiesen">
           <option value="">– Niemanden –</option>
-          ${(await idbGetAll('users')).filter(u=>u.aktiv!==false).map(u=>`<option value="${escAttr(u.id)}">${esc(u.name)}</option>`).join('')}
+          ${a546ZugewiesenOptionen(users, x.zugewiesen||'')}
         </select>
       </div>
     </div>
     <div class="f-row" style="margin-top:12px">
-      <button class="btn btn-copper btn-full" data-action-click="saveTermin">
+      <button class="btn btn-copper btn-full" data-action-click="saveTermin"${t?` data-arg="${escAttr(t.id)}"`:''}>
         <i class="ti ti-check"></i> Speichern
       </button>
       <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
@@ -42427,14 +43896,13 @@ async function loadMieterForTermin(objektId) {
     mieter.map(m=>`<option value="${esc(m.id)}">${esc(m.mieter)} (WE ${esc(m.weNr)})</option>`).join('');
 }
 
-async function saveTermin() {
+async function saveTermin(editId) {
   const titel = document.getElementById('tTitel')?.value?.trim();
   const datum = document.getElementById('tDatum')?.value;
   if (!titel || !datum) { toast('Bitte Bezeichnung und Datum eingeben'); return; }
   const mieterId = document.getElementById('tMieter')?.value;
   const m = mieterId ? (await idbGet('mieter',mieterId).catch(()=>null)) : null;
-  await idbPut('termine', {
-    id:         uid(),
+  const felder = {
     titel,
     typ:        document.getElementById('tTyp')?.value||'sonstiges',
     datum,
@@ -42443,17 +43911,27 @@ async function saveTermin() {
     erinnerung: document.getElementById('tErinnerung')?.value||'',
     objektId:   document.getElementById('tObjekt')?.value||null,
     mieterId:   mieterId||null,
-    mieterName: m?.mieter||'',
     notiz:      document.getElementById('tNotiz')?.value||'',
     zugewiesen: document.getElementById('tZugewiesen')?.value||'',
-    status:     'offen',
-    erstellt:   now(), ersteller: CU?.name||'',
-  });
+  };
+  if (editId) {   // A546: Bearbeiten über dieselbe Maske - alle übrigen Felder bleiben erhalten
+    const t = await idbGet('termine', editId).catch(()=>null);
+    if (!t) { toast('Termin nicht gefunden'); return; }
+    if (felder.mieterId !== t.mieterId) felder.mieterName = m?.mieter||'';
+    Object.assign(t, felder);
+    await idbPut('termine', t);
+  } else {
+    await idbPut('termine', Object.assign({ id: uid() }, felder, {
+      mieterName: m?.mieter||'',
+      status:     'offen',
+      erstellt:   now(), ersteller: CU?.name||'',
+    }));
+  }
   closeModal();
   clearTimeout(window._syncTimer);
   window._syncTimer = setTimeout(()=>syncToOneDrive(),3000);
   await renderKalender();
-  toast('Termin gespeichert ✓');
+  toast(editId ? 'Gespeichert ✓' : 'Termin gespeichert ✓');
 }
 
 async function showTerminDetail(id) {
@@ -42463,6 +43941,7 @@ async function showTerminDetail(id) {
   const typ  = getTerminTyp(t.typ);
   const done = t.status==='erledigt';
   const abs  = t.status==='abgesagt';
+  const zwName = a546BenutzerName(await idbGetAll('users').catch(()=>[]), t.zugewiesen);   // A546
   const d    = new Date(t.datum+'T12:00:00').toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
   // Packlisten-Status (nur Admin)
   let packBtn='';
@@ -42485,7 +43964,7 @@ async function showTerminDetail(id) {
       ${obj?`<span><i class="ti ti-building" style="font-size:12px"></i> ${esc(obj.name)} · ${esc(obj.ort)}</span>`:''}
       ${t.mieterName?`<span><i class="ti ti-user" style="font-size:12px"></i> ${esc(t.mieterName)}</span>`:''}
       ${t.ersteller?`<span><i class="ti ti-user-circle" style="font-size:12px"></i> ${esc(t.ersteller)} · ${esc(t.erstellt||'')}</span>`:''}
-      ${t.zugewiesen?`<span><i class="ti ti-user-check" style="font-size:12px;color:var(--copper)"></i> <strong>Zugewiesen an:</strong> ${esc(t.zugewiesen)}</span>`:''}
+      ${t.zugewiesen?`<span><i class="ti ti-user-check" style="font-size:12px;color:var(--copper)"></i> <strong>Zugewiesen an:</strong> ${esc(zwName)}</span>`:''}
     </div>
     ${t.notiz?`<div style="background:var(--ink-05);border-radius:8px;padding:10px;font-size:13px;line-height:1.6;margin-bottom:12px;white-space:pre-wrap">${esc(t.notiz)}</div>`:''}
     <div style="display:flex;gap:7px;flex-wrap:wrap">
@@ -42510,52 +43989,9 @@ async function setTerminStatus(id, status) {
   toast(status==='erledigt'?'Termin erledigt ✓':status==='abgesagt'?'Termin abgesagt':'Termin wieder offen');
 }
 
-async function modalEditTermin(id) {
-  const t = await idbGet('termine', id);
-  if (!t) return;
-  const myObj = await getMyObjekte();
-  showModal(`
-    <div class="m-title"><i class="ti ti-pencil"></i> Termin bearbeiten</div>
-    <div class="f"><label for="tTitel">Bezeichnung</label>
-      <input type="text" id="tTitel" value="${escAttr(t.titel)}" spellcheck="true" lang="de"></div>
-    <div class="f"><label for="tTyp">Typ</label>
-      <select id="tTyp">${TERMIN_TYPEN.map(tp=>`<option value="${tp.val}" ${tp.val===t.typ?'selected':''}>${tp.label}</option>`).join('')}</select>
-    </div>
-    <div class="f-row">
-      <div class="f"><label for="tDatum">Datum</label><input type="date" id="tDatum" value="${t.datum}"></div>
-      <div class="f"><label for="tUhrzeit">Uhrzeit (von)</label><input type="time" id="tUhrzeit" value="${t.uhrzeit||''}"></div>
-    </div>
-    <div class="f"><label for="tUhrzeitEnd">Uhrzeit (bis)</label><input type="time" id="tUhrzeitEnd" value="${t.uhrzeitEnd||''}"></div>
-    <div class="f"><label for="tObjekt">Objekt</label>
-      <select id="tObjekt">
-        <option value="">– Kein Objekt –</option>
-        ${myObj.map(o=>`<option value="${o.id}" ${o.id===t.objektId?'selected':''}>${esc(o.name)}</option>`).join('')}
-      </select>
-    </div>
-    <div class="f"><label for="tNotiz">Notiz</label><textarea spellcheck="true" lang="de" id="tNotiz" style="min-height:60px">${esc(t.notiz||'')}</textarea></div>
-    <div class="f-row" style="margin-top:12px">
-      <button class="btn btn-copper btn-full" onclick="updateTermin('${id}')"><i class="ti ti-check"></i> Speichern</button>
-      <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
-    </div>`);
-}
-
-async function updateTermin(id) {
-  const t = await idbGet('termine', id);
-  if (!t) return;
-  t.titel      = document.getElementById('tTitel')?.value?.trim()||t.titel;
-  t.typ        = document.getElementById('tTyp')?.value||t.typ;
-  t.datum      = document.getElementById('tDatum')?.value||t.datum;
-  t.uhrzeit    = document.getElementById('tUhrzeit')?.value||'';
-  t.uhrzeitEnd = document.getElementById('tUhrzeitEnd')?.value||'';
-  t.objektId   = document.getElementById('tObjekt')?.value||null;
-  t.notiz      = document.getElementById('tNotiz')?.value||'';
-  await idbPut('termine', t);
-  closeModal();
-  clearTimeout(window._syncTimer);
-  window._syncTimer = setTimeout(()=>syncToOneDrive(),3000);
-  await renderKalender();
-  toast('Gespeichert ✓');
-}
+/* A546: Bearbeiten nutzt die gemeinsame Maske; die Namen bleiben für bestehende Aufrufer. */
+async function modalEditTermin(id) { return modalAddTermin(null, id); }
+async function updateTermin(id) { return saveTermin(id); }
 
 async function deleteTermin(id) {
   const _t = await idbGet('termine', id).catch(()=>null);   // A468 (FA-03)
@@ -42584,56 +44020,83 @@ async function updateKalBadge() {
 /* ═══════════════════════════════════════════════════════════
    MODAL: AUFGABE HINZUFÜGEN
 ═══════════════════════════════════════════════════════════ */
-async function modalAddAufgabe(mieterId,objektId){
+async function modalAddAufgabe(mieterId,objektId,editId){
+  /* A546: eine Maske für Neu und Bearbeiten. Früher fehlten beim Bearbeiten Objekt, Mieter und „Zugewiesen an“. */
+  const a = editId ? await idbGet('aufgaben', editId).catch(()=>null) : null;
+  if(editId && !a){ toast('Aufgabe nicht gefunden'); return; }
+  if(a){ mieterId = a.mieterId||''; objektId = a.objektId||''; }
   const myObj=await getMyObjekte();
   const mieter=await idbGetAll('mieter');
   const myMieter=mieter.filter(m=>myObj.some(o=>o.id===m.objektId));
+  const x = a || {};
+  const prio = x.prio || 'mittel';
+  const nutzer = istVerwalter() ? (await idbGetAll('users')).filter(u=>u.aktiv!==false&&(u.id!==CU.id||u.id===x.zugewiesen)) : [];
   showModal(`
-    <div class="m-title"><i class="ti ti-plus"></i> Neue Aufgabe</div>
+    <div class="m-title"><i class="ti ${a?'ti-pencil':'ti-plus'}"></i> ${a?'Aufgabe bearbeiten':'Neue Aufgabe'}</div>
     <div class="f"><label for="aObjId">Objekt</label><select id="aObjId">
       <option value="${ALLGEMEIN_ID}" ${objektId===ALLGEMEIN_ID?'selected':''}>Allgemein (alle Objekte)</option>
-      ${myObj.map(o=>`<option value="${o.id}" ${o.id===objektId?'selected':''}>${esc(o.name)}</option>`).join('')}
+      ${a546ObjektOptionen(myObj, objektId)}
     </select></div>
     <div class="f"><label for="aMietId">Mieter (optional)</label><select id="aMietId">
       <option value="">– keinem Mieter zugeordnet –</option>
-      ${myMieter.map(m=>`<option value="${esc(m.id)}" ${m.id===mieterId?'selected':''}>${esc(m.mieter)} (WE ${esc(m.weNr)})</option>`).join('')}
+      ${myMieter.map(m=>`<option value="${escAttr(m.id)}" ${m.id===mieterId?'selected':''}>${esc(m.mieter)} (WE ${esc(m.weNr)})</option>`).join('')}
+      ${mieterId && !myMieter.some(m=>m.id===mieterId) ? `<option value="${escAttr(mieterId)}" selected>WE ${esc(x.weNr||'?')}</option>` : ''}
     </select></div>
-    <div class="f"><label for="aTitel">Titel *</label><input type="text" id="aTitel" placeholder="z. B. Heizung prüfen lassen" spellcheck="true" lang="de"></div>
+    <div class="f"><label for="aTitel">Titel *</label><input type="text" id="aTitel" value="${escAttr(x.titel||'')}" placeholder="z. B. Heizung prüfen lassen" spellcheck="true" lang="de"></div>
     <div class="f-row">
       <div class="f"><label for="aPrio">Priorität</label><select id="aPrio">
-        <option value="niedrig">Niedrig</option>
-        <option value="mittel" selected>Mittel</option>
-        <option value="hoch">Hoch</option>
+        <option value="niedrig" ${prio==='niedrig'?'selected':''}>Niedrig</option>
+        <option value="mittel" ${prio==='mittel'?'selected':''}>Mittel</option>
+        <option value="hoch" ${prio==='hoch'?'selected':''}>Hoch</option>
       </select></div>
-      <div class="f"><label for="aDatum">Fällig am</label><input type="date" id="aDatum" value="${today()}"></div>
+      <div class="f"><label for="aDatum">Fällig am</label><input type="date" id="aDatum" value="${escAttr(a ? (x.datum||'') : today())}"></div>
     </div>
-    <div class="f"><label for="aBeschr">Beschreibung</label><textarea spellcheck="true" lang="de" id="aBeschr" placeholder="Details zur Aufgabe..."></textarea></div>
+    <div class="f"><label for="aBeschr">Beschreibung</label><textarea spellcheck="true" lang="de" id="aBeschr" placeholder="Details zur Aufgabe...">${esc(x.beschreibung||'')}</textarea></div>
     ${istVerwalter()?`<div class="f"><label for="aZugewiesen">Zugewiesen an</label><select id="aZugewiesen">
       <option value="">– nur für mich (Admin-intern) –</option>
-      ${(await idbGetAll('users')).filter(u=>u.aktiv!==false&&u.id!==CU.id).map(u=>`<option value="${escAttr(u.id)}">${esc(u.name)}</option>`).join('')}
+      ${nutzer.map(u=>`<option value="${escAttr(u.id)}" ${u.id===x.zugewiesen?'selected':''}>${esc(u.name)}</option>`).join('')}
+      ${x.zugewiesen && !nutzer.some(u=>u.id===x.zugewiesen) ? `<option value="${escAttr(x.zugewiesen)}" selected>${esc(x.zugewiesenName||x.zugewiesen)}</option>` : ''}
     </select>
     <div style="font-size:11px;color:var(--ink-40);margin-top:2px">Ohne Zuweisung sehen Hausmeister diese Aufgabe nicht.</div></div>`:''}
     <div class="f-row">
-      <button class="btn btn-copper btn-full" data-action-click="saveAufgabe"><i class="ti ti-check"></i> Speichern</button>
+      <button class="btn btn-copper btn-full" data-action-click="saveAufgabe"${a?` data-arg="${escAttr(a.id)}"`:''}><i class="ti ti-check"></i> Speichern</button>
       <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
     </div>`);
 }
 
-async function saveAufgabe(){
+async function saveAufgabe(editId){
   const titel=document.getElementById('aTitel').value.trim();
   if(!titel){toast('Bitte Titel eingeben');return;}
   const mieterId=document.getElementById('aMietId').value;
-  const m=mieterId?(await idbGet('mieter',mieterId)):null;
-  await idbPut('aufgaben',{
-    id:uid(),objektId:document.getElementById('aObjId').value,
-    mieterId:mieterId||null,weNr:m?.weNr||'',
+  const m=mieterId?(await idbGet('mieter',mieterId).catch(()=>null)):null;
+  const zwSel=document.getElementById('aZugewiesen');
+  const felder={
+    objektId:document.getElementById('aObjId').value,
+    mieterId:mieterId||null,
     titel,prio:document.getElementById('aPrio').value,
     datum:document.getElementById('aDatum').value,
     beschreibung:document.getElementById('aBeschr').value,
+  };
+  if(zwSel){   // Hausmeister sehen das Feld nicht - dann bleibt die Zuweisung unverändert
+    felder.zugewiesen=zwSel.value||'';
+    felder.zugewiesenName=zwSel.value?(zwSel.selectedOptions?.[0]?.text||''):'';
+  }
+  if(editId){   // A546: Bearbeiten über dieselbe Maske, alle übrigen Felder (Tagesliste usw.) bleiben
+    const a=await idbGet('aufgaben',editId).catch(()=>null);
+    if(!a){ toast('Aufgabe nicht gefunden'); return; }
+    if(mieterId!==(a.mieterId||'')) felder.weNr=m?.weNr||'';
+    Object.assign(a, felder);
+    a.bearbeitetAm=now(); a.bearbeitetVon=CU?.name||'';
+    await idbPut('aufgaben', a);
+    closeModal(); bcSend('aufgabe_changed',{id:editId});
+    await refreshAufgaben(); await renderDash(); toast('Gespeichert ✓');
+    return;
+  }
+  await idbPut('aufgaben',Object.assign({id:uid()}, felder, {
+    weNr:m?.weNr||'',
     status:'offen',erstellt:now(),ersteller:CU?.name||'',erstellerId:CU?.id||'',
-    zugewiesen:document.getElementById('aZugewiesen')?.value||'',
-    zugewiesenName:document.getElementById('aZugewiesen')?.selectedOptions?.[0]?.text?.replace(/^– .* –$/,'')||'',
-  });
+    zugewiesen:felder.zugewiesen||'', zugewiesenName:felder.zugewiesenName||'',
+  }));
   closeModal(); bcSend('aufgabe_changed',{});
   await refreshAufgaben(); await renderDash(); toast('Aufgabe gespeichert ✓');
 }
@@ -43951,86 +45414,9 @@ async function mieterEndgueltigLoeschen(id){
 
 // Vormieter eines Mieters anzeigen (öffnet die Detailansicht des Vormieters)
 // Punkt 3: Historischen Vormieter manuell anlegen und mit aktuellem Mieter verknüpfen.
-async function modalVormieterAnlegen(mieterId){
-  if(!istVerwalter()){ toast('Nur für Admins'); return; }
-  const m = await idbGet('mieter', mieterId);
-  if(!m){ toast('Mieter nicht gefunden'); return; }
-  const obj = getObj(m.objektId);
-  showModal(`
-    <div class="m-title"><i class="ti ti-history"></i> Vormieter anlegen</div>
-    <div style="background:var(--ink-05);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:13px;color:var(--ink-60)">
-      Historischer Vormieter zu <strong>${esc(m.mieter)}</strong> (WE ${esc(String(m.weNr||''))}, ${obj?.name||''}). Wird als ehemaliger Mieter gespeichert und mit dem aktuellen Mieter verknüpft. Er erscheint nicht in der aktiven Übersicht.
-    </div>
-    <div class="f"><label for="vmName">Name (Nachname, Vorname) *</label>
-      <input type="text" id="vmName" spellcheck="true" lang="de" placeholder="Nachname, Vorname"></div>
-    <div class="f-row">
-      <div class="f"><label for="vmEinzug">Einzug (von)</label><input type="date" id="vmEinzug"></div>
-      <div class="f"><label for="vmAuszug">Auszug (bis)</label><input type="date" id="vmAuszug" value="${m.einzugISO||''}"></div>
-    </div>
-    <div class="f-row">
-      <div class="f"><label for="vmTel">Telefon (optional)</label><input type="tel" id="vmTel"></div>
-      <div class="f"><label for="vmMail">E-Mail (optional)</label><input type="email" id="vmMail"></div>
-    </div>
-    <div class="f"><label for="vmAdresse">Neue Anschrift (für NKA-Nachsendung, optional)</label>
-      <textarea id="vmAdresse" spellcheck="true" lang="de" style="min-height:44px"></textarea></div>
-    <div class="f-row" style="margin-top:12px">
-      <button class="btn btn-copper btn-full" onclick="saveVormieterAnlegen('${mieterId}')"><i class="ti ti-check"></i> Speichern</button>
-      <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
-    </div>`);
-}
-
-async function saveVormieterAnlegen(mieterId){
-  if(!istVerwalter()){ toast('Nur für Admins'); return; }
-  const m = await idbGet('mieter', mieterId);
-  if(!m) return;
-  const name = document.getElementById('vmName')?.value?.trim()||'';
-  if(!name){ toast('Bitte Namen des Vormieters angeben'); return; }
-  const einzugISO = document.getElementById('vmEinzug')?.value||'';
-  let   auszugISO = document.getElementById('vmAuszug')?.value||'';
-  const obj = getObj(m.objektId);
-
-  /* v356: dieselben beiden Regeln wie beim Bankimport und beim Mieterwechsel.
-     Diese dritte Stelle hatte ich in v354 uebersehen. */
-  const _vmMerk = await weMerkmaleVonWohnung(m.objektId, m.weNr);
-  const _grenze = auszugVorEinzug(m.einzugISO);
-  if(_grenze && (!auszugISO || auszugISO > _grenze)){
-    /* Der Vormieter kann nicht laenger gewohnt haben als bis zum Tag vor dem
-       Einzug des jetzigen Mieters. Korrektur wird gesagt, nicht verschwiegen. */
-    if(auszugISO && auszugISO > _grenze){
-      toast('Auszug auf '+new Date(_grenze).toLocaleDateString('de-DE')
-        +' gesetzt – der Nachmieter zieht am '+new Date(m.einzugISO).toLocaleDateString('de-DE')+' ein.', 7000);
-    }
-    auszugISO = _grenze;
-  }
-  const vm = {
-    id: 'm_' + m.objektId + '_' + (m.weNr||'') + '_VM_' + name.replace(/\W/g,'').slice(0,10) + '_' + Date.now().toString(36),
-    objektId: m.objektId, objekt: obj?.name||'',
-    weNr: m.weNr||'', etage: _vmMerk.etage||m.etage||'', flaeche: _vmMerk.flaeche||m.flaeche||'',
-    lage: _vmMerk.lage||m.lage||'',
-    mieter: name,
-    personen_liste: [{name, anrede:'Herr', vertragspartner:true}],
-    personen: 1,
-    telefon: document.getElementById('vmTel')?.value?.trim()||'',
-    email:   document.getElementById('vmMail')?.value?.trim()||'',
-    einzug: einzugISO ? new Date(einzugISO).toLocaleDateString('de-DE') : '',
-    einzugISO,
-    auszug: auszugISO ? new Date(auszugISO).toLocaleDateString('de-DE') : '',
-    auszugISO,
-    neueAdresse: document.getElementById('vmAdresse')?.value?.trim()||'',
-    leerstand: false,
-    _vormieter: true,
-    _nachmieterId: m.id,
-  };
-  await idbPut('mieter', vm);
-  // aktuellen Mieter mit Vormieter verknüpfen
-  m._vormieterId = vm.id;
-  await idbPut('mieter', m);
-  closeModal();
-  clearTimeout(window._syncTimer);
-  window._syncTimer = setTimeout(()=>syncToOneDrive(), 3000);
-  await showMieter(mieterId);
-  toast('Vormieter angelegt ✓');
-}
+/* A547: „Vormieter anlegen“ und „Alt-Mieter anlegen“ sind eine Maske: modalEhemaligerMieter. */
+async function modalVormieterAnlegen(mieterId){ return modalEhemaligerMieter({ mieterId }); }
+async function saveVormieterAnlegen(){ return ehemSpeichern(); }
 
 // Optionen für eine leere Wohnung (Leerstand-Zeile angeklickt). Zeigt Stammdaten,
 // erlaubt Reaktivierung des letzten Mieters oder das Anlegen eines neuen Mieters.
@@ -44065,6 +45451,9 @@ async function modalLeerstandWE(objektId, weNr, vormieterId){
     </button>`:''}
     ${istVerwalter()?`<button class="btn btn-full" style="margin-bottom:8px;border-color:var(--copper);color:var(--copper-d)" onclick="closeModal();modalAushangErstellen('${objektId}','${escJs(String(weNr))}','${vormieterId||''}')">
       <i class="ti ti-printer"></i> Aushang „Wohnung frei" erstellen
+    </button>`:''}
+    ${istVerwalter()?`<button class="btn btn-full" style="margin-bottom:8px" data-action-click="ehemNeuWE" data-arg="${escAttr(objektId)}" data-arg2="${escAttr(String(weNr))}">
+      <i class="ti ti-history"></i> Vor-/Altmieter anlegen
     </button>`:''}
     <div id="leerstandODEl" style="margin-top:12px"></div>
     <button class="btn btn-full" style="margin-top:8px" data-action-click="closeModal">Schließen</button>`);
@@ -44228,7 +45617,7 @@ async function modalAushangErstellen(objektId, weNr, vormieterId){
     </div>` : '';
 
   showModal(`
-    <div class="m-title"><i class="ti ti-printer"></i> Aushang erstellen · WE ${esc(String(weNr))}</div>
+    <div class="m-title"><i class="ti ti-printer"></i> Aushang „Wohnung frei“ · WE ${esc(String(weNr))}</div>
     ${archivHtml}
     <div style="font-size:12px;color:var(--ink-40);margin-bottom:12px">${_archiv ? 'Oder neu erzeugen (ersetzt den gespeicherten): ' : ''}Daten prüfen oder ergänzen, dann „Aushang erzeugen“. ${gw
       ? `Eingaben werden automatisch gespeichert – zuletzt ${esc(zeitDatum(gw.geaendert).toLocaleString('de-DE'))}${gw.von ? ' · ' + esc(gw.von) : ''}. <button type="button" class="btn btn-sm" style="margin-top:6px" data-action-click="aushangVorschlaegeNeu" data-arg="${escAttr(objektId)}" data-arg2="${escAttr(String(weNr))}" data-arg3="${escAttr(vormieterId||'')}"><i class="ti ti-refresh"></i> Vorschläge neu laden</button>`
@@ -45234,6 +46623,7 @@ async function mieterReaktivierenAusfuehren(vormieterId, nachmieterId, modus){
   toast(`✓ „${vm.mieter||''}" ist wieder aktueller Mieter`);
 }
 
+/* A547: nicht mehr aufgerufen – die Wohnung zeigt alle Vor-/Altmieter in einer Liste. */
 async function zeigeVormieter(vormieterId) {
   const vm = await idbGet('mieter', vormieterId);
   if (!vm) { toast('Vormieter nicht gefunden'); return; }
@@ -45245,6 +46635,8 @@ async function zeigeVormieter(vormieterId) {
 
 
 async function modalNeueAdresse(mieterId) {
+  /* A547: ehemalige Mieter über die gemeinsame Maske (neue Anschrift + Zeitraum + Kontakt). */
+  if (istVerwalter()) return modalEhemaligerMieter({ editId: mieterId });
   const m = await idbGet('mieter', mieterId);
   if (!m) return;
   showModal(`
@@ -45947,7 +47339,7 @@ async function modalAddMangel(mieterId,objektId,type='mangel'){
   const istRep=type==='reparatur';
 
   showModal(`
-    <div class="m-title"><i class="ti ti-alert-triangle"></i> Mangel erfassen</div>
+    <div class="m-title"><i class="ti ti-alert-triangle"></i> <span id="mgTitelKopf">${istRep?'Kleinreparatur erfassen':'Mangel erfassen'}</span></div>
     <div class="f"><label for="mgObjId">Objekt</label><select id="mgObjId" onchange="mangelObjChange()">
       ${myObj.map(o=>`<option value="${o.id}" ${o.id===vorObj?'selected':''}>${esc(o.name)}</option>`).join('')}
     </select></div>
@@ -45956,9 +47348,10 @@ async function modalAddMangel(mieterId,objektId,type='mangel'){
     </select></div>
     <div class="f"><label for="mgTitel">Bezeichnung *</label><input type="text" id="mgTitel" placeholder="z. B. Wasserhahn tropft" spellcheck="true" lang="de"></div>
     <label style="display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--ink-05);border-radius:10px;margin-bottom:12px;cursor:pointer">
-      <input type="checkbox" id="mgIstRep" ${istRep?'checked':''} style="width:18px;height:18px;flex-shrink:0">
+      <input type="checkbox" id="mgIstRep" ${istRep?'checked':''} style="width:18px;height:18px;flex-shrink:0" data-action-change="a546RepFelderUmschalten" data-arg="mg">
       <span style="font-size:13px">Dies ist eine <strong>Kleinreparatur</strong> (Material & Arbeitszeit erfassen)</span>
     </label>
+    ${a546RepFelderHTML('mg', {istReparatur:istRep})}
     <div class="f-row">
       <div class="f"><label>Schwere / Dringlichkeit</label><select id="mgSchwere">
         <option value="gering">Gering</option>
@@ -46010,11 +47403,12 @@ function mangelKostenUpdate(){
   const teile=parseFloat(document.getElementById('mgTeile')?.value)||0;
   const std=parseFloat(document.getElementById('mgStunden')?.value)||0;
   const satz=parseFloat(document.getElementById('mgSatz')?.value)||0;
-  const arbeit=std*satz, sum=teile+arbeit;
+  const ext=a546ExtBetrag('mg');   // A546
+  const arbeit=std*satz, sum=teile+arbeit+ext;
   const el=document.getElementById('mgKostenSum');
   if(!el) return;
-  if(teile||arbeit){ el.style.display='block';
-    el.innerHTML=`Material: <strong>${fmtEur(teile)}</strong> &nbsp;·&nbsp; Arbeit: <strong>${fmtEur(arbeit)}</strong> (${std} h × ${fmtEur(satz)}) &nbsp;·&nbsp; Gesamt: <strong>${fmtEur(sum)}</strong>`;
+  if(teile||arbeit||ext){ el.style.display='block';
+    el.innerHTML=`Material: <strong>${fmtEur(teile)}</strong> &nbsp;·&nbsp; Arbeit: <strong>${fmtEur(arbeit)}</strong> (${std} h × ${fmtEur(satz)})${ext?` &nbsp;·&nbsp; Fremdrechnung: <strong>${fmtEur(ext)}</strong>`:''} &nbsp;·&nbsp; Gesamt: <strong>${fmtEur(sum)}</strong>`;
   } else el.style.display='none';
 }
 
@@ -46078,7 +47472,8 @@ async function saveMangel(){
   const teile=parseFloat(document.getElementById('mgTeile')?.value)||0;
   const stunden=parseFloat(document.getElementById('mgStunden')?.value)||0;
   const satz=parseFloat(document.getElementById('mgSatz')?.value)||0;
-  const arbeit=stunden*satz, gesamt=teile+arbeit;
+  const ext=a546ExtBetrag('mg');   // A546
+  const arbeit=stunden*satz, gesamt=rc(teile+arbeit+ext);
   const nummer=await naechsteMangelNr(objektId);
   const entry={
     id:uid(),type:istRep?'reparatur':'mangel',istReparatur:istRep,nummer,
@@ -46088,6 +47483,7 @@ async function saveMangel(){
     beschreibung:document.getElementById('mgBeschr').value,
     kostenTeile:teile||null, stunden:stunden||null, stundensatz:satz||null,
     kostenArbeit:arbeit||null, kosten:gesamt||null,
+    ...(istRep ? { extern:document.getElementById('mgExtern')?.value||'intern', extBetrag:ext||null } : {}),   // A546
     status:document.getElementById('mgStatus').value,
     fotos:window._mangelPhotos||[],
     /* v339: Herkunft aus dem Mieterportal. Wandert ueber OneDrive mit, damit
@@ -48613,7 +50009,7 @@ function mvDirektzahlungDaten(d){
     return { name: roh.replace(/,?\s*geb\..*$/i, '').trim(), geb: String(geb||'').trim() || (m ? m[1] : '') };
   };
   const leer = v => (v && !/^_+$/.test(String(v).trim())) ? String(v).trim() : '';
-  const mieter = [ person(d.mieter1Name, d.mieter1Gebdat), person(d.mieter2Name, '') ]
+  const mieter = [ person(d.mieter1Name, d.mieter1Gebdat), person(d.mieter2Name, d.mieter2Gebdat || '') ]   // A545
     .filter(p => p.name);
   const lage = [leer(d.weBezeichnung) === 'die Wohnung' ? '' : leer(d.weBezeichnung), leer(d.etageLage)]
     .filter(Boolean).join(', ');
@@ -49051,6 +50447,19 @@ async function renderSettings(){
       <button class="btn btn-primary btn-full" data-action-click="modalStartseiteAnpassen"><i class="ti ti-adjustments"></i> Startseite anpassen</button>
     </div>
 
+    <div class="settings-card" data-tab="allgemein">   <!-- A542 -->
+      <div class="card-hdr"><i class="ti ti-lock"></i> Anmeldung mit Fingerabdruck</div>
+      <div id="fpEinstBox"><p style="font-size:13px;color:var(--ink-40)">Wird geprüft …</p></div>
+    </div>
+
+    ${istVerwalter()?`<div class="settings-card" data-tab="allgemein">
+      <div class="card-hdr"><i class="ti ti-calendar-repeat"></i> Regelmäßige Punkte (Tagesliste)</div>
+      <p style="font-size:13px;color:var(--ink-40);margin-bottom:12px;line-height:1.6">
+        Wiederkehrende Aufgaben wie „Mieten einziehen“ am 15. oder die Nebenkostenabrechnung je Haus kommen am Stichtag
+        automatisch als To Do auf die Tagesliste „Heute“.</p>
+      <button class="btn btn-primary btn-full" data-action-click="modalTlRegeln"><i class="ti ti-calendar-repeat"></i> Regelmäßige Punkte bearbeiten</button>
+    </div>`:''}
+
     <div class="settings-card" data-tab="allgemein">
       <div class="card-hdr"><i class="ti ti-user-circle"></i> Angemeldet als</div>
       <div style="display:flex;align-items:center;gap:12px">
@@ -49479,6 +50888,7 @@ async function renderSettings(){
       <button class="btn" data-action-click="modalNichtZugeordnet"><i class="ti ti-search"></i> Anzeigen</button>   <!-- A487 -->
     </div>`:''}
   `;
+  fpEinstellungenZeichnen().catch(e => console.warn('fpEinstellungen:', e));   // A542
   // OneDrive-Status-Karte befüllen
   const odCard = document.getElementById('onedriveSyncCard');
   if (odCard) {
@@ -57981,120 +59391,9 @@ function zaAltWeWechsel(){
   box.innerHTML='<input type="text" id="zaAltWe" inputmode="numeric" placeholder="z. B. 7" autofocus>';
   const inp=document.getElementById('zaAltWe'); if(inp) inp.focus();
 }
-async function zaModalAltMieter(i){
-  const r=ZA_STATE.results[i]; if(!r) return;
-  const konto=ZA_STATE.konto; if(!konto) return;
-  const objekte=konto.objekte.map(oid=>getObj(oid)).filter(Boolean);
-  if(!objekte.length){ toast('Kein Objekt für dieses Konto gefunden.'); return; }
-  const objOpts=objekte.map((o,ix)=>`<option value="${o.id}"${ix===0?' selected':''}>${esc(o.name)}</option>`).join('');
-  const weOpts=await zaWeAuswahlOptionen(objekte[0].id, r.buchung.weHint||'');
-  showModal(`
-    <div class="m-title"><i class="ti ti-history"></i> Alt-Mieter anlegen</div>
-    <div style="background:var(--ink-05);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:12px;color:var(--ink-60)">
-      Wird als <b>ehemaliger Mieter</b> gespeichert (erscheint nicht in der aktiven Übersicht).
-      Die IBAN <b>${esc(fmtIban(r.buchung.iban))}</b> aus der Buchung wird hinterlegt –
-      künftige Importe ordnen Zahlungen dieser Person automatisch zu.
-    </div>
-    <div class="f"><label for="zaAltName">Name (Nachname, Vorname) *</label>
-      <input type="text" id="zaAltName" spellcheck="true" lang="de" value="${esc(r.buchung.name||'')}"></div>
-    <div class="f-row">
-      <div class="f"><label for="zaAltMiete">Kaltmiete (€/Mon.)</label><input type="text" inputmode="decimal" id="zaAltMiete" placeholder="z. B. 735,00"></div>
-      <div class="f"><label for="zaAltNk">NK-Vorauszahlung (€/Mon.)</label><input type="text" inputmode="decimal" id="zaAltNk" placeholder="z. B. 120,00"></div>
-    </div>
-    <div style="font-size:11px;color:var(--ink-40);margin:-4px 0 8px">Ohne Beträge beträgt das Soll dieses Mieters 0,00 € – seine Zahlungen erschienen dann sämtlich als „Guthaben“. Später in der Mieterakte änderbar.</div>
-    <div class="f-row">
-      <div class="f"><label for="zaAltObj">Objekt *</label><select id="zaAltObj" onchange="zaAltObjWechsel()">${objOpts}</select></div>
-      <div class="f"><label for="zaAltEinzug">WE-Nr. *</label><div id="zaAltWeBox"><select id="zaAltWe" onchange="zaAltWeWechsel()">${weOpts}</select></div></div>
-    </div>
-    <div class="f-row">
-      <div class="f"><label>Einzug (optional)</label><input type="date" id="zaAltEinzug"></div>
-      <div class="f"><label for="zaAltAuszug">Auszug (optional)</label><input type="date" id="zaAltAuszug"></div>
-    </div>
-    <div class="f-row" style="margin-top:12px">
-      <button class="btn btn-copper btn-full" onclick="zaAltMieterAnlegen(${i})"><i class="ti ti-check"></i> Anlegen &amp; zuordnen</button>
-      <button class="btn btn-full" onclick="closeModal();zaRenderErgebnis()">Abbrechen</button>
-    </div>`);
-}
-async function zaAltMieterAnlegen(i){
-  const r=ZA_STATE.results[i]; if(!r) return;
-  const name=document.getElementById('zaAltName')?.value?.trim()||'';
-  const objektId=document.getElementById('zaAltObj')?.value||'';
-  let weNr=document.getElementById('zaAltWe')?.value?.trim()||'';
-  if(weNr==='__frei__') weNr='';   // v245: Platzhalter der Auswahlliste
-  if(!name){ toast('Bitte den Namen angeben.'); return; }
-  if(!objektId || !weNr){ toast('Bitte Objekt und WE-Nummer angeben.'); return; }
-  // v220: Doppelanlage verhindern – Alt-Mieter mit gleichem Nachnamen in derselben WE
-  // wird nicht erneut angelegt, sondern die bestehende Zuordnung uebernommen.
-  const nk=zaNachname(name);
-  const doppel=(window._zaMieterCache||[]).find(m=>
-    m.objektId===objektId && String(m.weNr||'')===String(weNr) && zaNachname(m.mieter)===nk);
-  if(doppel){
-    if(!confirm(`Ein Mieter mit dem Nachnamen "${name.split(',')[0].trim()}" existiert bereits in WE ${weNr} („${doppel.mieter}", ${doppel._vormieter?'ehem.':'aktuell'}).\n\nBestehenden Datensatz stattdessen zuordnen?`)){
-      return;
-    }
-    closeModal();
-    await zaIbanAnMieter(doppel.id, r.buchung.iban, r.buchung.name);
-    r.match={mieterId:doppel.id, name:doppel.mieter, weNr:doppel.weNr, via:'iban', status:doppel._vormieter?'ehem':'aktiv', ehem:!!doppel._vormieter, score:100, manuell:true};
-    delete r.einnahme;
-    zaAutoUebernehmen(i);
-    zaRenderErgebnis();
-    return;
-  }
-  const _altMiete=parseBetrag(document.getElementById('zaAltMiete')?.value)||0;   // v241
-  const _altNk=parseBetrag(document.getElementById('zaAltNk')?.value)||0;
-  const einzugISO=document.getElementById('zaAltEinzug')?.value||'';
-  const auszugISO=document.getElementById('zaAltAuszug')?.value||'';
-  const obj=getObj(objektId);
-  const iban=zaNormIban(r.buchung.iban);
-
-  /* v354 (Nutzerbefund Kyffhaeuser 30 WE 11): Flaeche und Etage standen hier
-     fest auf leer, obwohl die Wohnung bekannt ist. Der so angelegte Vormieter
-     bekam eine Abrechnung, in der jede flaechenabhaengige Position 0,00 EUR
-     betrug - rechnerisch stimmig, sachlich falsch. Jetzt werden die Merkmale
-     von einem anderen Mieter derselben Wohnung uebernommen. */
-  const _merk = await weMerkmaleVonWohnung(objektId, weNr, window._zaMieterCache);
-  if(_merk.flaeche===undefined){
-    console.warn('Bankimport: keine Wohnflaeche fuer WE '+weNr+' ermittelbar.');
-    toast('Für WE '+weNr+' ist keine Wohnfläche hinterlegt – bitte im Mieterdatensatz nachtragen.', 6000);
-  }
-
-  /* Das Auszugsdatum muss vor dem Einzug des Nachmieters liegen. Ist keines
-     angegeben, wird es aus dem aktiven Mieter derselben Wohnung abgeleitet. */
-  let _auszugISO = auszugISO;
-  try{
-    const aktiv = (window._zaMieterCache||await idbGetAll('mieter')||[])
-      .find(m=>m && String(m.objektId||'')===String(objektId)
-                && String(m.weNr||'')===String(weNr)
-                && !m._vormieter && !m._zukuenftig);
-    const grenze = aktiv && auszugVorEinzug(aktiv.einzugISO);
-    if(grenze && (!_auszugISO || _auszugISO > grenze)) _auszugISO = grenze;
-  }catch(e){ console.error('Auszugsgrenze:', e && e.message); }
-
-  const vm={
-    id:'m_'+objektId+'_'+weNr+'_VM_'+name.replace(/\W/g,'').slice(0,10)+'_'+Date.now().toString(36),
-    objektId, objekt:obj?.name||'', weNr,
-    etage:_merk.etage||'', flaeche:_merk.flaeche||'', lage:_merk.lage||'',
-    mieter:name,
-    personen_liste:[{name, anrede:'', vertragspartner:true}],
-    personen:1,
-    telefon:'', email:'', anschrift:'',
-    einzug:einzugISO?new Date(einzugISO).toLocaleDateString('de-DE'):'', einzugISO,
-    auszug:_auszugISO?new Date(_auszugISO).toLocaleDateString('de-DE'):'', auszugISO:_auszugISO,
-    iban:iban||'', ibans: iban?[{iban, inhaber:name, bic:'', status:'aktiv', seit:nowIso(), bis:''}]:[],
-    miete: _altMiete||'', nk: _altNk||'', gesamt: (_altMiete||_altNk) ? Math.round((_altMiete+_altNk)*100)/100 : '',
-    leerstand:false, _vormieter:true,
-    _importHinweis:'Aus Bankimport angelegt – Daten prüfen',
-  };
-  await idbPut('mieter', vm);
-  (window._zaMieterCache=window._zaMieterCache||[]).push(vm);
-  r.match={mieterId:vm.id, name, weNr, via:'iban', status:'ehem', ehem:true, score:100, manuell:true};
-  delete r.einnahme;
-  syncSoon();
-  closeModal();
-  toast('Alt-Mieter „'+name+'“ angelegt ✓');
-  zaAutoUebernehmen(i);   // v220: weitere offene Zeilen mit derselben IBAN gleich zuordnen
-  zaRenderErgebnis();
-}
+/* A547: gemeinsame Maske für Vor-/Altmieter (siehe modalEhemaligerMieter). */
+async function zaModalAltMieter(i){ return modalEhemaligerMieter({ zaIndex: i }); }
+async function zaAltMieterAnlegen(){ return ehemSpeichern(); }
 /* v220: Bei einer manuellen Alt-Mieter-Zuordnung alle weiteren offenen Zeilen
    mit exakt derselben IBAN gleich mitzuordnen (Nutzerbefund: „soll fuer die
    anderen Eingaenge auch uebernommen werden"). */
@@ -60929,7 +62228,8 @@ async function rechnObjWechsel(){
   // Reparaturen (offene + des Objekts)
   const rSel=document.getElementById('rReparatur');
   if(rSel){
-    let reps=await idbGetAll('reparaturen');
+    let reps=(await idbGetAll('reparaturen')).filter(x=>x.type!=='austausch')
+      .concat((await idbGetAll('maengel').catch(()=>[])).filter(x=>x && (x.istReparatur||x.type==='reparatur')));   // A546
     if(objId) reps=reps.filter(x=>x.objektId===objId);
     reps=reps.sort((a,b)=>(b.datum||'').localeCompare(a.datum||''));
     rSel.innerHTML='<option value="">– wählen –</option>'+
@@ -61007,7 +62307,7 @@ async function rechnungSpeichern(id){
     if(mieterId){ const m=await idbGet('mieter',mieterId).catch(()=>null); mieterName=m?(`WE ${m.weNr||''} · ${hauptmieterNameVoll(m)||m.mieter||''}`):null; /* A417 (B6): war m.name */ }
   } else if(zuordnung==='reparatur'){
     reparaturId=document.getElementById('rReparatur')?.value||null;
-    if(reparaturId){ const rp=await idbGet('reparaturen',reparaturId).catch(()=>null); reparaturTitel=rp?.titel||null; }
+    if(reparaturId){ const rp=(await idbGet('reparaturen',reparaturId).catch(()=>null)) || (await idbGet('maengel',reparaturId).catch(()=>null)); reparaturTitel=rp?.titel||null; }   // A546
   }
 
   const bestehend = id ? await idbGet('rechnungen', id).catch(()=>null) : null;
@@ -64308,19 +65608,38 @@ async function editMangel(id, store) {
   if (!m) return;
   closeModal();
   const istRep = m.istReparatur||m.type==='reparatur';
+  /* A546: dieselben Felder wie „Mangel erfassen“ - Objekt, Mieter/WE, Datum und Status fehlten. */
+  const myObj = await getMyObjekte();
+  window._mangelAlleMieter = (await idbGetAll('mieter')).filter(x=>myObj.some(o=>o.id===x.objektId));
+  const doneVal = store==='reparaturen' ? 'erledigt' : 'behoben';
+  const stOpts = [['offen','Offen'],[doneVal,'Behoben / Erledigt']];
+  if (m.status && !stOpts.some(o=>o[0]===m.status)) stOpts.push([m.status, m.status]);
+  const altPos = a546AltPositionen(m);
   showModal(`
     <div class="m-title"><i class="ti ti-pencil"></i> Bearbeiten${m.nummer?' · '+esc(m.nummer):''}</div>
+    <div class="f"><label for="em_obj">Objekt</label><select id="em_obj" onchange="a546EmObjWechsel()">
+      ${a546ObjektOptionen(myObj, m.objektId||'')}
+    </select></div>
+    <div class="f"><label for="em_miet">Mieter / Wohneinheit (optional)</label><select id="em_miet"></select></div>
     <div class="f"><label for="em_titel">Bezeichnung</label><input type="text" id="em_titel" value="${esc(m.titel)}"></div>
     <label style="display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--ink-05);border-radius:10px;margin-bottom:12px;cursor:pointer">
-      <input type="checkbox" id="em_istRep" ${istRep?'checked':''} style="width:18px;height:18px;flex-shrink:0">
+      <input type="checkbox" id="em_istRep" ${istRep?'checked':''} style="width:18px;height:18px;flex-shrink:0" data-action-change="a546RepFelderUmschalten" data-arg="em">
       <span style="font-size:13px">Dies ist eine <strong>Kleinreparatur</strong></span>
     </label>
+    ${a546RepFelderHTML('em', m)}
     <div class="f-row">
       <div class="f"><label>Schwere</label><select id="em_schwere">
         ${['gering','mittel','schwerwiegend'].map(v=>`<option ${m.schwere===v?'selected':''}>${v}</option>`).join('')}
       </select></div>
+      <div class="f"><label for="em_datum">Datum</label><input type="date" id="em_datum" value="${escAttr(m.datum||'')}"></div>
+    </div>
+    <div class="f-row">
+      <div class="f"><label for="em_status">Status</label><select id="em_status">
+        ${stOpts.map(([v,l])=>`<option value="${escAttr(v)}" ${(m.status||'offen')===v?'selected':''}>${esc(l)}</option>`).join('')}
+      </select></div>
       <div class="f"><label for="em_teile">Materialkosten Teile (€)</label><input type="number" inputmode="decimal" id="em_teile" value="${m.kostenTeile||''}" step="0.01" oninput="emKostenUpdate()"></div>
     </div>
+    ${altPos ? `<div style="font-size:12px;color:var(--ink-60);margin:-4px 0 10px">Bereits erfasste Positionen (Arbeit/Material): <b>${fmtEur(altPos)}</b> – bleiben erhalten und zählen zur Summe.</div>` : ''}
     <div class="f-row">
       <div class="f"><label for="em_stunden">Arbeitsstunden</label><input type="number" inputmode="decimal" id="em_stunden" value="${m.stunden||''}" step="0.25" oninput="emKostenUpdate()"></div>
       <div class="f"><label for="em_satz">Stundensatz (€/h)</label><input type="number" inputmode="decimal" id="em_satz" value="${m.stundensatz||''}" step="0.01" oninput="emKostenUpdate()"></div>
@@ -64340,6 +65659,8 @@ async function editMangel(id, store) {
       <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
     </div>`);
   window._emFotos = (m.fotos||[]).slice();
+  window._emAltPos = altPos;
+  a546EmObjWechsel(m.mieterId||'');
   renderEmFotoGrid();
   emKostenUpdate();
 }
@@ -64383,11 +65704,12 @@ function emKostenUpdate(){
   const teile=parseFloat(document.getElementById('em_teile')?.value)||0;
   const std=parseFloat(document.getElementById('em_stunden')?.value)||0;
   const satz=parseFloat(document.getElementById('em_satz')?.value)||0;
-  const arbeit=std*satz, sum=teile+arbeit;
+  const ext=a546ExtBetrag('em'), alt=Number(window._emAltPos)||0;   // A546
+  const arbeit=std*satz, sum=teile+arbeit+ext+alt;
   const el=document.getElementById('em_kostenSum');
   if(!el) return;
-  if(teile||arbeit){ el.style.display='block';
-    el.innerHTML=`Material: <strong>${fmtEur(teile)}</strong> · Arbeit: <strong>${fmtEur(arbeit)}</strong> · Gesamt: <strong>${fmtEur(sum)}</strong>`;
+  if(teile||arbeit||ext||alt){ el.style.display='block';
+    el.innerHTML=`Material: <strong>${fmtEur(teile)}</strong> · Arbeit: <strong>${fmtEur(arbeit)}</strong>${ext?` · Fremdrechnung: <strong>${fmtEur(ext)}</strong>`:''}${alt?` · Positionen: <strong>${fmtEur(alt)}</strong>`:''} · Gesamt: <strong>${fmtEur(sum)}</strong>`;
   } else el.style.display='none';
 }
 
@@ -64404,7 +65726,39 @@ async function saveEditMangel(id, store) {
   const satz    = parseFloat(document.getElementById('em_satz').value)||0;
   m.kostenTeile = teile||null; m.stunden=stunden||null; m.stundensatz=satz||null;
   m.kostenArbeit= (stunden*satz)||null;
-  m.kosten      = (teile+stunden*satz)||null;
+  /* A546: Alte Reparatur-Einträge führen Arbeit/Material als Listen. Früher setzte Speichern hier die Kosten
+     auf die leeren Einzelfelder zurück und die Listen fielen aus der Summe. Jetzt zählen sie mit. */
+  const ext = a546ExtBetrag('em');
+  if (m.istReparatur) { m.extern = document.getElementById('emExtern')?.value || m.extern || 'intern'; m.extBetrag = ext || null; }
+  else if (m.extBetrag) { m.extBetrag = null; }
+  m.kosten      = rc(teile + stunden*satz + ext + a546AltPositionen(m)) || null;
+  if (store==='reparaturen') m.gesamt = m.kosten || 0;
+  /* A546: Objekt, Mieter/WE, Datum, Status */
+  const neuObj = document.getElementById('em_obj')?.value;
+  if (neuObj) m.objektId = neuObj;
+  const neuMiet = document.getElementById('em_miet')?.value || '';
+  if (neuMiet !== (m.mieterId||'')) {
+    const nm = neuMiet ? await idbGet('mieter', neuMiet).catch(()=>null) : null;
+    m.mieterId = neuMiet || null; m.weNr = nm?.weNr || '';
+  }
+  const neuDatum = document.getElementById('em_datum')?.value;
+  if (neuDatum !== undefined) m.datum = neuDatum || m.datum || '';
+  const warErl = m.status==='behoben' || m.status==='erledigt';
+  const neuSt = document.getElementById('em_status')?.value || m.status;
+  const istErl = neuSt==='behoben' || neuSt==='erledigt';
+  if (neuSt !== m.status) {
+    m.status = neuSt;
+    if (istErl && !warErl) {
+      m.erledigtAm = today(); erledigtVermerk(m, CU?.name||'', CU?.id||'', new Date());
+      if (!m.kommentare) m.kommentare = [];
+      m.kommentare.push({ autor:CU?.name||'–', datum:now(), text:'Status geändert zu: erledigt' });
+      if (m.portalMeldungId) { try{ await portalMeldungStatusStill(m.portalMeldungId,'erledigt'); }catch(e){} }
+    } else if (!istErl && warErl) {
+      delete m.erledigtFoto; delete m.erledigtAm; delete m.erledigtVon; erledigtVermerkLoeschen(m);
+      if (!m.kommentare) m.kommentare = [];
+      m.kommentare.push({ autor:CU?.name||'–', datum:now(), text:'Status geändert zu: offen' });
+    }
+  }
   // §12-P23/23a: neu aufgenommene Fotos (dataURL) nach OneDrive auslagern
   // (Store `maengel`/`aufgaben` via FOTO_FELDER). Vorhandene Referenzen und
   // Alt-Strings bleiben unveraendert; bei Upload-Fehler bleibt die dataURL
@@ -64426,7 +65780,8 @@ async function saveEditMangel(id, store) {
   }
   m.bearbeitetAm = now(); m.bearbeitetVon = CU?.name||'';
   await idbPut(store, m);
-  window._emFotos=null;
+  window._emFotos=null; window._emAltPos=0;
+  bcSend('mangel_changed',{id});
   closeModal(); toast('Gespeichert ✓');
   clearTimeout(window._syncTimer); window._syncTimer=setTimeout(()=>syncToOneDrive(),3000);
   await refreshAufgaben(); await renderDash();
@@ -64451,37 +65806,9 @@ async function deleteMangelConfirm(id, store) {
 /* ═══════════════════════════════════════════════════════════
    AUFGABE BEARBEITEN
 ═══════════════════════════════════════════════════════════ */
-async function editAufgabe(id) {
-  const a = await idbGet('aufgaben', id);
-  if (!a) return;
-  const myObj = await getMyObjekte();
-  showModal(`
-    <div class="m-title"><i class="ti ti-pencil"></i> Aufgabe bearbeiten</div>
-    <div class="f"><label>Titel</label><input type="text" id="ea_titel" value="${escAttr(a.titel)}"></div>
-    <div class="f-row">
-      <div class="f"><label for="ea_prio">Priorität</label><select id="ea_prio">
-        ${['niedrig','mittel','hoch'].map(v=>`<option ${a.prio===v?'selected':''}>${v}</option>`).join('')}
-      </select></div>
-      <div class="f"><label for="ea_datum">Fällig am</label><input type="date" id="ea_datum" value="${a.datum||''}"></div>
-    </div>
-    <div class="f"><label for="ea_beschr">Beschreibung</label><textarea spellcheck="true" lang="de" id="ea_beschr">${escAttr(a.beschreibung||'')}</textarea></div>
-    <div class="f-row">
-      <button class="btn btn-copper btn-full" onclick="saveEditAufgabe('${id}')"><i class="ti ti-check"></i> Speichern</button>
-      <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
-    </div>`);
-}
-
-async function saveEditAufgabe(id) {
-  const a = await idbGet('aufgaben', id);
-  if (!a) return;
-  a.titel        = document.getElementById('ea_titel').value.trim()||a.titel;
-  a.prio         = document.getElementById('ea_prio').value;
-  a.datum        = document.getElementById('ea_datum').value;
-  a.beschreibung = document.getElementById('ea_beschr').value;
-  a.bearbeitetAm = now(); a.bearbeitetVon=CU?.name||'';
-  await idbPut('aufgaben', a);
-  closeModal(); await refreshAufgaben(); toast('Gespeichert ✓');
-}
+/* A546: Bearbeiten nutzt die gemeinsame Maske; die Namen bleiben für bestehende Aufrufer. */
+async function editAufgabe(id) { return modalAddAufgabe(null, null, id); }
+async function saveEditAufgabe(id) { return saveAufgabe(id); }
 
 /* ═══════════════════════════════════════════════════════════
    TASK HTML – mit Bearbeiten-Button
@@ -65898,7 +67225,7 @@ const EINMALIG_AKTIONEN = [
   'erstelleKautionsEndabrechnung','erstelleMietbescheinigung','erzeugeEinzugsprotokoll',
   'aushangErzeugen','mvErzeugen','wgbErzeugeUndDrucke','mbPdfErzeugen',
   'saveNewMieter','saveNewUser','saveNeuerZaehler','saveNeuerStellplatz',
-  'saveNeuerTgMieter','saveVormieterAnlegen','saveInteressent','saveMangel',
+  'saveNeuerTgMieter','saveVormieterAnlegen','ehemSpeichern','saveInteressent','saveMangel',
   'saveAufgabe','saveTermin','saveLagerArtikel','saveLagerort','saveReparatur',
   'saveEinkauf','saveVersicherung','saveVersorger','saveWartung','saveSegment',
   'saveVentilNeu','saveBranchenbuch','saveKaution','saveErstattung',
