@@ -1499,7 +1499,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=41;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
-const APP_VERSION = '2026-12-15-A548';
+const APP_VERSION = '2026-12-15-A551';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -9534,8 +9534,8 @@ async function sammleWohnungen(){
     const key=wohnungsKennung(objektId, we);   // v301: eine einzige Kennungsquelle
     const bisher=proSchluessel[key];
     if(!bisher){ proSchluessel[key]={m,objektId,we,key}; return; }
-    const hatMail=!!String(m.email||'').trim();
-    const bisherMail=!!String(bisher.m.email||'').trim();
+    const hatMail=!!mieterEmailFuerPortal(m);          // A549: auch Personenliste
+    const bisherMail=!!mieterEmailFuerPortal(bisher.m);
     if(hatMail && !bisherMail) proSchluessel[key]={m,objektId,we,key};
   });
   /* v299: Feldnamen an portal-sync.js angeglichen. Bis v298 lieferte diese
@@ -9555,7 +9555,7 @@ async function sammleWohnungen(){
          hier, weil ihn allein der Briefdruck braucht. */
       regCode: regCodeGueltig(m.portalRegCode) ? m.portalRegCode : '',
       name: (m.mieter||m.name||'').trim(),
-      email: (m.email||'').trim(),
+      email: mieterEmailFuerPortal(m),   // A549
       objektName: obj.name||'',
       adresse: [obj.name, obj.ort].filter(Boolean).join(', '),
       lage: [m.etage||'', 'WE '+we].filter(Boolean).join(' · ')
@@ -9678,16 +9678,19 @@ async function portalVerzeichnisLaden(){
    zaehlen NICHT als aktiv - genau sie sind der Grund fuer diese Ansicht. */
 async function portalVerzeichnisAbgleich(wohnungen){
   const alle = await idbGetAll('mieter').catch(()=>[]);
-  const aktiv = new Map();
+  const aktiv = new Map(), appMail = new Map();
   for(const m of alle){
     if(!m || m._vormieter || m._zukuenftig || m.leerstand) continue;
     if(!m.objektId || m.weNr==null || m.weNr==='') continue;
-    aktiv.set(wohnungsKennung(m.objektId, m.weNr), m);
+    const k = wohnungsKennung(m.objektId, m.weNr);
+    aktiv.set(k, m);
+    const mail = mieterEmailFuerPortal(m);   // A549: wie der Push - erste Person mit E-Mail
+    if(mail && !appMail.has(k)) appMail.set(k, mail);
   }
   return (wohnungen||[]).map(w => {
     const k = String(w.kennung||'').toUpperCase();
     const m = aktiv.get(k) || null;
-    return { ...w, _aktiv: !!m, _mieterName: m ? (m.mieter||'') : '' };
+    return { ...w, _aktiv: !!m, _mieterName: m ? (m.mieter||'') : '', _appMail: appMail.get(k) || '' };
   });
 }
 
@@ -9738,6 +9741,7 @@ async function portalVerzeichnisZeichnen(){
   const verwaist = (_portalVerz.verwaisteRowkeys||[]);
   const ohneMv = liste.filter(x => !x._aktiv);
   const registriert = liste.filter(x => x.registriert).length;
+  const mailOffen = liste.filter(x => portalVerzMailAbweichung(x)).length;   // A549
 
   const kopf = `
     <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--ink-40);margin-bottom:10px">
@@ -9745,7 +9749,12 @@ async function portalVerzeichnisZeichnen(){
       <span><b style="color:var(--ink)">${registriert}</b> registriert</span>
       <span style="color:${ohneMv.length?'var(--amber-d,#9a6b00)':'var(--ink-40)'}">
         <b>${ohneMv.length}</b> ohne aktives Mietverhältnis</span>
+      ${mailOffen?`<span style="color:var(--amber-d,#9a6b00)"><b>${mailOffen}</b> E-Mail${mailOffen===1?'':'s'} aus der App noch nicht im Portal</span>`:''}
     </div>
+    ${mailOffen?`<div style="border:1px solid var(--amber,#e0a800);border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <span style="flex:1 1 220px">Das Portal kennt nur, was zuletzt übertragen wurde. In der App eingetragene E-Mails kommen erst mit der nächsten Übertragung an.</span>
+      <button class="btn btn-sm btn-copper" data-action-click="portalVerzJetztUebertragen"><i class="ti ti-cloud-upload"></i> Portal jetzt aktualisieren</button>
+    </div>`:''}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
       <button class="btn btn-sm" data-action-click="portalVerzFilterUmschalten">
         <i class="ti ti-filter"></i> ${_portalVerzNurAlt?'Alle anzeigen':'Nur ohne Mietverhältnis'}</button>
@@ -9806,6 +9815,8 @@ function portalVerzKarte(x){
     <div style="font-size:13px;margin-bottom:2px">${esc(x.name||'—')}</div>
     <div style="font-size:12px;color:var(--ink-40);margin-bottom:6px">${esc(x.email||'keine E-Mail hinterlegt')}${
       x.emailQuelle==='mieter'?' · <i class="ti ti-user-check"></i> vom Mieter selbst eingetragen':''}</div>
+    ${(()=>{ const a = portalVerzMailAbweichung(x); return a ? `<div style="font-size:12px;color:var(--amber-d,#9a6b00);margin:-2px 0 6px">
+      <i class="ti ti-arrow-big-up-line"></i> In der App: <b>${esc(x._appMail)}</b> – ${a==='fehlt'?'fehlt im Portal':'im Portal steht eine andere'}, wird mit der nächsten Übertragung gesetzt</div>` : ''; })()}
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       ${mv}
       ${x._aktiv&&x._mieterName?`<span style="font-size:11px;color:var(--ink-40)">Akte: ${esc(x._mieterName)}</span>`:''}
@@ -23918,6 +23929,7 @@ async function mvStammVorbelegen(we){
   if(w.kellerNr) set('mvMitbenutzung', w.kellerNr);
 }
 async function mvWohnungVorbelegen(){
+  if(MV_DRAFT && MV_DRAFT.objektId){ try{ await mvEnergieVorbelegen(); }catch(e){ console.warn('mvEnergieVorbelegen:', e); } }   // A551
   if(!MV_DRAFT || !MV_DRAFT.objektId || !MV_DRAFT.weNr || MV_DRAFT.weNr === '__neu') return;
   try{ await mvStammVorbelegen(MV_DRAFT.weNr); }catch(e){ console.warn('mvStammVorbelegen:', e); }
   try{ await mvMieteVorbelegen(); }catch(e){ console.warn('mvMieteVorbelegen:', e); }
@@ -32830,9 +32842,11 @@ async function mvRenderGeneratorModal(){
         <div class="f"><label for="mvNkV">NK-Vorschuss (EUR)</label><input type="number" inputmode="decimal" id="mvNkV" step="0.01" value="${esc(d.nkVorschuss||'')}" oninput="mvBerechneGesamt()"></div>
       </div>
       <div class="f-row">
-        <div class="f" id="mvHeizVWrap"><label for="mvHeizV">Heizkosten-Vorschuss (EUR)</label><input type="number" inputmode="decimal" id="mvHeizV" step="0.01" value="${esc(d.heizVorschuss||'')}" oninput="mvBerechneGesamt()"></div>
+        <div class="f" id="mvHeizVWrap"><label for="mvHeizV">Heizkosten-Vorschuss (EUR)</label><input type="number" inputmode="decimal" id="mvHeizV" step="0.01" value="${esc(d.heizVorschuss||'')}" data-alt="${esc(d.heizVorschuss||'')}" oninput="mvHeizEingabe()"></div>
         <div class="f"><label for="mvGesamt">Gesamt (autom.)</label><input type="text" id="mvGesamt" value="" readonly style="background:var(--ink-05)"></div>
       </div>
+      <div id="mvHeizInfo" style="font-size:11px;color:var(--ink-60);margin:-2px 0 8px"></div>
+      <div id="mvNkHinweis"></div>
 
       <div class="f-section-title" style="margin-top:8px"><i class="ti ti-lock-dollar"></i> Kaution</div>
       <div class="f-row">
@@ -32956,6 +32970,7 @@ function mvBerechneGesamt(){
   const heizSichtbar = document.getElementById('mvHeizVWrap')?.style.display !== 'none';
   const g = num('mvKalt') + num('mvNkV') + (heizSichtbar?num('mvHeizV'):0);
   const out=document.getElementById('mvGesamt'); if(out) out.value = g? g.toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})+' EUR' : '';
+  mvNkHinweisAktualisieren().catch(()=>{});   // A550
 }
 function mvWarnKr(){
   const v=parseFloat(String(document.getElementById('mvKrEinzel')?.value||'').replace(',','.'))||0;
@@ -32972,6 +32987,7 @@ function mvOnHeizVarChange(){
   let eff = sel;
   if(!eff){ eff = MV_DRAFT?._heizAuto || 'B'; }
   const istC = (eff==='C');
+  if(istC) mvHeizZurueckAnNk();   // A550: Heizbetrag geht an die NK zurück
   mvToggle('mvHeizVWrap', !istC);
   mvBerechneGesamt();
 }
@@ -39208,6 +39224,179 @@ function portalVerzStandortSetzen(){ _portalVerzStandort = this && this.value ||
 function portalVerzSortierungSetzen(){ _portalVerzSortierung = this && this.value || 'standort'; portalVerzeichnisZeichnen(); }
 
 registerActions({ portalVerzStandortSetzen, portalVerzSortierungSetzen });
+
+/* ═══════════════════════════════════════════════════════════
+   A549 (15.12.2026): E-Mails App ↔ Portal-Verzeichnis
+   1. Der Push nahm nur das Akte-Feld m.email. Steht die Adresse nur in der
+      Personenliste (Vertragspartei), ging sie nicht ins Portal. Jetzt dieselbe
+      Quelle wie „Kontaktdaten der Mieter“ (personenMitSpiegel).
+   2. Das Portal-Verzeichnis zeigt je Wohnung, wenn die App eine E-Mail kennt,
+      die im Portal fehlt oder abweicht, und bietet „Portal jetzt aktualisieren“.
+   ═══════════════════════════════════════════════════════════ */
+function mieterEmailFuerPortal(m){
+  if(!m) return '';
+  const direkt = String(m.email || '').trim();
+  if(direkt) return direkt;
+  const L = personenMitSpiegel(m).filter(p => p && !p.verstorben);
+  const vp = L.find(p => p.vertragspartner && String(p.email || '').trim());
+  const irgend = vp || L.find(p => String(p.email || '').trim());
+  return irgend ? String(irgend.email).trim() : '';
+}
+/* Abweichung je Portal-Eintrag: App-Mail fehlt im Portal oder ist eine andere. */
+function portalVerzMailAbweichung(x){
+  const app = String(x._appMail || '').trim().toLowerCase();
+  if(!app) return '';
+  const portal = String(x.email || '').trim().toLowerCase();
+  if(!portal) return 'fehlt';
+  if(portal !== app && x.emailQuelle !== 'mieter') return 'anders';   // vom Mieter selbst geändert = gewollt
+  return '';
+}
+async function portalVerzJetztUebertragen(){
+  if(!confirm('Alle belegten Wohnungen jetzt ins Mieterportal übertragen?\n\nDer Push legt an und aktualisiert Name und E-Mail; er entfernt nichts.')) return;
+  await wohnungenExportPush();
+  _portalVerz = null;
+  await portalVerzeichnisZeichnen();
+}
+registerActions({ portalVerzJetztUebertragen });
+
+/* ═══════════════════════════════════════════════════════════
+   A550 (15.12.2026): Mietvertrag – Heizkosten-Vorschuss und NK-Vorschuss
+   1. Wird ein Heizkosten-Vorschuss eingetragen, sinkt der NK-Vorschuss um
+      denselben Betrag; die Gesamtvorauszahlung bleibt gleich (der Vorschlag aus
+      Aushang/Vormiete ist die Summe aus NK und Heizung). Wird die Heizung
+      wieder herausgenommen (oder Variante C), geht der Betrag zurück an die NK.
+   2. Hinweis aus der letzten abgelegten Nebenkostenabrechnung dieser Wohnung:
+      Nachzahlung, Kosten je Monat und ob NK + Heizung sie decken.
+   ═══════════════════════════════════════════════════════════ */
+function mvZahlFeld(id){ return parseFloat(String(document.getElementById(id)?.value || '').replace(',', '.')) || 0; }
+function mvRund2(x){ return Math.round(x * 100) / 100; }
+
+function mvHeizEingabe(){
+  const heiz = document.getElementById('mvHeizV'), nk = document.getElementById('mvNkV');
+  if(!heiz || !nk) return;
+  const alt = parseFloat(String(heiz.dataset.alt || '').replace(',', '.')) || 0;
+  const neu = mvZahlFeld('mvHeizV');
+  const delta = mvRund2(neu - alt);
+  heiz.dataset.alt = String(neu);
+  if(delta && String(nk.value || '').trim() !== ''){
+    const nkNeu = mvRund2(mvZahlFeld('mvNkV') - delta);
+    nk.value = nkNeu > 0 ? String(nkNeu) : '0';
+    const info = document.getElementById('mvHeizInfo');
+    if(info) info.innerHTML = nkNeu < 0
+      ? '<span style="color:var(--red,#c0392b)"><i class="ti ti-alert-triangle"></i> Der Heizkosten-Vorschuss ist höher als der bisherige NK-Vorschuss – NK auf 0 gesetzt, bitte prüfen.</span>'
+      : '<i class="ti ti-arrows-exchange"></i> NK-Vorschuss entsprechend angepasst – die Gesamtvorauszahlung bleibt gleich.';
+  }
+  mvBerechneGesamt();
+}
+
+/* Heizung ausgeblendet (Variante C): Betrag an die NK zurückgeben, damit nichts verloren geht. */
+function mvHeizZurueckAnNk(){
+  const heiz = document.getElementById('mvHeizV');
+  if(!heiz) return;
+  const h = mvZahlFeld('mvHeizV');
+  if(!h) return;
+  const nk = document.getElementById('mvNkV');
+  if(nk && String(nk.value || '').trim() !== '') nk.value = String(mvRund2(mvZahlFeld('mvNkV') + h));
+  heiz.value = ''; heiz.dataset.alt = '0';
+}
+
+/* Letztes Abrechnungsergebnis dieser Wohnung (neuester Zeitraum, gleich welcher Mieter). */
+async function mvLetzteNkaDerWohnung(objektId, weNr){
+  if(!objektId || !weNr || weNr === '__neu') return null;
+  const alle = await idbGetAll('nka_archiv').catch(() => []);
+  const mieter = await idbGetAll('mieter').catch(() => []);
+  const objVon = {}; for(const m of mieter) if(m && m.id) objVon[m.id] = m.objektId;
+  let best = null;
+  for(const a of (alle || [])){
+    if(!a || a._deleted || !Array.isArray(a.mieterErgebnisse)) continue;
+    for(const e of a.mieterErgebnisse){
+      if(!e || String(e.weNr || '') !== String(weNr)) continue;
+      const obj = objVon[e.mieterId] || a.objektId;
+      if(obj !== objektId) continue;
+      if(!best || String(a.bis || '') > String(best.bis || '')) best = { von:a.von, bis:a.bis, jahr:a.jahr, name:e.mieterName || '', gesamt:Number(e.gesamt) || 0, vzJahres:Number(e.vzJahres) || 0, diff:Number(e.diff) || 0 };
+    }
+  }
+  return best;
+}
+function mvMonateZwischen(von, bis){
+  if(!von || !bis) return 12;
+  const a = new Date(von + 'T12:00:00'), b = new Date(bis + 'T12:00:00');
+  if(isNaN(a) || isNaN(b)) return 12;
+  const m = (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth()) + 1;
+  return m > 0 && m <= 24 ? m : 12;
+}
+async function mvNkHinweisAktualisieren(){
+  const box = document.getElementById('mvNkHinweis');
+  if(!box || !MV_DRAFT) return;
+  const schl = MV_DRAFT.objektId + '|' + MV_DRAFT.weNr;
+  if(MV_DRAFT._nkaSchl !== schl){
+    MV_DRAFT._nkaSchl = schl;
+    MV_DRAFT._nkaLetzte = await mvLetzteNkaDerWohnung(MV_DRAFT.objektId, MV_DRAFT.weNr).catch(() => null);
+  }
+  const n = MV_DRAFT._nkaLetzte;
+  if(!n || !n.gesamt){ box.innerHTML = ''; return; }
+  const heizSichtbar = document.getElementById('mvHeizVWrap')?.style.display !== 'none';
+  const vz = mvZahlFeld('mvNkV') + (heizSichtbar ? mvZahlFeld('mvHeizV') : 0);
+  const monate = mvMonateZwischen(n.von, n.bis);
+  const kostenMonat = mvRund2(n.gesamt / monate);
+  const fehlt = mvRund2(kostenMonat - vz);
+  const zr = (n.von && n.bis) ? vzaDatum(n.von) + '–' + vzaDatum(n.bis) : (n.jahr || '');
+  const ergebnis = n.diff > 0 ? 'Nachzahlung <b>' + fmtEur(n.diff) + '</b>' : (n.diff < 0 ? 'Guthaben ' + fmtEur(-n.diff) : 'ausgeglichen');
+  const zuWenig = vz > 0 && fehlt > 0.5;
+  if(!zuWenig && !(n.diff > 0)){ box.innerHTML = ''; return; }
+  box.innerHTML = `<div style="border:1px solid ${zuWenig ? 'var(--amber,#e0a800)' : 'var(--ink-10)'};background:${zuWenig ? 'var(--amber-l,#FFF4E0)' : 'transparent'};border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.5;margin:-2px 0 10px">
+    <b><i class="ti ti-${zuWenig ? 'alert-triangle' : 'info-circle'}"></i> Letzte Nebenkostenabrechnung dieser Wohnung (${esc(zr)}${n.name ? ', ' + esc(n.name) : ''}):</b> ${ergebnis}.<br>
+    Kosten ca. <b>${fmtEur(kostenMonat)}</b> im Monat; geplant sind NK${heizSichtbar ? ' + Heizung' : ''} <b>${fmtEur(vz)}</b>.
+    ${zuWenig ? `<br><b>Die Vorauszahlung reicht voraussichtlich nicht</b> – es fehlen etwa ${fmtEur(fehlt)} im Monat (${fmtEur(mvRund2(fehlt * 12))} im Jahr).
+      <button type="button" class="btn btn-sm" style="margin-top:6px" data-action-click="mvNkAufKosten" data-arg="${escAttr(String(fehlt))}"><i class="ti ti-arrow-up"></i> NK-Vorschuss um ${fmtEur(Math.ceil(fehlt))} erhöhen</button>`
+      : '<br>Die geplante Vorauszahlung deckt die Kosten der letzten Abrechnung.'}
+    <div style="color:var(--ink-60);margin-top:4px">Grundlage ist der Vormieter – andere Personenzahl oder anderes Heizverhalten verschieben die Kosten.</div>
+  </div>`;
+}
+function mvNkAufKosten(fehlt){
+  const nk = document.getElementById('mvNkV');
+  if(!nk) return;
+  nk.value = String(mvRund2(mvZahlFeld('mvNkV') + Math.ceil(Number(fehlt) || 0)));
+  mvBerechneGesamt();
+}
+registerActions({ mvNkAufKosten });
+
+/* ═══════════════════════════════════════════════════════════
+   A551 (15.12.2026): Mietvertrag – Energieausweis aus den Objekt-Stammdaten
+   Der Dialog las nur den Entwurf; die im Objekt (objekt_stamm.energieausweis)
+   gepflegten Angaben kamen nie an. Jetzt: Kennwerte werden in ein leeres Feld
+   übernommen; „Vorgelegt“ wird nur bei einem neuen Entwurf auf „ja“ gesetzt
+   (gespeicherte Entwürfe behalten ihre Wahl). Hinweis zu § 80 Abs. 4 GEG und
+   Warnung bei abgelaufenem Ausweis.
+   ═══════════════════════════════════════════════════════════ */
+async function mvEnergieVorbelegen(){
+  if(!MV_DRAFT || !MV_DRAFT.objektId) return;
+  const kw = document.getElementById('mvEnergieKw'), vor = document.getElementById('mvEnergie');
+  if(!kw || !vor) return;
+  const geb = (await idbGet('objekt_stamm', MV_DRAFT.objektId).catch(() => null)) || {};
+  const e = geb.energieausweis || null;
+  const text = energieausweisText(e);
+  let info = document.getElementById('mvEnergieInfo');
+  if(!info){
+    info = document.createElement('div'); info.id = 'mvEnergieInfo';
+    info.style.cssText = 'font-size:11px;line-height:1.4;margin:-2px 0 8px';
+    const zeile = kw.closest ? kw.closest('.f-row') : null;
+    if(zeile && zeile.parentNode) zeile.parentNode.insertBefore(info, zeile.nextSibling);
+  }
+  if(!text){
+    info.innerHTML = '<span style="color:var(--ink-60)"><i class="ti ti-info-circle"></i> Im Objekt ist kein Energieausweis hinterlegt (Objekt → Bearbeiten → Energieausweis).</span>';
+    return;
+  }
+  if(!String(kw.value || '').trim()) kw.value = text;
+  if(MV_DRAFT.energieausweis === undefined && !MV_DRAFT._energieAuto){
+    vor.value = 'ja';
+    const anl = document.getElementById('mvAnlEnergie'); if(anl) anl.checked = true;
+  }
+  MV_DRAFT._energieAuto = true;
+  const warn = energieausweisWarnung(e);
+  info.innerHTML = `<span style="color:var(--ink-60)"><i class="ti ti-info-circle"></i> Aus den Objekt-Stammdaten übernommen. „ja“ nur stehen lassen, wenn der Ausweis bei der Besichtigung vorgelegt wurde (§ 80 Abs. 4 GEG).</span>`
+    + (warn ? `<br><span style="color:var(--red,#c0392b)"><i class="ti ti-alert-triangle"></i> ${esc(warn)}</span>` : '');
+}
 
 /* ═══════════════════════════════════════════════════════════
    SERIENBRIEF EIGENTÜMERWECHSEL (v301)
