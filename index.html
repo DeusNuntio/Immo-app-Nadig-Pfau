@@ -1493,14 +1493,15 @@ const STORE_DEFS = {
   /* A532: Mail-Entwürfe der Mieter-Mail-Maske. Eigener Store - 'tenant_mails' ist das Versandprotokoll;
      ein Entwurf dort würde in jedem Verlauf als „gesendet“ zählen. Gelöscht wird beim Senden oder von Hand. */
   mail_entwuerfe:      { sync:true, merge:true, index:['mieterId','objektId','interessentId'] }, // A532
+  vers_schaeden:       { sync:true, merge:true, index:['versicherungId','objektId'] },          // A556
 };
 /* Abgeleitete Listen – NIE separat pflegen. */
 const STORES_ALLE  = Object.keys(STORE_DEFS);                                     // DB-Anlage
 const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);                 // Backup + Sync + Snapshot
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
-const DB_NAME='immo_v2', DB_VER=41;   // A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
-const APP_VERSION = '2026-12-15-A555';
+const DB_NAME='immo_v2', DB_VER=42;   // A556: +vers_schaeden · A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
+const APP_VERSION = '2026-12-18-A556';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -19454,8 +19455,10 @@ function versArtLabel(v){
   return a?a.label:(v.artText||v.art||'');
 }
 async function getVersicherungenFuerObjekt(objektId){
-  const list=await idbGetAll('versicherungen','objektId',objektId).catch(()=>[]);
-  return (list||[]).sort((a,b)=>(a.art||'').localeCompare(b.art||''));
+  /* A556: ein Vertrag kann mehrere Häuser abdecken (mitObjekte) */
+  const alle=await idbGetAll('versicherungen').catch(()=>[]);
+  const list=(alle||[]).filter(v=>v.objektId===objektId||(Array.isArray(v.mitObjekte)&&v.mitObjekte.includes(objektId)));
+  return list.sort((a,b)=>(a.art||'').localeCompare(b.art||''));
 }
 
 // Verwaltungs-Modal: alle Versicherungen eines Objekts
@@ -19463,6 +19466,7 @@ async function modalVersicherungen(objektId){
   if(!istVerwalter()){ toast('Nur für Admins'); return; }
   const obj=getObj(objektId);
   const list=await getVersicherungenFuerObjekt(objektId);
+  const kurz={}; for(const v of list) kurz[v.id]=await vsVertragKurzHTML(v);   // A556
   const zeilen = list.length
     ? list.map(v=>`
         <div style="border:1px solid var(--ink-10);border-radius:8px;padding:10px 12px;margin-bottom:8px">
@@ -19471,6 +19475,9 @@ async function modalVersicherungen(objektId){
               <div style="font-weight:600;font-size:13px;color:var(--ink)"><i class="ti ti-shield-half" style="font-size:12px;color:var(--copper)"></i> ${esc(versArtLabel(v))}</div>
               ${v.gesellschaft?`<div style="font-size:12px;color:var(--ink-60);margin-top:2px">${esc(v.gesellschaft)}</div>`:''}
               ${v.scheinNr?`<div style="font-size:11px;color:var(--ink-40);margin-top:1px">VS-Nr.: ${esc(v.scheinNr)}</div>`:''}
+              ${vsZahl(v.beitrag)>0?`<div style="font-size:11px;color:var(--ink-40)">Beitrag ${esc(fmtEur(vsZahl(v.beitrag)))} jährlich${v.ablauf?' · bis '+esc(vsDatumDe(v.ablauf)):''}</div>`:''}
+              ${vsObjekteVon(v).length>1?`<div style="font-size:11px;color:var(--ink-40)"><i class="ti ti-building" style="font-size:10px"></i> ${esc(vsObjekteText(v))}</div>`:''}
+              ${v.dokUrl?`<div style="font-size:11px"><a href="${escAttr(v.dokUrl)}" target="_blank" rel="noopener" style="color:var(--copper)"><i class="ti ti-file-text" style="font-size:10px"></i> Vertrag öffnen</a></div>`:''}
               ${v.schadenEmail?`<div style="font-size:11px;color:var(--ink-40)"><i class="ti ti-mail" style="font-size:10px"></i> ${esc(v.schadenEmail)}</div>`:''}
               ${v.schadenTel?`<div style="font-size:11px;color:var(--ink-40)"><i class="ti ti-phone" style="font-size:10px"></i> ${esc(v.schadenTel)}</div>`:''}
             </div>
@@ -19479,6 +19486,7 @@ async function modalVersicherungen(objektId){
               <button class="btn btn-sm btn-danger" onclick="versicherungLoeschen('${objektId}','${v.id}')"><i class="ti ti-trash"></i></button>
             </div>
           </div>
+          ${kurz[v.id]||''}
         </div>`).join('')
     : '<div style="font-size:13px;color:var(--ink-40);padding:8px 0">Noch keine Versicherungen hinterlegt.</div>';
   showModal(`
@@ -19488,7 +19496,8 @@ async function modalVersicherungen(objektId){
     <div class="f-row" style="margin-top:12px">
       <button class="btn btn-copper btn-full" onclick="modalVersicherungEdit('${objektId}','')"><i class="ti ti-plus"></i> Versicherung hinzufügen</button>
       <button class="btn btn-full" data-action-click="closeModal">Schließen</button>
-    </div>`);
+    </div>
+    <button class="btn btn-full btn-sm" style="margin-top:8px" onclick="modalVsStartdaten('${objektId}')"><i class="ti ti-download"></i> Provinzial-Daten 2027 und Schäden übernehmen</button>`);
 }
 
 // Anlage/Bearbeitung einer einzelnen Versicherung
@@ -19519,8 +19528,29 @@ async function modalVersicherungEdit(objektId, versId){
         <div class="f"><label for="vsTel">Schaden-Telefon</label>
           <input type="tel" id="vsTel" value="${esc(v.schadenTel||'')}" placeholder="optional"></div>
       </div>
+      <div style="font-size:12px;font-weight:600;color:var(--ink-60);margin:12px 0 6px">Vertragsdaten</div>
+      <div class="f-row">
+        <div class="f"><label for="vsBeitrag">Jahresbeitrag (€, inkl. VSt)</label>
+          <input type="text" inputmode="decimal" id="vsBeitrag" value="${esc(vsZahl(v.beitrag)>0?String(v.beitrag).replace('.',','):'')}" placeholder="z. B. 11.320,32"></div>
+        <div class="f"><label for="vsSb">Selbstbeteiligung (€)</label>
+          <input type="text" inputmode="decimal" id="vsSb" value="${esc(v.sb===''||v.sb==null?'':String(v.sb).replace('.',','))}" placeholder="z. B. 0"></div>
+      </div>
+      <div class="f-row">
+        <div class="f"><label for="vsBeginn">Beginn</label><input type="date" id="vsBeginn" value="${esc(v.beginn||'')}"></div>
+        <div class="f"><label for="vsAblauf">Ablauf</label><input type="date" id="vsAblauf" value="${esc(v.ablauf||'')}"></div>
+      </div>
+      <div class="f"><label for="vsSumme">Versicherungssumme</label>
+        <input type="text" id="vsSumme" value="${esc(v.versSumme||'')}" placeholder="z. B. 287.280 Mark (Wert 1914)"></div>
+      <div class="f"><label for="vsGefahren">Versicherte Gefahren</label>
+        <input type="text" id="vsGefahren" value="${esc(v.gefahren||'')}" placeholder="z. B. Feuer, Leitungswasser, Sturm/Hagel"></div>
+      <div class="f"><label for="vsBeitraege">Beiträge früherer Jahre (für die Schadenquote)</label>
+        <textarea id="vsBeitraege" style="min-height:44px" placeholder="je Zeile: 2025 = 5.500,00">${esc(vsBeitraegeText(v.beitraege))}</textarea></div>
+      <div class="f"><label>Gilt auch für</label>
+        <div style="display:flex;flex-wrap:wrap;gap:4px 12px">${OBJEKTE.filter(o=>o.id!==objektId&&o.gruppe===(obj?.gruppe||'')).map(o=>`<label style="font-size:13px;display:flex;align-items:center;gap:4px"><input type="checkbox" class="vsMitObj" value="${escAttr(o.id)}" ${(v.mitObjekte||[]).includes(o.id)?'checked':''}> ${esc(o.name)}</label>`).join('')||'<span style="font-size:12px;color:var(--ink-40)">–</span>'}</div></div>
+      <div class="f"><label for="vsDokUrl">Link zum Vertrag (OneDrive)</label>
+        <input type="url" id="vsDokUrl" value="${esc(v.dokUrl||'')}" placeholder="https://…"></div>
       <div class="f"><label for="vsNotiz">Notiz (optional)</label>
-        <textarea id="vsNotiz" spellcheck="true" lang="de" style="min-height:44px" placeholder="z. B. Selbstbeteiligung 250 €">${esc(v.notiz||'')}</textarea></div>
+        <textarea id="vsNotiz" spellcheck="true" lang="de" style="min-height:44px" placeholder="z. B. Rabatte, Kündigungsfrist">${esc(v.notiz||'')}</textarea></div>
     </div>
     <div class="f-row" style="margin-top:12px">
       <button class="btn btn-copper btn-full" onclick="saveVersicherung('${objektId}','${versId}')"><i class="ti ti-check"></i> Speichern</button>
@@ -19536,7 +19566,10 @@ async function saveVersicherung(objektId, versId){
   if(!istVerwalter()){ toast('Nur für Admins'); return; }
   const g=id=>document.getElementById(id)?.value?.trim()||'';
   const art=document.getElementById('vsArt')?.value||'haftpflicht';
-  const rec={
+  const alt=versId?await idbGet('versicherungen',versId).catch(()=>null):null;   // A556: Felder anderer Masken nicht verlieren
+  const dokUrl=g('vsDokUrl');
+  if(dokUrl && !/^https:\/\//i.test(dokUrl)){ toast('Der Link muss mit https:// beginnen'); return; }
+  const rec=Object.assign({}, alt||{}, {
     id: versId || ('vers_'+objektId+'_'+Date.now().toString(36)),
     objektId,
     art,
@@ -19547,9 +19580,16 @@ async function saveVersicherung(objektId, versId){
     schadenEmail:g('vsEmail'),
     schadenTel:g('vsTel'),
     notiz:g('vsNotiz'),
+    beitrag: g('vsBeitrag')===''?'':parseBetrag(g('vsBeitrag')),
+    sb: g('vsSb')===''?'':parseBetrag(g('vsSb')),
+    beginn:g('vsBeginn'), ablauf:g('vsAblauf'),
+    versSumme:g('vsSumme'), gefahren:g('vsGefahren'),
+    beitraege:vsBeitraegeLesen(document.getElementById('vsBeitraege')?.value||''),
+    mitObjekte:[...document.querySelectorAll('.vsMitObj:checked')].map(x=>x.value),
+    dokUrl,
     geaendert:now(),
     updatedAt:nowIso(),
-  };
+  });
   await idbPut('versicherungen',rec);
   clearTimeout(window._syncTimer);
   window._syncTimer=setTimeout(()=>syncToOneDrive(),2000);
@@ -19558,12 +19598,353 @@ async function saveVersicherung(objektId, versId){
 }
 async function versicherungLoeschen(objektId, versId){
   if(!istVerwalter()){ toast('Nur für Admins'); return; }
-  if(!confirm('Diese Versicherung wirklich löschen?')) return;
+  const nSchaeden=(await vsSchaedenFuerVertrag(versId)).length;   // A556
+  if(!confirm(nSchaeden?`Diese Versicherung mit ${nSchaeden} erfassten Schäden wirklich löschen?`:'Diese Versicherung wirklich löschen?')) return;
+  for(const sd of await vsSchaedenFuerVertrag(versId)) await deleteMitTombstone('vers_schaeden', sd.id);
   await deleteMitTombstone('versicherungen', versId);
   clearTimeout(window._syncTimer);
   window._syncTimer=setTimeout(()=>syncToOneDrive(),2000);
   toast('Versicherung gelöscht');
   await modalVersicherungen(objektId);
+}
+
+/* ═══════════════════════════════════════════════════════════
+   A556 (18.12.2026) – Versicherungsschäden und Schadenquote
+
+   Je Versicherungsvertrag (Store 'versicherungen') eine Liste der
+   gemeldeten Schäden (neuer Store 'vers_schaeden', Index versicherungId
+   und objektId) und eine Auswertung je Kalenderjahr:
+     Schadenaufwand = gezahlt + Reserve
+     Schadenquote   = Schadenaufwand / Jahresbeitrag des Jahres
+   Die Quote rechnet bewusst gegen den Beitrag, nicht gegen die
+   Versicherungssumme – so rechnen die Versicherer. Fehlt der Beitrag
+   eines Jahres, rechnet sie mit dem aktuellen Beitrag und zeigt „≈“.
+
+   Ein Vertrag kann mehrere Häuser abdecken (Feld mitObjekte), z. B.
+   Kyffhäuser 28–32 oder Inrather 181–185. Er erscheint dann bei jedem
+   dieser Häuser.
+
+   Startdaten: Provinzial-Schadenaufstellung (Mail D. Hoffmann vom
+   16.12.2026) und Provinzial-Anträge ab 01.01.2027 (Mail vom 17.12.2026).
+   Feste IDs, damit ein zweites Übernehmen nichts doppelt anlegt.
+   ═══════════════════════════════════════════════════════════ */
+
+const VS_SCHADEN_ARTEN = [
+  {key:'lw',      label:'Leitungswasser'},
+  {key:'feuer',   label:'Feuer'},
+  {key:'sturm',   label:'Sturm/Hagel'},
+  {key:'glas',    label:'Glas'},
+  {key:'elementar', label:'Elementar'},
+  {key:'haftpflicht', label:'Haftpflicht'},
+  {key:'sonstige', label:'Sonstiges'},
+];
+const VS_SCHADEN_STATUS = [
+  {key:'gemeldet',  label:'Gemeldet',    chip:'chip-warn'},
+  {key:'pruefung',  label:'In Prüfung',  chip:'chip-warn'},
+  {key:'offen',     label:'Nicht abgeschlossen', chip:'chip-warn'},
+  {key:'reguliert', label:'Reguliert',   chip:'chip-ok'},
+  {key:'abgelehnt', label:'Abgelehnt',   chip:''},
+];
+function vsArtLabel(k){ return (VS_SCHADEN_ARTEN.find(a => a.key === k) || {label:k || '–'}).label; }
+function vsStatus(k){ return VS_SCHADEN_STATUS.find(s => s.key === k) || VS_SCHADEN_STATUS[0]; }
+function vsZahl(v){ const n = Number(v); return isFinite(n) ? n : 0; }
+function vsAufwand(s){ return s.status === 'abgelehnt' ? 0 : vsZahl(s.gezahlt) + vsZahl(s.reserve); }
+function vsDatumDe(iso){ return /^\d{4}-\d{2}-\d{2}/.test(iso || '') ? iso.slice(8,10) + '.' + iso.slice(5,7) + '.' + iso.slice(0,4) : '–'; }
+function vsQuoteText(q){ return q == null ? '–' : Math.round(q * 100).toLocaleString('de-DE') + ' %'; }
+
+/* Beiträge je Jahr: Textfeld mit Zeilen „2026 = 5.778,80“ → {2026: 5778.8} */
+function vsBeitraegeLesen(text){
+  const out = {};
+  String(text || '').split(/\n|;/).forEach(z => {
+    const m = z.match(/^\s*(\d{4})\s*[:=]\s*(.+)$/);
+    if(m){ const b = parseBetrag(m[2]); if(b > 0) out[m[1]] = b; }
+  });
+  return out;
+}
+function vsBeitraegeText(obj){
+  return Object.keys(obj || {}).sort().map(j => j + ' = ' + vzaEur(obj[j]).replace(' €', '')).join('\n');
+}
+/* Beitrag eines Jahres: aus der Liste, sonst der aktuelle (ungefähr). */
+function vsBeitragFuerJahr(v, jahr){
+  const liste = (v && v.beitraege) || {};
+  if(liste[jahr] > 0) return { betrag: liste[jahr], ca: false };
+  if(v && vsZahl(v.beitrag) > 0) return { betrag: vsZahl(v.beitrag), ca: true };
+  return { betrag: 0, ca: true };
+}
+
+/* Alle Häuser eines Vertrags (Hauptobjekt + mitObjekte). */
+function vsObjekteVon(v){ return [v.objektId].concat(Array.isArray(v.mitObjekte) ? v.mitObjekte : []).filter(Boolean); }
+function vsObjekteText(v){ return vsObjekteVon(v).map(id => getObj(id)?.name || id).join(', '); }
+
+async function vsSchaedenFuerVertrag(versId){
+  const l = await idbGetAll('vers_schaeden', 'versicherungId', versId).catch(() => []);
+  return (l || []).sort((a, b) => String(b.datum || '').localeCompare(String(a.datum || '')));
+}
+
+/* Auswertung je Jahr; jahre = Anzahl der letzten Jahre für die Summe. */
+function vsAuswertung(v, schaeden, jahre){
+  const proJahr = {};
+  for(const s of schaeden){
+    const j = String(s.datum || '').slice(0, 4);
+    if(!/^\d{4}$/.test(j)) continue;
+    const p = proJahr[j] || (proJahr[j] = { jahr:j, anzahl:0, gezahlt:0, reserve:0, aufwand:0 });
+    p.anzahl++; p.gezahlt += s.status === 'abgelehnt' ? 0 : vsZahl(s.gezahlt);
+    p.reserve += s.status === 'abgelehnt' ? 0 : vsZahl(s.reserve); p.aufwand += vsAufwand(s);
+  }
+  const zeilen = Object.values(proJahr).sort((a, b) => b.jahr.localeCompare(a.jahr));
+  for(const z of zeilen){
+    const b = vsBeitragFuerJahr(v, z.jahr);
+    z.beitrag = b.betrag; z.ca = b.ca; z.quote = b.betrag > 0 ? z.aufwand / b.betrag : null;
+  }
+  const bis = new Date().getFullYear();
+  const von = bis - (jahre || 5) + 1;
+  let aufwand = 0, beitrag = 0, ca = false, anzahl = 0;
+  for(let j = von; j <= bis; j++){
+    const z = proJahr[String(j)];
+    if(z){ aufwand += z.aufwand; anzahl += z.anzahl; }
+    const b = vsBeitragFuerJahr(v, String(j)); beitrag += b.betrag; if(b.ca) ca = true;
+  }
+  return { zeilen, summe: { von, bis, anzahl, aufwand, beitrag, ca, quote: beitrag > 0 ? aufwand / beitrag : null } };
+}
+
+/* Kurzzeile im Vertrags-Modal */
+async function vsVertragKurzHTML(v){
+  const sl = await vsSchaedenFuerVertrag(v.id);
+  const a = vsAuswertung(v, sl, 5);
+  const offen = sl.filter(s => ['gemeldet','pruefung','offen'].includes(s.status)).length;
+  return `<div style="display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--ink-10);font-size:12px;color:var(--ink-60)">
+    <div style="flex:1;min-width:0">
+      ${sl.length ? `${sl.length} Schäden · Aufwand 5 J. ${esc(fmtEur(a.summe.aufwand))} · Quote ${a.summe.ca ? '≈ ' : ''}${esc(vsQuoteText(a.summe.quote))}${offen ? ` · <span style="color:var(--copper)">${offen} offen</span>` : ''}` : 'Noch keine Schäden erfasst'}
+    </div>
+    <button class="btn btn-sm" onclick="modalVsSchaeden('${escJs(v.id)}')"><i class="ti ti-flame"></i> Schäden</button>
+  </div>`;
+}
+
+/* Schadenliste + Auswertung eines Vertrags */
+async function modalVsSchaeden(versId){
+  if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  const v = await idbGet('versicherungen', versId).catch(() => null);
+  if(!v){ toast('Vertrag nicht gefunden'); return; }
+  const sl = await vsSchaedenFuerVertrag(versId);
+  const a = vsAuswertung(v, sl, 5);
+  const jahrZeilen = a.zeilen.map(z => `<tr>
+      <td style="padding:4px 6px">${z.jahr}</td><td style="padding:4px 6px;text-align:right">${z.anzahl}</td>
+      <td style="padding:4px 6px;text-align:right">${esc(fmtEur(z.aufwand))}</td>
+      <td style="padding:4px 6px;text-align:right">${z.beitrag ? (z.ca ? '≈ ' : '') + esc(fmtEur(z.beitrag)) : '–'}</td>
+      <td style="padding:4px 6px;text-align:right;font-weight:600;${z.quote > 0.7 ? 'color:var(--red,#c0392b)' : ''}">${esc(vsQuoteText(z.quote))}</td></tr>`).join('');
+  const liste = sl.length ? sl.map(s => {
+    const st = vsStatus(s.status);
+    return `<div style="display:flex;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--ink-10);cursor:pointer" onclick="modalVsSchadenEdit('${escJs(versId)}','${escJs(s.id)}')">
+      <div style="flex:1;min-width:0">
+        <div style="font-size:13px;color:var(--ink);font-weight:600">${esc(vsDatumDe(s.datum))} · ${esc(vsArtLabel(s.art))}${s.objektId && vsObjekteVon(v).length > 1 ? ` · <span style="font-weight:400;color:var(--ink-60)">${esc(getObj(s.objektId)?.name || '')}</span>` : ''}</div>
+        <div style="font-size:12px;color:var(--ink-60);margin-top:2px">${s.schadenNr ? 'Nr. ' + esc(s.schadenNr) + ' · ' : ''}gezahlt ${esc(fmtEur(vsZahl(s.gezahlt)))}${vsZahl(s.reserve) ? ' · Reserve ' + esc(fmtEur(vsZahl(s.reserve))) : ''}${vsZahl(s.sb) ? ' · SB ' + esc(fmtEur(vsZahl(s.sb))) : ''}</div>
+        ${s.notiz ? `<div style="font-size:11px;color:var(--ink-40);margin-top:2px;overflow-wrap:anywhere">${esc(s.notiz)}</div>` : ''}
+      </div>
+      <span class="chip ${st.chip}" style="font-size:10px;padding:1px 6px;flex-shrink:0">${esc(st.label)}</span>
+    </div>`;
+  }).join('') : '<div style="font-size:13px;color:var(--ink-40);padding:8px 0">Noch keine Schäden erfasst.</div>';
+  showModal(`
+    <div class="m-title"><i class="ti ti-flame"></i> Schäden – ${esc(versArtLabel(v))}</div>
+    <div style="font-size:12px;color:var(--ink-40);margin-bottom:10px">${esc(v.gesellschaft || '')}${v.scheinNr ? ' · VS-Nr. ' + esc(v.scheinNr) : ''} · ${esc(vsObjekteText(v))}</div>
+    <div style="max-height:62vh;overflow-y:auto;padding-right:4px">
+      <div style="border:1px solid var(--ink-10);border-radius:8px;padding:10px 12px;margin-bottom:10px">
+        <div style="font-size:13px;font-weight:600;color:var(--ink)">Schadenquote ${a.summe.von}–${a.summe.bis}: ${a.summe.ca ? '≈ ' : ''}${esc(vsQuoteText(a.summe.quote))}</div>
+        <div style="font-size:12px;color:var(--ink-60);margin-top:2px">${a.summe.anzahl} Schäden · Aufwand ${esc(fmtEur(a.summe.aufwand))} · Beiträge ${a.summe.ca ? '≈ ' : ''}${esc(fmtEur(a.summe.beitrag))}</div>
+        ${a.zeilen.length ? `<table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:8px">
+          <tr style="color:var(--ink-40)"><th style="text-align:left;padding:4px 6px;font-weight:500">Jahr</th><th style="text-align:right;padding:4px 6px;font-weight:500">Anz.</th><th style="text-align:right;padding:4px 6px;font-weight:500">Aufwand</th><th style="text-align:right;padding:4px 6px;font-weight:500">Beitrag</th><th style="text-align:right;padding:4px 6px;font-weight:500">Quote</th></tr>
+          ${jahrZeilen}</table>` : ''}
+        <div style="font-size:11px;color:var(--ink-40);margin-top:6px;line-height:1.4">Aufwand = gezahlt + Reserve. Quote = Aufwand ÷ Jahresbeitrag. „≈“: für dieses Jahr ist kein Beitrag hinterlegt, gerechnet wird mit dem aktuellen.</div>
+      </div>
+      ${liste}
+    </div>
+    <div class="f-row" style="margin-top:12px">
+      <button class="btn btn-copper btn-full" onclick="modalVsSchadenEdit('${escJs(versId)}','')"><i class="ti ti-plus"></i> Schaden erfassen</button>
+      <button class="btn btn-full" onclick="modalVersicherungen('${escJs(v.objektId)}')">Zurück</button>
+    </div>`);
+}
+
+async function modalVsSchadenEdit(versId, schadenId){
+  if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  const v = await idbGet('versicherungen', versId).catch(() => null);
+  if(!v){ toast('Vertrag nicht gefunden'); return; }
+  let s = { id:'', versicherungId:versId, objektId:v.objektId, schadenNr:'', datum:today(), art:'lw', gemeldet:'', gezahlt:'', reserve:'', sb:'', status:'gemeldet', mangelId:'', notiz:'' };
+  if(schadenId){ const ex = await idbGet('vers_schaeden', schadenId).catch(() => null); if(ex) s = ex; }
+  const objOpts = vsObjekteVon(v).map(id => `<option value="${escAttr(id)}" ${s.objektId === id ? 'selected' : ''}>${esc(getObj(id)?.name || id)}</option>`).join('');
+  const artOpts = VS_SCHADEN_ARTEN.map(x => `<option value="${x.key}" ${s.art === x.key ? 'selected' : ''}>${esc(x.label)}</option>`).join('');
+  const stOpts = VS_SCHADEN_STATUS.map(x => `<option value="${x.key}" ${s.status === x.key ? 'selected' : ''}>${esc(x.label)}</option>`).join('');
+  const zahl = x => (x === '' || x == null) ? '' : String(x).replace('.', ',');
+  const mngl = (await idbGetAll('maengel').catch(() => [])).filter(m => vsObjekteVon(v).includes(m.objektId))
+    .sort((x, y) => String(y.datum || '').localeCompare(String(x.datum || ''))).slice(0, 80);
+  const mOpts = '<option value="">– kein Mangel –</option>' + mngl.map(m => `<option value="${escAttr(m.id)}" ${s.mangelId === m.id ? 'selected' : ''}>${esc((m.nummer ? m.nummer + ' · ' : '') + (m.titel || '').slice(0, 60))}</option>`).join('');
+  showModal(`
+    <div class="m-title"><i class="ti ti-flame"></i> ${schadenId ? 'Schaden bearbeiten' : 'Schaden erfassen'}</div>
+    <div style="font-size:12px;color:var(--ink-40);margin-bottom:10px">${esc(versArtLabel(v))} · ${esc(v.gesellschaft || '')}</div>
+    <div style="max-height:60vh;overflow-y:auto;padding-right:4px">
+      <div class="f-row">
+        <div class="f"><label for="vssDatum">Schadendatum</label><input type="date" id="vssDatum" value="${escAttr(s.datum || '')}"></div>
+        <div class="f"><label for="vssArt">Art</label><select id="vssArt">${artOpts}</select></div>
+      </div>
+      ${vsObjekteVon(v).length > 1 ? `<div class="f"><label for="vssObj">Haus</label><select id="vssObj">${objOpts}</select></div>` : ''}
+      <div class="f-row">
+        <div class="f"><label for="vssNr">Schadennummer</label><input type="text" id="vssNr" value="${escAttr(s.schadenNr || '')}" placeholder="z. B. 26.0033612.6"></div>
+        <div class="f"><label for="vssStatus">Stand</label><select id="vssStatus">${stOpts}</select></div>
+      </div>
+      <div class="f-row">
+        <div class="f"><label for="vssGemeldet">Gemeldet (€)</label><input type="text" inputmode="decimal" id="vssGemeldet" value="${escAttr(zahl(s.gemeldet))}" placeholder="optional"></div>
+        <div class="f"><label for="vssGezahlt">Gezahlt (€)</label><input type="text" inputmode="decimal" id="vssGezahlt" value="${escAttr(zahl(s.gezahlt))}"></div>
+      </div>
+      <div class="f-row">
+        <div class="f"><label for="vssReserve">Reserve (€)</label><input type="text" inputmode="decimal" id="vssReserve" value="${escAttr(zahl(s.reserve))}" placeholder="noch erwartete Zahlung"></div>
+        <div class="f"><label for="vssSb">Selbstbeteiligung (€)</label><input type="text" inputmode="decimal" id="vssSb" value="${escAttr(zahl(s.sb))}"></div>
+      </div>
+      <div class="f"><label for="vssMangel">Zugehöriger Mangel</label><select id="vssMangel">${mOpts}</select></div>
+      <div class="f"><label for="vssNotiz">Notiz</label><textarea id="vssNotiz" spellcheck="true" lang="de" style="min-height:44px">${esc(s.notiz || '')}</textarea></div>
+    </div>
+    <div class="f-row" style="margin-top:12px">
+      <button class="btn btn-copper btn-full" onclick="vsSchadenSpeichern('${escJs(versId)}','${escJs(s.id || '')}')"><i class="ti ti-check"></i> Speichern</button>
+      <button class="btn btn-full" onclick="modalVsSchaeden('${escJs(versId)}')">Zurück</button>
+    </div>
+    ${schadenId ? `<button class="btn btn-full btn-danger" style="margin-top:8px" onclick="vsSchadenLoeschen('${escJs(versId)}','${escJs(schadenId)}')"><i class="ti ti-trash"></i> Schaden löschen</button>` : ''}`);
+}
+
+async function vsSchadenSpeichern(versId, schadenId){
+  if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  const v = await idbGet('versicherungen', versId).catch(() => null);
+  if(!v) return;
+  const g = id => document.getElementById(id)?.value?.trim() || '';
+  const b = id => { const t = g(id); return t === '' ? '' : parseBetrag(t); };
+  const datum = g('vssDatum');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(datum)){ toast('Bitte das Schadendatum angeben'); return; }
+  const alt = schadenId ? await idbGet('vers_schaeden', schadenId).catch(() => null) : null;
+  const rec = Object.assign({}, alt || {}, {
+    id: schadenId || ('vss_' + uid()),
+    versicherungId: versId,
+    objektId: g('vssObj') || (alt && alt.objektId) || v.objektId,
+    datum, art: g('vssArt') || 'sonstige', schadenNr: g('vssNr'), status: g('vssStatus') || 'gemeldet',
+    gemeldet: b('vssGemeldet'), gezahlt: b('vssGezahlt'), reserve: b('vssReserve'), sb: b('vssSb'),
+    mangelId: g('vssMangel'), notiz: g('vssNotiz'),
+    geaendert: now(), updatedAt: nowIso(),
+  });
+  await idbPut('vers_schaeden', rec);
+  syncSoon();
+  toast('Schaden gespeichert ✓');
+  await modalVsSchaeden(versId);
+}
+async function vsSchadenLoeschen(versId, schadenId){
+  if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  if(!confirm('Diesen Schaden wirklich löschen?')) return;
+  await deleteMitTombstone('vers_schaeden', schadenId);
+  syncSoon();
+  toast('Schaden gelöscht');
+  await modalVsSchaeden(versId);
+}
+
+/* ---------- Startdaten Provinzial ---------- */
+const VS_PROVINZIAL_START = [
+  { haupt:'ruhrt41', mit:[], beitrag:3017.09, hp:183.43, vs1914:87615, rabatt:'Risikonachlass −720,28 €, Treuebonus 10 %',
+    schaeden:[['2024-08-29','lw',1658.67]] },
+  { haupt:'mind23', mit:['mind25'], beitrag:4546.18, hp:240.24, vs1914:132030, rabatt:'Risikonachlass −1.085,63 €, Treuebonus 10 %',
+    schaeden:[['2026-04-11','sturm',604.94]],
+    hinweis:'Schäden aus der Zeit der Rahmenvereinbarung fehlen noch – liefert die Provinzial nach.' },
+  { haupt:'kyff28', mit:['kyff30','kyff32'], beitrag:11320.32, hp:386.63, vs1914:287280, rabatt:'Treuebonus 10 %',
+    beitraege:{ '2026': 5778.80 },
+    schaeden:[['2026-09-09','feuer',24845.19,27152,'offen'],['2025-09-05','feuer',53205.88],['2022-01-09','sturm',1067.95]] },
+  { haupt:'inr181', mit:['inr183','inr185'], beitrag:13817.74, hp:518.45, vs1914:321020,
+    rabatt:'Treuebonus 10 %. Antrag S. 1: „40 % Sonderrabatt“, in der Berechnung noch nicht abgezogen – mit Rabatt ca. 8.290,75 €. Versicherungsschein prüfen.',
+    schaeden:[['2021-06-08','lw',278.97],['2021-04-07','lw',374.89],['2021-06-18','lw',349.08],['2021-11-03','lw',928.64],['2021-06-21','lw',754.71],
+      ['2022-05-27','lw',635.21],['2022-08-24','lw',1060.07],['2022-09-27','lw',2373.90],['2023-04-02','lw',1029.76],['2024-02-13','lw',437.55],
+      ['2024-04-08','lw',2198.05],['2024-02-26','lw',380.80],['2024-10-23','lw',564.35],['2024-11-25','lw',598.45],['2024-12-01','lw',654.50],
+      ['2026-04-02','lw',2282.53,0,'offen'],['2026-09-08','lw',1343.41,0,'offen'],['2026-09-18','lw',0,0,'gemeldet','noch keine Zahlung']] },
+  { haupt:'wilm7', mit:['wilm9','wilm11','wilm13'], beitrag:12980.10, hp:487.02, vs1914:301560,
+    rabatt:'Treuebonus 10 %. Antrag S. 1: „40 % Sonderrabatt“, in der Berechnung noch nicht abgezogen – mit Rabatt ca. 7.788,05 €. Versicherungsschein prüfen.',
+    schaeden:[] },
+  { haupt:'tgkref', mit:[], beitrag:1678.63, hp:0, vs1914:65000, rabatt:'Sondernachlass 40 %, Treuebonus 10 %. Altvertrag 13438979 wird umgeschrieben. Haftpflicht über die Häuser.',
+    schaeden:[] },
+];
+function vsStartVertragId(e){ return 'vers_prov_' + e.haupt + '_wg'; }
+
+/* Plant die Übernahme: vorhandene Wohngebäude-Verträge der Provinzial werden
+   weiterverwendet (nur leere Felder werden ergänzt), fehlende neu angelegt. */
+async function vsStartPlanen(){
+  const alle = await idbGetAll('versicherungen').catch(() => []);
+  const schaeden = await idbGetAll('vers_schaeden').catch(() => []);
+  const plan = [];
+  for(const e of VS_PROVINZIAL_START){
+    const haeuser = [e.haupt].concat(e.mit);
+    const vorh = alle.find(v => v.id === vsStartVertragId(e))
+      || alle.find(v => v.art === 'gebaeude' && /provinzial/i.test(v.gesellschaft || '') && haeuser.includes(v.objektId));
+    const vertragId = vorh ? vorh.id : vsStartVertragId(e);
+    const neueSchaeden = e.schaeden.map((z, i) => ({ id:'vss_prov_' + e.haupt + '_' + z[0] + '_' + i, z }))
+      .filter(x => !schaeden.some(s => s.id === x.id));
+    plan.push({ e, vorh, vertragId, neueSchaeden });
+  }
+  return plan;
+}
+async function modalVsStartdaten(objektId){
+  if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  const plan = await vsStartPlanen();
+  const zeilen = plan.map(p => `<div style="padding:6px 0;border-bottom:1px solid var(--ink-10);font-size:12px">
+      <div style="font-weight:600;color:var(--ink)">${esc([p.e.haupt].concat(p.e.mit).map(id => getObj(id)?.name || id).join(', '))}</div>
+      <div style="color:var(--ink-60)">${p.vorh ? 'Vertrag vorhanden – leere Felder werden ergänzt' : 'Wohngebäude Provinzial wird angelegt'} · Beitrag ab 2027 ${esc(fmtEur(p.e.beitrag))} · ${p.neueSchaeden.length} Schäden neu</div>
+    </div>`).join('');
+  const nSchaeden = plan.reduce((n, p) => n + p.neueSchaeden.length, 0);
+  showModal(`
+    <div class="m-title"><i class="ti ti-download"></i> Provinzial-Daten übernehmen</div>
+    <div style="font-size:12px;color:var(--ink-60);line-height:1.5;margin-bottom:8px">
+      Quelle: Schadenaufstellung von Dirk Hoffmann (16.12.2026) und Anträge ab 01.01.2027 (17.12.2026).
+      Beiträge laut Antrag inkl. Versicherungsteuer; die Versicherungsschein-Nummern fehlen noch und können später ergänzt werden.
+    </div>
+    <div style="max-height:50vh;overflow-y:auto;padding-right:4px">${zeilen}</div>
+    <div class="f-row" style="margin-top:12px">
+      <button class="btn btn-copper btn-full" onclick="vsStartUebernehmen('${escJs(objektId || '')}')"><i class="ti ti-check"></i> ${nSchaeden} Schäden übernehmen</button>
+      <button class="btn btn-full" onclick="modalVersicherungen('${escJs(objektId || '')}')">Zurück</button>
+    </div>`);
+}
+async function vsStartUebernehmen(objektId){
+  if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  const plan = await vsStartPlanen();
+  let nV = 0, nS = 0;
+  for(const p of plan){
+    const e = p.e;
+    const v = Object.assign({ id:p.vertragId, objektId:e.haupt, art:'gebaeude', artText:'', gesellschaft:'', scheinNr:'', ansprechpartner:'', schadenEmail:'', schadenTel:'', notiz:'' }, p.vorh || {});
+    const leer = k => v[k] === undefined || v[k] === null || v[k] === '' || (typeof v[k] === 'object' && !Object.keys(v[k]).length);
+    const setzen = (k, w) => { if(leer(k)){ v[k] = w; return true; } return false; };
+    let geaendert = !p.vorh;
+    geaendert = setzen('gesellschaft', 'Provinzial') || geaendert;
+    geaendert = setzen('ansprechpartner', 'Geschäftsstelle Dirk Hoffmann, Mönchengladbach') || geaendert;
+    geaendert = setzen('schadenEmail', 'dirk.hoffmann@gs.provinzial.com') || geaendert;
+    geaendert = setzen('schadenTel', '02166 144470') || geaendert;
+    if(e.mit.length) geaendert = setzen('mitObjekte', e.mit.slice()) || geaendert;
+    geaendert = setzen('beitrag', e.beitrag) || geaendert;
+    const b = Object.assign({ '2027': e.beitrag }, e.beitraege || {});
+    const bAlt = v.beitraege || {}; let bNeu = false;
+    for(const j of Object.keys(b)) if(!(bAlt[j] > 0)){ bAlt[j] = b[j]; bNeu = true; }
+    if(bNeu){ v.beitraege = bAlt; geaendert = true; }
+    geaendert = setzen('versSumme', e.vs1914 ? e.vs1914.toLocaleString('de-DE') + ' Mark (Wert 1914), gleitender Neuwert' : '') || geaendert;
+    geaendert = setzen('sb', 0) || geaendert;
+    geaendert = setzen('beginn', '2027-01-01') || geaendert;
+    geaendert = setzen('ablauf', '2030-01-01') || geaendert;
+    geaendert = setzen('gefahren', 'Feuer, Leitungswasser, Sturm/Hagel, FlexPlus; kein Elementar') || geaendert;
+    if(leer('notiz')){
+      v.notiz = 'Wohngebäude Kompakt VGB17, Beginn 01.01.2027, 3 Jahre, Kündigung 3 Monate vor Ablauf. ' + e.rabatt
+        + (e.hp ? ' Haftpflicht ab 2027: ' + vzaEur(e.hp) + ' jährlich.' : '') + (e.hinweis ? ' ' + e.hinweis : '');
+      geaendert = true;
+    }
+    if(geaendert){ v.geaendert = now(); v.updatedAt = nowIso(); await idbPut('versicherungen', v); nV++; }
+    for(const x of p.neueSchaeden){
+      const [datum, art, gezahlt, reserve, status, notiz] = x.z;
+      await idbPut('vers_schaeden', {
+        id: x.id, versicherungId: v.id, objektId: e.haupt, datum, art, schadenNr: '', status: status || 'reguliert',
+        gemeldet: '', gezahlt: gezahlt || 0, reserve: reserve || 0, sb: '', mangelId: '',
+        notiz: (notiz ? notiz + '. ' : '') + 'Quelle: Provinzial-Schadenaufstellung vom 16.12.2026',
+        geaendert: now(), updatedAt: nowIso(),
+      });
+      nS++;
+    }
+  }
+  syncSoon();
+  toast(`${nV} Verträge, ${nS} Schäden übernommen ✓`);
+  await modalVersicherungen(objektId || VS_PROVINZIAL_START[0].haupt);
 }
 
 /* ── Schadensmeldung an Versicherung (Paket 3b) ── */
@@ -37714,10 +38095,12 @@ async function dashKonfigSpeichern(k){
 /* ---------- Karten der Startseite ---------- */
 function heuteZeileHTML(a){
   const done = a.status === 'erledigt';
+  const griff = done ? '' : `<div class="heute-griff" data-heute-griff role="button" tabindex="0" aria-label="${escAttr('Verschieben: ' + a.titel)}" title="Ziehen zum Sortieren" style="flex-shrink:0;width:22px;height:32px;display:flex;align-items:center;justify-content:center;cursor:grab;touch-action:none;color:var(--ink-40)"><i class="ti ti-grip-vertical" style="font-size:16px"></i></div>`;   // A556
   const obj = getObj(a.objektId);
   const ort = istAllgemein(a.objektId) ? '' : (obj?.name || '');
   const seit = !done && a.heute < heuteIso() ? `<span class="chip chip-warn" style="font-size:10px;padding:1px 6px">seit ${esc(a.heute.slice(8,10) + '.' + a.heute.slice(5,7) + '.')}</span>` : '';
-  return `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--ink-10)">
+  return `<div class="heute-zeile" data-id="${escAttr(a.id)}" style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--ink-10);background:var(--card,#fff)">
+    ${griff}
     <div class="t-check ${done ? 'done' : ''}" role="checkbox" aria-checked="${done}" aria-label="${escAttr((done ? 'Wieder öffnen: ' : 'Erledigt: ') + a.titel)}" data-action-click="heuteAbhaken" data-arg="${escAttr(a.id)}" style="flex-shrink:0">${done ? '<i class="ti ti-check" style="font-size:12px"></i>' : ''}</div>
     <div style="flex:1;min-width:0;overflow-wrap:anywhere;font-size:13px;${done ? 'text-decoration:line-through;color:var(--ink-40)' : 'color:var(--ink)'};cursor:pointer" onclick="showAufgabeDetail('${escJs(a.id)}')">${esc(a.titel)}</div>
     ${done ? '' : aufLinksKnoepfeHTML(a, true)}
@@ -37727,11 +38110,11 @@ function heuteZeileHTML(a){
   </div>`;
 }
 function heuteKarteHTML(liste){
-  const offen = liste.filter(a => a.status !== 'erledigt').sort((x, y) => (x.heute < y.heute ? -1 : x.heute > y.heute ? 1 : aufRangSort(x, y)));
+  const offen = liste.filter(a => a.status !== 'erledigt').sort(heuteSortierung);   // A556: eigene Reihenfolge zuerst
   const fertig = liste.filter(heuteErledigtHeute);
   return `<details class="card dash-klapp" data-klapp="heute" ${dashKlappOffen('heute')} style="margin-bottom:12px;border-color:var(--copper)">
     <summary class="card-hdr" style="color:var(--copper)"><i class="ti ti-sun"></i> Heute (${offen.length} offen${fertig.length ? ', ' + fertig.length + ' erledigt' : ''})<i class="ti ti-chevron-down"></i></summary>
-    ${offen.length || fertig.length ? offen.map(heuteZeileHTML).join('') + fertig.map(heuteZeileHTML).join('')
+    ${offen.length || fertig.length ? `<div id="heuteOffenListe">${offen.map(heuteZeileHTML).join('')}</div>` + fertig.map(heuteZeileHTML).join('')
       : '<div style="font-size:13px;color:var(--ink-40);padding:6px 0">Noch nichts für heute geplant.</div>'}
     <div style="display:flex;gap:6px;margin-top:10px">
       <input type="text" id="heuteNeuTitel" enterkeyhint="done" placeholder="Neuer Punkt für heute …" aria-label="Neuer Punkt für heute"
@@ -37742,6 +38125,74 @@ function heuteKarteHTML(liste){
     </div>
   </details>`;
 }
+/* A556: Reihenfolge der Tagesliste. heuteRang = vom Nutzer gezogene Position;
+   ohne Rang (neu auf der Liste) steht ein Punkt unten, sonst wie bisher. */
+function heuteSortierung(x, y){
+  const rx = Number.isFinite(x.heuteRang) ? x.heuteRang : Infinity, ry = Number.isFinite(y.heuteRang) ? y.heuteRang : Infinity;
+  if(rx !== ry) return rx < ry ? -1 : 1;
+  return x.heute < y.heute ? -1 : x.heute > y.heute ? 1 : aufRangSort(x, y);
+}
+async function heuteReihenfolgeSpeichern(ids){
+  let n = 0;
+  for(let i = 0; i < ids.length; i++){
+    const a = await idbGet('aufgaben', ids[i]).catch(() => null);
+    if(!a || a.heuteRang === (i + 1) * 10) continue;
+    a.heuteRang = (i + 1) * 10; a.geaendert = now(); a.updatedAt = nowIso();
+    await idbPut('aufgaben', a); n++;
+  }
+  if(n){ try{ bcSend('aufgabe_changed', {}); }catch(_){} syncSoon(); }
+  return n;
+}
+/* Ziehen am Griff (Maus und Finger, Pointer Events). Ein Listener für die ganze Seite. */
+function heuteZiehenEinrichten(){
+  if(window._heuteZiehen) return;
+  window._heuteZiehen = true;
+  let zeile = null, liste = null, startY = 0, bewegt = false;
+  document.addEventListener('pointerdown', ev => {
+    const g = ev.target.closest && ev.target.closest('[data-heute-griff]');
+    if(!g) return;
+    zeile = g.closest('.heute-zeile'); liste = zeile && zeile.parentElement;
+    if(!zeile || !liste || liste.id !== 'heuteOffenListe'){ zeile = null; return; }
+    ev.preventDefault();
+    try{ g.setPointerCapture(ev.pointerId); }catch(_){}
+    startY = ev.clientY; bewegt = false;
+    zeile.style.opacity = '0.6'; zeile.style.boxShadow = '0 2px 8px rgba(0,0,0,.15)'; zeile.style.position = 'relative'; zeile.style.zIndex = '2';
+  });
+  document.addEventListener('pointermove', ev => {
+    if(!zeile) return;
+    ev.preventDefault();
+    if(Math.abs(ev.clientY - startY) > 4) bewegt = true;
+    const andere = [...liste.children].filter(z => z !== zeile);
+    let davor = null;
+    for(const z of andere){ const r = z.getBoundingClientRect(); if(ev.clientY < r.top + r.height / 2){ davor = z; break; } }
+    if(davor){ if(zeile.nextElementSibling !== davor) liste.insertBefore(zeile, davor); }
+    else if(liste.lastElementChild !== zeile) liste.appendChild(zeile);
+  }, { passive:false });
+  const ende = async () => {
+    if(!zeile) return;
+    const l = liste, z = zeile; zeile = null; liste = null;
+    z.style.opacity = ''; z.style.boxShadow = ''; z.style.zIndex = '';
+    if(!bewegt) return;
+    const n = await heuteReihenfolgeSpeichern([...l.children].map(x => x.dataset.id).filter(Boolean));
+    if(n) toast('Reihenfolge gespeichert ✓');
+  };
+  document.addEventListener('pointerup', ende);
+  document.addEventListener('pointercancel', ende);
+  /* Tastatur: Griff fokussieren, Pfeil hoch/runter verschiebt */
+  document.addEventListener('keydown', async ev => {
+    const g = ev.target.closest && ev.target.closest('[data-heute-griff]');
+    if(!g || (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown')) return;
+    const z = g.closest('.heute-zeile'), l = z && z.parentElement;
+    if(!l || l.id !== 'heuteOffenListe') return;
+    ev.preventDefault();
+    if(ev.key === 'ArrowUp' && z.previousElementSibling) l.insertBefore(z, z.previousElementSibling);
+    else if(ev.key === 'ArrowDown' && z.nextElementSibling) l.insertBefore(z.nextElementSibling, z);
+    g.focus();
+    await heuteReihenfolgeSpeichern([...l.children].map(x => x.dataset.id).filter(Boolean));
+  });
+}
+heuteZiehenEinrichten();
+
 function dashListenKarteHTML(key, titel, icon, eintraege, zeile, nav){
   if(!eintraege.length) return '';
   return `<details class="card dash-klapp" data-klapp="${key}" ${dashKlappOffen(key, false)} style="margin-bottom:12px">
@@ -38164,6 +38615,7 @@ async function aufHeuteSetzen(id, an){
   const a = await idbGet('aufgaben', id).catch(() => null);
   if(!a) return false;
   if(an) a.heute = heuteIso(); else delete a.heute;
+  delete a.heuteRang;   // A556: neu auf der Liste → unten
   a.geaendert = now(); a.updatedAt = nowIso();
   await idbPut('aufgaben', a);
   try{ bcSend('aufgabe_changed', { id }); }catch(_){}
