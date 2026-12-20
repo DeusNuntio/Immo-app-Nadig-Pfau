@@ -4,8 +4,12 @@
    Massgeblich ist ausschliesslich die Konstante CACHE weiter unten – hier
    steht bewusst keine Versionsnummer mehr, sie lief zuletzt vier Versionen
    hinterher (stand auf v301, waehrend CACHE bereits v327 war).
-   Mehrdatei-Deploy (5 Dateien im selben GitHub-Pages-Verzeichnis):
-     index.html + manifest.json + icon-192.png + icon-512.png + sw.js
+   Mehrdatei-Deploy (6 Dateien im selben GitHub-Pages-Verzeichnis):
+     index.html + app.css + manifest.json + icon-192.png + icon-512.png + sw.js
+   A561: app.css wird mit ?v=<CSS-Stand> geladen. Der Eintrag in CORE muss GENAU
+   so lauten wie der <link> in index.html – bei jeder Änderung an app.css beide
+   gleich hochzählen. Neue URL = der alte Worker liefert nie eine alte app.css
+   zu einer neuen index.html aus.
    Strategie:
      • install   – App-Shell precachen (tolerant: ein fehlender Eintrag bricht
                     die Installation NICHT ab), sofort aktiv werden.
@@ -18,7 +22,7 @@
    ───────────────────────────────────────────────────────────────────────── */
 'use strict';
 
-const CACHE = 'nadigpfau-A557';
+const CACHE = 'nadigpfau-A562';
 
 /* v329 (R32): Wie lange die Navigation auf das Netz wartet, bevor die
    gecachte Fassung ausgeliefert wird. Siehe Kommentar am fetch-Handler. */
@@ -27,6 +31,7 @@ const NAV_WARTEZEIT_MS = 3000;
 const CORE = [
   './',
   './index.html',
+  './app.css?v=c1',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
