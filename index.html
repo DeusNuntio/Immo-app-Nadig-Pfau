@@ -409,7 +409,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=42;   // A556: +vers_schaeden · A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
-const APP_VERSION = '2026-12-26-A574';
+const APP_VERSION = '2026-12-26-A575';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -10492,7 +10492,8 @@ function postfachAntwortBetreff(b){
 function postfachZitat(m){
   const von = m.vonName ? m.vonName + ' <' + (m.vonAdresse||'') + '>' : (m.vonAdresse||'');
   const wann = m.datum ? new Date(m.datum).toLocaleString('de-DE') : '';
-  const zeilen = String(mailTextLesbar(m.text || '') || '').replace(/\r\n?/g, '\n').split('\n');
+  // A575: Die vom Backend (B43) angehängte Linkliste gehört nicht ins Zitat.
+  const zeilen = String(mailTextLesbar(m.text || '') || '').replace(/\r\n?/g, '\n').split('\n\nLinks in dieser Mail:\n')[0].split('\n');
   return (wann ? 'Am ' + wann + ' schrieb ' + von : von + ' schrieb') + ':\n'
     + zeilen.map(z => '> ' + z).join('\n');
 }
@@ -24346,6 +24347,7 @@ async function syncToOneDrive() {
   }
   syncInProgress = false;
   try{ rechnExcelOneDriveSpaeter(); }catch(_){}
+  try{ spiegelLiveAnstossen(); }catch(_){}   // A575: Stand für Claude
 };
 
 /* Eine Runde: Datei prüfen, ggf. zusammenführen, eigenen Stand hochladen.
@@ -25463,6 +25465,7 @@ async function spiegelBauen(modus){
     .sort((x, y) => (x.datum + (x.uhrzeit || '99')).localeCompare(y.datum + (y.uhrzeit || '99'))).slice(0, 500);
 
   const mieterAlle = await idbGetAll('mieter').catch(() => []);
+  const _saClaude = await saClaudeAn().catch(() => false);   // A575 (B43): nur der Schalter, keine Inhalte
   const _mdClaude = await mieterdatenClaudeAn().catch(() => false);   // A563 (B41): Namen, E-Mail, Telefon nur mit Freigabe
   const wohnungen = [];
   for(const o of OBJEKTE){
@@ -25556,12 +25559,12 @@ async function spiegelBauen(modus){
     .map(u => ({ name:kurz(u.name, 80), rolle:ROLLE[u.role] || '' })).slice(0, 60);
   const alltag = await alltagSpiegel(privat, name, kurz).catch(err => { console.warn('Spiegel Alltag:', err && err.message); return {}; });   // A543 (B38)
   return Object.assign({ version:1, stand:nowIso(), modus, aufgaben, termine, wohnungen, vertraege, taetigkeiten, stempeluhr, maengel, kisten, lager, rechnungen,
-    zaehler, wartung, personen, mieterdaten:_mdClaude ? 'an' : 'aus' }, bargeld ? { bargeld } : {}, zahl, alltag);   // A563: mieterdaten
+    zaehler, wartung, personen, mieterdaten:_mdClaude ? 'an' : 'aus', selbstauskuenfte:_saClaude ? 'an' : 'aus' }, bargeld ? { bargeld } : {}, zahl, alltag);   // A563: mieterdaten
 }
 
 /* Rueckgabe { status, grund } - status: geschoben | unveraendert | geloescht | aus |
    kein-schluessel | fehler. Wirft nicht. */
-async function spiegelSchieben(key, erzwingen){
+async function spiegelSchieben(key, erzwingen, ohneZahlungen){   // A575: ohneZahlungen = kurzer Abgleich nach einer Änderung
   if(!istVerwalter()) return { status:'aus' };
   if(!key) return { status:'kein-schluessel' };
   try{
@@ -25578,11 +25581,13 @@ async function spiegelSchieben(key, erzwingen){
     _spiegelAusErledigt = false;
     const sp = await spiegelBauen(modus);
     const summe = spiegelPruefsumme(JSON.stringify(Object.assign({}, sp, { stand:'' })));
+    const _zahlNeu = sp.zahlungen ? spiegelPruefsumme(JSON.stringify(sp.zahlungen)) : '';
+    if(ohneZahlungen && sp.zahlungen && _zahlNeu === _spiegelLetzt.zahl) delete sp.zahlungen;
     if(!erzwingen && summe === _spiegelLetzt.summe && Date.now() - _spiegelLetzt.zeit < SPIEGEL_MAX_ALTER_MS) return { status:'unveraendert' };
     const r = await fetchMitTimeout(BACKEND_AZURE + '/api/spiegel', { method:'POST',
       headers:{ 'Content-Type':'application/json', 'x-functions-key':key }, body:JSON.stringify(sp) }, 30000);
     if(r && r.ok){
-      _spiegelLetzt = { summe, zeit:Date.now() };
+      _spiegelLetzt = { summe, zeit:Date.now(), zahl:_zahlNeu };
       try{ localStorage.setItem(SPIEGEL_STAND_KEY, sp.stand); }catch(_){}
       return { status:'geschoben' };
     }
@@ -25631,6 +25636,7 @@ async function renderConnectorConfig(){
       die Claude anlegt oder als erledigt meldet („… über Claude“).</div>
     ${await zahlungenConfigHTML(modus)}
     ${await mieterdatenConfigHTML(modus)}
+    ${await saClaudeConfigHTML()}
     <div id="spiegelStandInfo" style="font-size:12px;color:var(--ink-60);margin-bottom:8px">${spiegelStandText(stand, modus)}</div>
     <button class="btn btn-full" data-action-click="spiegelJetztSchieben"><i class="ti ti-refresh"></i> Jetzt abgleichen</button>`;
 }
@@ -63805,6 +63811,66 @@ async function mieterdatenClaudeSetzen(){
   spiegelStandAnzeigen();
 }
 registerActions({ mieterdatenClaudeSetzen });
+
+/* ═══════════════════════════════════════════════════════════════════════
+   A575 (26.12.2026) – Selbstauskünfte für Claude (Backend B43, selbstauskunft_suchen / selbstauskunft_lesen)
+   Einstellung settings 'sa_claude' = 'an'|'aus' (abgeglichen), Standard aus. Die App überträgt nur den Schalter; gelesen wird
+   im Backend. Geburtsdaten, Staatsangehörigkeit und Familienstand gibt das Backend nie heraus.
+   ═══════════════════════════════════════════════════════════════════════ */
+async function saClaudeAn(){
+  return (((await idbGet('settings', 'sa_claude').catch(() => null)) || {}).value) === 'an';
+}
+async function saClaudeConfigHTML(){
+  const an = await saClaudeAn();
+  return `<div class="f"><label for="saClaudeSel">Selbstauskünfte für Claude</label>
+      <select id="saClaudeSel" data-action-change="saClaudeSetzen"><option value="aus" ${an ? '' : 'selected'}>Aus</option>
+        <option value="an" ${an ? 'selected' : ''}>An – Angaben der Bewerber lesen und durchsuchen</option></select></div>
+    <div style="font-size:11px;color:var(--ink-40);margin:-4px 0 10px;line-height:1.5">Kontakt, Personen, Beruf, Einkommen, bisherige Wohnung und Erklärungen der Bewerber.
+      Geburtsdaten, Staatsangehörigkeit und Familienstand bleiben immer in der App.</div>`;
+}
+async function saClaudeSetzen(){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const sel = (this && this.tagName === 'SELECT') ? this : document.getElementById('saClaudeSel');
+  const neu = sel && sel.value === 'an' ? 'an' : 'aus';
+  const alt = (await saClaudeAn()) ? 'an' : 'aus';
+  if(neu === alt) return;
+  if(neu === 'an' && !confirm('Claude kann dann Kontaktdaten, Beruf, Einkommen, Sozialleistungen und Wohnverhältnisse aller Bewerber lesen, die auf dem Server gespeichert sind. '
+      + 'Für ein privates Claude-Konto (Pro/Max) besteht nach bisherigem Stand kein Auftragsverarbeitungsvertrag; Datenschutzhinweise für Bewerber '
+      + 'und das Verzeichnis der Verarbeitungstätigkeiten sollten vorher angepasst werden. Trotzdem freigeben?')){
+    if(sel) sel.value = alt;
+    return;
+  }
+  await idbPut('settings', { id:'sa_claude', value:neu, geaendert:nowIso(), von:CU?.name || '' });
+  syncSoon();
+  const key = ((await idbGet('settings','backendKey').catch(() => null)) || {}).value;
+  toast(spiegelErgebnisText(await spiegelSchieben(key, true)), 5000);
+  spiegelStandAnzeigen();
+}
+registerActions({ saClaudeSetzen });
+
+/* A575: Stand für Claude kurz nach jeder Änderung übertragen. Bis A574 geschah das nur beim Öffnen und in festen Abständen -
+   Claude las dann alte To Dos. Angestoßen vom OneDrive-Abgleich, gebündelt (frühestens alle 90 Sekunden), ohne Zahlungen
+   (große Liste, ändert sich nur beim Einlesen; das Backend behält den alten Auszug). Unverändertes wird nicht gesendet. */
+const SPIEGEL_LIVE_ABSTAND_MS = 90000, SPIEGEL_LIVE_WARTEN_MS = 8000;
+let _spiegelLiveTimer = null, _spiegelLiveZuletzt = 0, _spiegelLiveLaeuft = false;
+function spiegelLiveAnstossen(){
+  if(_spiegelLiveTimer || !istVerwalter()) return;
+  const warten = Math.max(SPIEGEL_LIVE_WARTEN_MS, _spiegelLiveZuletzt + SPIEGEL_LIVE_ABSTAND_MS - Date.now());
+  _spiegelLiveTimer = setTimeout(spiegelLiveSchieben, warten);
+}
+async function spiegelLiveSchieben(){
+  clearTimeout(_spiegelLiveTimer); _spiegelLiveTimer = null;
+  if(_spiegelLiveLaeuft) return;
+  _spiegelLiveLaeuft = true; _spiegelLiveZuletzt = Date.now();
+  try{
+    if((await spiegelModus()) === 'aus') return;
+    const key = ((await idbGet('settings','backendKey').catch(() => null)) || {}).value;
+    if(key) await spiegelSchieben(key, false, true);
+  }catch(e){ console.warn('Spiegel live:', e && e.message); }
+  finally{ _spiegelLiveLaeuft = false; }
+}
+/* App wird verlassen und es wartet noch etwas: gleich senden. */
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden' && _spiegelLiveTimer) spiegelLiveSchieben(); });
 
 /* ═══════════════════════════════════════════════════════════════════════
    A512 (24.11.2026) – Kredite und feste Posten über Claude in die Monatsübersicht (Backend B29, finanzposten_anlegen)
