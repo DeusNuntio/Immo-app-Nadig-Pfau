@@ -409,7 +409,7 @@ const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);               
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);                // Pull-Merge
 
 const DB_NAME='immo_v2', DB_VER=42;   // A556: +vers_schaeden · A398: +kr_abrechnungen · A466: +excel_cache · A527: +bargeld · A532: +mail_entwuerfe
-const APP_VERSION = '2026-12-25-A570';
+const APP_VERSION = '2026-12-26-A574';
 /* v364 (12.08.2026) – offene Punkte abgearbeitet.
    1) D1/XLSX_SRI: Der im Code hinterlegte PowerShell-Befehl war FALSCH und
       konnte nie funktionieren - Invoke-WebRequest liefert unter .Content einen
@@ -2201,19 +2201,27 @@ const MV_NK_SCHLUESSEL_LABEL = {
   we:'je Wohneinheit',
   m2:'nach Wohnfläche (m²)',
   hkvo:'nach Heizkostenverordnung',
+  etage:'nach Etagen',
+};
+// A573: ausführlicher Vertragstext, wo die Kurzbezeichnung den Rechenweg nicht erkennen lässt
+const MV_NK_SCHLUESSEL_VERTRAG = {
+  etage:'zunächst zu gleichen Teilen auf alle Etagen der Häuser Kyffhäuser Straße 28, 30 und 32 (jedes Haus gesondert gezählt, Erd- und Dachgeschoss gelten als Etage), innerhalb einer Etage zu gleichen Teilen auf die dort liegenden Wohnungen',
 };
 const MV_NK_KOSTENARTEN = [
   {key:'wasser',  label:'Wasser / Abwasser'},
   {key:'muell',   label:'Müllbeseitigung'},
   {key:'treppe',  label:'Treppenhausreinigung'},
+  {key:'haftpflicht', label:'Haftpflichtversicherung', nur:'mg'},   // A573: nur Mönchengladbach
+  {key:'vorgarten',   label:'Vorgartenpflege',         nur:'mg'},
   {key:'heizung', label:'Heizung / Warmwasser'},
   {key:'rest',    label:'Übrige Betriebskosten'},
 ];
 // Vorbelegung je Gruppe (finaler Stand laut Vorgabe).
 const MV_NK_STANDARD = {
-  // RT / Mindener / MG: Wasser+Müll nach Personen, Treppe je WE, Rest m²
+  // RT / Mindener: Wasser+Müll nach Personen, Treppe je WE, Rest m²
+  // MG (A573): wie die Abrechnung - Treppe nach Etagen, Haftpflicht und Vorgarten je WE
   duesseldorf:{wasser:'personen', muell:'personen', treppe:'we', heizung:'hkvo', rest:'m2'},
-  mg:         {wasser:'personen', muell:'personen', treppe:'we', heizung:'hkvo', rest:'m2'},
+  mg:         {wasser:'personen', muell:'personen', treppe:'etage', haftpflicht:'we', vorgarten:'we', heizung:'hkvo', rest:'m2'},
   // Krefeld: alles m², Heizung HKVO
   krefeld:    {wasser:'m2',       muell:'m2',       treppe:'m2', heizung:'hkvo', rest:'m2'},
   // Monheim u. a. -> wie Düsseldorf
@@ -2230,7 +2238,10 @@ async function mvNkSchluesselFuer(objektId, weNr){
   try{
     const w = await getWohnungStamm(objektId, weNr);
     if(w && w.nkSchluessel && typeof w.nkSchluessel==='object'){
-      return {...std, ...w.nkSchluessel};
+      const erg = {...std, ...w.nkSchluessel};
+      /* A573: vor A573 gespeicherte Auswahl (z. B. bereits geschlossener Vertrag) nicht nachträglich ergänzen */
+      MV_NK_KOSTENARTEN.forEach(ka=>{ if(ka.nur && !w.nkSchluessel[ka.key]) delete erg[ka.key]; });
+      return erg;
     }
   }catch(_){}
   return std;
@@ -2245,9 +2256,9 @@ async function mvHeizVarianteFuer(objektId, weNr){
 }
 // NK-Schlüssel-Objekt -> Vertragssatz für {{NK_VERTEILUNG}}
 function mvNkVerteilungSatz(schl){
-  return MV_NK_KOSTENARTEN.map(ka=>{
+  return MV_NK_KOSTENARTEN.filter(ka=>!ka.nur || schl[ka.key]).map(ka=>{
     const code = schl[ka.key] || 'm2';
-    return ka.label + ' ' + (MV_NK_SCHLUESSEL_LABEL[code]||code);
+    return ka.label + ' ' + (MV_NK_SCHLUESSEL_VERTRAG[code]||MV_NK_SCHLUESSEL_LABEL[code]||code);
   }).join('; ') + '.';
 }
 
@@ -19823,6 +19834,7 @@ async function nkaLeerstandErmitteln(objektIds, mieter, von, bis){
       });
       out.push({ objektId:oid, objekt:o.name, we, monate:idx.length, flaeche, personen,
         fm:flaeche * idx.length, pm:personen * idx.length, zeitraeume,
+        etage: (jungZuerst(recs).map(r => r.etage || r.lage).find(t => String(t || '').trim())) || (stammT[we] && stammT[we].lage) || '',
         ohneDaten: !recs.some(r => String(r.mieter || '').trim()) });
     }
   }
@@ -27872,6 +27884,8 @@ const NKA_VORLAGEN = {
   // ── Mönchengladbach: Kyffhäuser 28 / 30 / 32 ─────────
   _mg_default: {
     label: 'Mönchengladbach',
+    /* A572: Schluessel wie in der MG-Excel (Vorgabe Verwalter, weicht vom Mietvertrag ab):
+       Treppenhaus nach Etage, Haftpflicht und Vorgarten je Wohneinheit. */
     kosten: [
       {id:'wasser_abw',      name:'Wasser / Abwasser',         schluessel:'personen'},
       {id:'muell',           name:'Müll',                       schluessel:'personen'},
@@ -27898,7 +27912,7 @@ const NKA_VORLAGEN = {
     kosten: [
       {id:'wasser',          name:'Wasser (BK)',                schluessel:'wfl'},
       {id:'entwaesserung',   name:'Entwässerung (BK)',          schluessel:'wfl'},
-      {id:'heiz_ww',         name:'Heiz-Warmwasserkosten',      schluessel:'wfl'},
+      {id:'heizung',         name:'Heiz-Warmwasserkosten',      schluessel:'einzeln'},   /* A573: Einzelwerte des Messdienstes statt Verteilung nach m² */
       {id:'muell',           name:'Müllabfuhr',                 schluessel:'wfl'},
       {id:'beleuchtung',     name:'Beleuchtung',                schluessel:'wfl'},
       {id:'haftpflicht',     name:'Haftpflichtversicherung',    schluessel:'wfl'},
@@ -28050,6 +28064,23 @@ function nkaEtageKey(m){
      drei Haeuser zu EINER Etage verschmelzen und die Treppenhauskosten falsch
      zusammengefasst - jedes Haus hat sein eigenes Treppenhaus. */
   return String(m && m.objektId || '') + '#' + et;
+}
+/* A573: gemeinsame Grundlage des Etagen-Schluessels fuer Einzel-, Sammelweg und Briefzeile.
+   Leerstandsmonate zaehlen auf ihrer Etage mit: Bis A572 teilten sich nur die belegten Monate den
+   Etagenanteil - Nachbarn bzw. Nachmieter zahlten damit den Leerstand. Fehlt einem Datensatz die
+   Etage, gilt die eines anderen Datensatzes derselben Wohnung. `leer` = nkaLeerstandErmitteln(). */
+function nkaEtagenBasis(mieter, leer, von, bis){
+  const jeWe = new Map(), weKey = (oid, we) => String(oid||'') + '|' + weSchluessel(we);
+  (leer||[]).forEach(x=>{ const e=nkaEtageKey({objektId:x.objektId, etage:x.etage}); if(e!=null) jeWe.set(weKey(x.objektId,x.we), e); });
+  mieter.forEach(m=>{ const e=nkaEtageKey(m); if(e!=null) jeWe.set(weKey(m.objektId,m.weNr), e); });
+  const key = m => nkaEtageKey(m) ?? jeWe.get(weKey(m.objektId, m.weNr)) ?? null;
+  const monate = new Map();
+  const dazu = (e, n) => { if(e!=null) monate.set(e, (monate.get(e)||0) + n); };
+  mieter.forEach(m=>dazu(key(m), weMonate(m,von,bis)));
+  (leer||[]).forEach(x=>dazu(jeWe.get(weKey(x.objektId,x.we)) ?? null, x.monate));
+  const anz = monate.size;
+  const wert = m => { const s = monate.get(key(m)) || 0; return (anz && s>0) ? (weMonate(m,von,bis)/s)/anz : 0; };
+  return { anz, monateVon: m => monate.get(key(m)) || 0, wert };
 }
 /* v359: Verteilerschluessel-Summen fuer die Anzeige in der Eingabemaske.
    Bewusst dieselben Funktionen wie im Brief - eine Zahl, eine Herkunft.
@@ -28913,26 +28944,11 @@ async function erstelleNKA(objektId, korrektur, opts) {
       case 'we':       divisor = gesamtWE;       wertVon = m=>weMonate(m,von,bis);       break;
       case 'monate':   divisor = gesamtMonate;   wertVon = m=>weMonate(m,von,bis);       break;
       case 'etage': {
-        /* Gewicht je Mieter = (eigene Wohnmonate / Wohnmonate seiner Etage) / Etagenzahl.
-           Die Summe aller Gewichte ist 1, solange jede Etage belegt ist; der
-           Divisor ist deshalb 1 und der Betrag wird vollstaendig verteilt. */
-        const etagenAlle = new Set();
-        const monateJeEtage = new Map();
-        mieter.forEach(mm=>{
-          const e = nkaEtageKey(mm);
-          if(e==null) return;
-          etagenAlle.add(e);
-          monateJeEtage.set(e, (monateJeEtage.get(e)||0) + weMonate(mm,von,bis));
-        });
-        const anzEtagen = etagenAlle.size;
-        divisor = anzEtagen > 0 ? 1 : 0;
-        wertVon = mm => {
-          const e = nkaEtageKey(mm);
-          if(e==null || !anzEtagen) return 0;
-          const summe = monateJeEtage.get(e) || 0;
-          if(!(summe > 0)) return 0;
-          return (weMonate(mm,von,bis) / summe) / anzEtagen;
-        };
+        /* Gewicht je Mieter = (eigene Wohnmonate / Wohnmonate seiner Etage inkl. Leerstand) / Etagenzahl.
+           Bei Leerstand ist die Summe kleiner als 1 - den Rest traegt der Vermieter. */
+        const eb = nkaEtagenBasis(mieter, _leer, von, bis);
+        divisor = eb.anz > 0 ? 1 : 0;
+        wertVon = mm => eb.wert(mm);
         break;
       }
       default: _anteilCache.set(k.id, null); return null;
@@ -29068,7 +29084,7 @@ async function erstelleNKA(objektId, korrektur, opts) {
     kostenDef.forEach(k=>{
       if(k.schluessel==='einzeln'){
         const h=kostenMap[k.id]?.[m.id]||0;
-        if(h>0){ posZeilen+=nkaZeile(k.name,'bes. Berechnung','',h,1,h); zeilenSumme+=h; }
+        if(h>0){ posZeilen+=nkaZeile(k.name,'bes. Berechnung','',h,1,h,h); zeilenSumme+=h; }
         return;
       }
       const b=kostenMap[k.id]||0; if(!b) return;
@@ -29529,12 +29545,9 @@ const NKA_LG_VORLAGEN = {
       {id:'strassenreinig', name:'Straßenreinigung',              schluessel:'wfl'},
       {id:'grundsteuer',    name:'Grundsteuer',                   schluessel:'wfl'},
       {id:'gebvrs',         name:'Gebäudeversicherung',           schluessel:'wfl'},
-      {id:'haftpflicht',    name:'Haftpflichtversicherung',       schluessel:'wfl'},
-      {id:'vorgarten',      name:'Vorgartenpflege',               schluessel:'wfl'},
-      /* v314: fehlte bisher in der liegenschaftsweiten MG-Abrechnung, obwohl
-         sie in der Einzelabrechnung je Haus enthalten ist. Verteilung nach
-         Etage: jedes Haus hat ein eigenes Treppenhaus, die Kosten einer Etage
-         teilen sich die Wohnungen dieser Etage (§ 2 Nr. 9 BetrKV). */
+      {id:'haftpflicht',    name:'Haftpflichtversicherung',       schluessel:'we'},
+      {id:'vorgarten',      name:'Vorgartenpflege',               schluessel:'we'},
+      /* A572: wie in der Excel nach Etage. */
       {id:'treppenhaus',    name:'Treppenhausreinigung',          schluessel:'etage'},
       {id:'heizung',        name:'Heiz-Warmwasserkosten',         schluessel:'einzeln'},
     ],
@@ -29603,7 +29616,13 @@ async function nkaLgLoadPositionen(lgId, von, bis){
   von=von||document.getElementById('nkaLgVon')?.value;
   bis=bis||document.getElementById('nkaLgBis')?.value;
   if(!von||!bis) return;
-  const rec=await idbGet('settings', nkaLgPosKey(lgId,von,bis));
+  let rec=await idbGet('settings', nkaLgPosKey(lgId,von,bis));
+  /* A574: Bis A573 oeffnete die Maske immer mit dem Kalenderjahr - dort Eingetragenes einmalig anbieten. */
+  if(!rec && von===nkaLgPeriode(lgId, von.slice(0,4)).von && von.slice(4)!=='-01-01'){
+    const j=von.slice(0,4);
+    rec=await idbGet('settings', nkaLgPosKey(lgId, j+'-01-01', j+'-12-31'));
+    if(rec) toast('Eingaben aus dem früheren Zeitraum 01.01.–31.12.'+j+' übernommen – bitte prüfen.', 6000);
+  }
   const werte=rec&&rec.value;
   if(!werte) return;
   Object.keys(werte).forEach(id=>{
@@ -29622,16 +29641,24 @@ async function nkaLgAbbrechen(lgId){
   closeModal();
 }
 
-async function modalNKALiegenschaft(lgId){
+/* A574: Abrechnungszeitraum der Liegenschaft fuer ein Jahr, abgeleitet aus NKA_ZEITRAEUME des ersten Hauses
+   (MG 01.02.-31.01., Krefeld Kalenderjahr). `jahr` = Jahr des Von-Datums, wie im Objektweg. */
+function nkaLgPeriode(lgId, jahr){
+  const lg=LIEGENSCHAFTEN.find(l=>l.id===lgId);
+  const zt=getNKAZeitraum(lg?.objektIds?.[0]);
+  const j=parseInt(jahr) || nkaStandardJahr(zt, today(), new Date().getFullYear());
+  const span=parseInt(zt.bis.slice(0,4))-parseInt(zt.von.slice(0,4));
+  return {jahr:j, von:j+zt.von.slice(4), bis:(j+span)+zt.bis.slice(4)};
+}
+async function modalNKALiegenschaft(lgId, jahr){
   if (!istVerwalter()){ toast('Nur für Admins'); return; }
   const vorlage=getNKALgVorlage(lgId);
   if(!vorlage){ toast('Keine Liegenschafts-Vorlage'); return; }
   await ladeBriefkopfCache();
 
-  // Zeitraum-Vorgabe: Vorjahr 01.01.–31.12.
+  // A574: Zeitraum der Liegenschaft; ohne Jahresangabe der zuletzt vollstaendig abgelaufene
   const cy=new Date().getFullYear();
-  const defJahr=Math.max(2025, cy-1);
-  const von0=defJahr+'-01-01', bis0=defJahr+'-12-31';
+  const {jahr:defJahr, von:von0, bis:bis0}=nkaLgPeriode(lgId, jahr);
   const mieter=await ladeLgMieter(lgId, von0, bis0);
 
   // Heizung/Einzeln-Block (je Mieter) – analog Ruhrtalstr.
@@ -29670,6 +29697,7 @@ async function modalNKALiegenschaft(lgId){
       hint=`<div style="font-size:10px;color:var(--ink-40)">Verteilung nur ${grp?.label} (Fläche)</div>`;
     } else if(k.schluessel==='wfl'){ hint='<div style="font-size:10px;color:var(--ink-40)">Verteilung nach Fläche (alle)</div>'; }
     else if(k.schluessel==='personen'){ hint='<div style="font-size:10px;color:var(--ink-40)">Verteilung nach Personen (alle)</div>'; }
+    else if(k.schluessel==='we'){ hint='<div style="font-size:10px;color:var(--ink-40)">Verteilung je Wohneinheit (alle)</div>'; }
     else if(k.schluessel==='etage'){ hint='<div style="font-size:10px;color:var(--ink-40)">Verteilung je Etage, getrennt nach Gebäude</div>'; }
     return `<div class="f"><label for="nkaLg_${k.id}">${esc(k.name)} (€)</label>
       <input type="text" inputmode="decimal" id="nkaLg_${k.id}" placeholder="0,00">${hint}</div>`;
@@ -29732,28 +29760,14 @@ async function modalNKALiegenschaft(lgId){
   // Jahr → Zeitraum
   document.getElementById('nkaLgJahr').addEventListener('change', async e=>{
     const j=parseInt(e.target.value);
-    document.getElementById('nkaLgVon').value=j+'-01-01';
-    document.getElementById('nkaLgBis').value=j+'-12-31';
-    // Mieterliste für neuen Zeitraum neu laden und Maske neu öffnen
+    // Eingaben des bisherigen Zeitraums sichern, dann Mieterliste und Werte des neuen Jahres laden (A574)
+    clearTimeout(window._nkaLgSaveTimer);
+    try{ await nkaLgSavePositionen(lgId); }catch(err){ console.warn('NKA-Zwischenstand:', err); }
     closeModal();
-    window._nkaLgPendingJahr=j;
-    await modalNKALiegenschaftJahr(lgId, j);
+    await modalNKALiegenschaft(lgId, j);
   });
   document.getElementById('nkaLgVon').addEventListener('change', nkaLgUpdateWohnmonate);
   document.getElementById('nkaLgBis').addEventListener('change', nkaLgUpdateWohnmonate);
-}
-
-// Variante mit fixem Jahr (für Zeitraumwechsel) – lädt Mieterliste passend
-async function modalNKALiegenschaftJahr(lgId, jahr){
-  // einfache Wiederöffnung: modalNKALiegenschaft mit Default neu, dann Jahr setzen
-  await modalNKALiegenschaft(lgId);
-  const sel=document.getElementById('nkaLgJahr');
-  if(sel && String(jahr)!==sel.value){
-    sel.value=String(jahr);
-    document.getElementById('nkaLgVon').value=jahr+'-01-01';
-    document.getElementById('nkaLgBis').value=jahr+'-12-31';
-    nkaLgUpdateWohnmonate();
-  }
 }
 
 window.nkaLgDatumChange=function(){ nkaLgUpdateWohnmonate(); };
@@ -30038,7 +30052,9 @@ async function erstelleNKALiegenschaft(lgId, korrektur, opts){
   /* v375: Zweige getauscht, siehe Objektweg. */
   const gesamtWFL = leerstandAufMieter?sumFM:(vollFM||sumFM);
   const gesamtPers= leerstandAufMieter?sumPM:(vollPM||sumPM);
-  const gesamtWE  = sumWEM;
+  /* A571: Wohneinheiten wie im Objektweg - Leerstandsmonate zaehlen mit (Vermieter traegt sie). */
+  const vollWEM = sumWEM+_leerLg.reduce((s,x)=>s+x.monate,0);
+  const gesamtWE  = leerstandAufMieter?sumWEM:(vollWEM||sumWEM);
 
 
   // Gruppen-Divisoren (Krefeld): Flächen-Monate je Gruppe
@@ -30095,6 +30111,10 @@ async function erstelleNKALiegenschaft(lgId, korrektur, opts){
         divisor = gesamtWFL;
         teilnehmer = mieter.map(m=>({id:m.id, wert:flaechenMonate(m,von,bis)}));
         break;
+      case 'we':
+        divisor = gesamtWE;
+        teilnehmer = mieter.map(m=>({id:m.id, wert:weMonate(m,von,bis)}));
+        break;
       case 'personen':
         divisor = gesamtPers;
         teilnehmer = mieter.map(m=>({id:m.id, wert:personenMonate(m,von,bis)}));
@@ -30109,25 +30129,9 @@ async function erstelleNKALiegenschaft(lgId, korrektur, opts){
       case 'etage': {
         /* Wie in der Einzelabrechnung: zuerst gleichmaessig auf die Etagen,
            dann auf die Wohnungen der Etage - hier je Gebaeude getrennt. */
-        const etagenAlle = new Set();
-        const monateJeEtage = new Map();
-        mieter.forEach(mm=>{
-          const e = nkaEtageKey(mm);
-          if(e==null) return;
-          etagenAlle.add(e);
-          monateJeEtage.set(e, (monateJeEtage.get(e)||0) + weMonate(mm,von,bis));
-        });
-        const anzEtagen = etagenAlle.size;
-        divisor = anzEtagen > 0 ? 1 : 0;
-        teilnehmer = mieter.map(mm=>{
-          const e = nkaEtageKey(mm);
-          const summe = (e!=null) ? (monateJeEtage.get(e)||0) : 0;
-          return {
-            id: mm.id,
-            wert: (e!=null && anzEtagen && summe>0)
-              ? (weMonate(mm,von,bis)/summe)/anzEtagen : 0
-          };
-        });
+        const eb = nkaEtagenBasis(mieter, _leerLg, von, bis);
+        divisor = eb.anz > 0 ? 1 : 0;
+        teilnehmer = mieter.map(mm=>({id:mm.id, wert:eb.wert(mm)}));
         break;
       }
       default: _anteilCacheLg.set(key, null); return null;
@@ -30137,7 +30141,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur, opts){
     return verteilung;
   }
 
-  /* v366 (F8): siehe Einzelabrechnung. Dieser Pfad kennt 'we', 'monate',
+  /* v366 (F8): siehe Einzelabrechnung. Dieser Pfad kennt 'monate',
      'we_fest', 'personen_fest' und 'besonders' nicht. */
   const _unbekannteSchluessel = new Set();
 
@@ -30167,7 +30171,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur, opts){
   vorlage.kosten.forEach(k=>{
     if(k.schluessel==='einzeln') return;
     const b=kostenMap[k.id]; if(!b) return;
-    const sl=k.schluessel==='personen'?'Personen':k.schluessel==='etage'?'Etage':k.schluessel==='wfl_gruppe'?('Fläche '+(KREFELD_GRUPPEN[k.gruppe]?.label||'')):'Wohnfläche';
+    const sl=k.schluessel==='personen'?'Personen':k.schluessel==='etage'?'Etage':k.schluessel==='we'?'Wohneinheiten':k.schluessel==='wfl_gruppe'?('Fläche '+(KREFELD_GRUPPEN[k.gruppe]?.label||'')):'Wohnfläche';
     kostenZeilen+=`<tr><td style="padding:3px 8px;border:1px solid #dde;font-size:10px">${esc(k.name)}</td>
       <td style="padding:3px 8px;border:1px solid #dde;font-size:10px">${sl}</td>
       <td style="padding:3px 8px;border:1px solid #dde;font-size:10px;text-align:right;font-weight:600">${fmtEur(b)}</td></tr>`;
@@ -30227,7 +30231,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur, opts){
     vorlage.kosten.forEach(k=>{
       if(k.schluessel==='einzeln'){
         const h=kostenMap[k.id]?.[m.id]||0;
-        if(h>0){ posZeilen+=nkaZeile(k.name,'bes. Berechnung','',h,1,h); zeilenSumme+=h; }
+        if(h>0){ posZeilen+=nkaZeile(k.name,'bes. Berechnung','',h,1,h,h); zeilenSumme+=h; }
         return;
       }
       const b=kostenMap[k.id]||0; if(!b) return;
@@ -30235,6 +30239,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur, opts){
       let geteilt,anteil,preis,kosten,slLabel;
       if(k.schluessel==='wfl'){ geteilt=gesamtWFL; anteil=fm; preis=gesamtWFL>0?b/gesamtWFL:0; kosten=gesamtWFL>0?b*fm/gesamtWFL:0; slLabel='WFL'; }
       else if(k.schluessel==='personen'){ geteilt=gesamtPers; anteil=pm; preis=gesamtPers>0?b/gesamtPers:0; kosten=gesamtPers>0?b*pm/gesamtPers:0; slLabel='Personen'; }
+      else if(k.schluessel==='we'){ const wm=weMonate(m,von,bis); geteilt=gesamtWE; anteil=wm; preis=gesamtWE>0?b/gesamtWE:0; kosten=gesamtWE>0?b*wm/gesamtWE:0; slLabel='WE'; }
       else if(k.schluessel==='wfl_gruppe'){
         const g=krefeldGruppeVonObjekt(m.objektId);
         slLabel='WFL '+(KREFELD_GRUPPEN[k.gruppe]?.label||'');
@@ -30248,15 +30253,8 @@ async function erstelleNKALiegenschaft(lgId, korrektur, opts){
          Wohnmonate seiner Etage als Teiler und die eigenen Wohnmonate. */
       else if(k.schluessel==='etage'){
         const eigen = weMonate(m,von,bis);
-        const eKey = nkaEtageKey(m);
-        let etagenMonate = 0, anzEtagen = 0;
-        if(eKey!=null){
-          const proEtage = new Map();
-          mieter.forEach(mm=>{ const e=nkaEtageKey(mm); if(e==null) return;
-            proEtage.set(e,(proEtage.get(e)||0)+weMonate(mm,von,bis)); });
-          anzEtagen = proEtage.size;
-          etagenMonate = proEtage.get(eKey)||0;
-        }
+        const eb = nkaEtagenBasis(mieter, _leerLg, von, bis);
+        const anzEtagen = eb.anz, etagenMonate = eb.monateVon(m);
         slLabel='Etage';
         geteilt = anzEtagen ? (anzEtagen+' Etagen / '+etagenMonate+' Mon.') : '–';
         anteil  = eigen;
@@ -31504,9 +31502,10 @@ async function modalWohnungHeizNk(objektId, weNr){
   const heizOpts = Object.values(MV_HEIZ_VARIANTEN).map(v=>
     `<option value="${v.key}" ${curHeiz===v.key?'selected':''}>${v.label}</option>`).join('');
 
-  const nkRows = MV_NK_KOSTENARTEN.map(ka=>{
-    const eff = curNk[ka.key] || stdNk[ka.key];
-    const opts = Object.keys(MV_NK_SCHLUESSEL_LABEL).map(code=>
+  const _nkGespeichert = Object.keys(curNk).length > 0;
+  const nkRows = MV_NK_KOSTENARTEN.filter(ka=>stdNk[ka.key]).map(ka=>{
+    const eff = curNk[ka.key] || (ka.nur && _nkGespeichert ? 'm2' : stdNk[ka.key]);
+    const opts = Object.keys(MV_NK_SCHLUESSEL_LABEL).filter(code=>code!=='etage' || stdNk.treppe==='etage').map(code=>
       `<option value="${code}" ${eff===code?'selected':''}>${MV_NK_SCHLUESSEL_LABEL[code]}</option>`).join('');
     return `<div class="f-row" style="align-items:center;margin-bottom:4px">
       <div style="flex:1;font-size:12px;color:var(--ink-60)">${ka.label}</div>
@@ -35243,7 +35242,7 @@ async function starteNKAKorrektur(nkaId){
   closeModal();
 
   if(nka.istLiegenschaft && nka.lgId){
-    await modalNKALiegenschaft(nka.lgId);
+    await modalNKALiegenschaft(nka.lgId, nka.von ? String(nka.von).slice(0,4) : nka.jahr);
     // Zeitraum + Werte aus Archiv setzen
     const setVal=(id,v)=>{ const el=document.getElementById(id); if(el!=null&&v!=null) el.value=v; };
     const jahrSel=document.getElementById('nkaLgJahr');
