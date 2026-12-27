@@ -332,7 +332,7 @@ const STORES_ALLE  = Object.keys(STORE_DEFS);
 const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);
 const DB_NAME='immo_v2', DB_VER=42;
-const APP_VERSION = '2026-12-27-A594';
+const APP_VERSION = '2026-12-27-A600';
 document.addEventListener('wheel', function(e){
   var a=document.activeElement;
   if(a && a.tagName==='INPUT' && a.type==='number' && a===e.target) a.blur();
@@ -466,7 +466,7 @@ function idbStempeln(store,obj,opts){
   }
   return obj;
 }
-const _STEMPEL_OHNE = new Set(['updatedAt','geaendert','_fz']);
+const _STEMPEL_OHNE = new Set(['updatedAt','geaendert','_fz','_sz']);
 function _stabilJson(o){
   const kopie = {};
   for (const k of Object.keys(o||{}).sort()) if (!_STEMPEL_OHNE.has(k)) kopie[k] = o[k];
@@ -475,7 +475,7 @@ function _stabilJson(o){
 }
 function _mergeStempelNoetig(store, obj, opts){
   return !(opts && opts.keepStamp) && !_STAMP_STORES.includes(store) && obj && typeof obj === 'object'
-    && !!(STORE_DEFS[store] && STORE_DEFS[store].merge);
+    && !!(STORE_DEFS[store] && (STORE_DEFS[store].merge || store === 'settings'));
 }
 function _aenderungsStempel(obj, alt){
   if (!alt){ if (!obj.updatedAt) obj.updatedAt = stempelJetzt(); return; }
@@ -505,6 +505,7 @@ function idbPut(store,obj,opts){
             if (_maske) _konflikt = maskeAngleichen(store, obj, _altStand);
             if (_vergleich) _aenderungsStempel(obj, _altStand); else idbStempeln(store, obj, opts);
             if (_felder) feldZeitenFuehren(store, obj, _altStand);
+            if (_vergleich) sammelZeitenFuehren(store, obj, _altStand);
             _schreiben(os);
           }
           catch(e){ fehler = e; try { tx.abort(); } catch(_){} }
@@ -571,7 +572,7 @@ async function abgleichMischen(store, item, kappen, verboten){
     const local = kappen ? kappen(roh) : roh;
     const grund = verboten ? verboten(local) : '';
     if(grund) return { gespeichert:false, grund };
-    const { merged, changed } = store === 'settings' ? mergeRecord(local, item) : mergeRecord(local, item, store);
+    const { merged, changed } = mergeRecord(local, item, store);
     if(await idbWennUnveraendert(store, item.id, stand, merged)) return { gespeichert:true, local, merged, changed };
   }
   console.warn('Abgleich: ' + store + ' wird gerade bearbeitet, Übernahme beim nächsten Abgleich.');
@@ -2004,7 +2005,8 @@ async function renderDash() {
   const maengel   = await idbGetAll('maengel');
   const prots     = await idbGetAll('protokolle');
   const myAuf     = aufgaben.filter(a => myObj.some(o=>o.id===a.objektId) && a.status!=='erledigt').filter(aufgabeSichtbarFuerUser);
-  const myMng     = maengel.filter(m => myObj.some(o=>o.id===m.objektId) && m.status!=='behoben');
+  const myMng     = maengel.filter(m => myObj.some(o=>o.id===m.objektId) && m.status!=='behoben' && m.status!=='erledigt');
+  const _zahl     = aufOffeneZahlen(aufgaben, maengel, await idbGetAll('reparaturen').catch(()=>[]), myObj);
   const el = document.getElementById('page-dash');
   const setting = await idbGet('settings','lastImport').catch(()=>null);
   const faelligeWartung = await getFaelligeWartung(30).catch(()=>[]);
@@ -2012,8 +2014,8 @@ async function renderDash() {
   let html = `${istVerwalter() ? '<div id="dashHeuteDran"></div>' : ''}<div class="stats-row" style="grid-template-columns:repeat(4,1fr)">
     <div class="stat hl"><div class="stat-n">${myObj.length}</div><div class="stat-l">Objekte</div></div>
     <div class="stat" style="cursor:pointer" data-action-click="modalMieterListe"><div class="stat-n">${myMieter.length}</div><div class="stat-l">Mieter</div></div>
-    <div class="stat" style="cursor:pointer" data-action-click="nav" data-arg="aufgaben"><div class="stat-n" style="color:${myAuf.length?'var(--amber)':'var(--green)'}">${myAuf.length}</div><div class="stat-l">Aufgaben</div></div>
-    <div class="stat" style="cursor:pointer" onclick="modalAddMangel(null,null)"><div class="stat-n" style="color:${myMng.length?'var(--red)':'var(--green)'}">${myMng.length}</div><div class="stat-l">Mängel</div></div>
+    <div class="stat" style="cursor:pointer" data-action-click="aufgabenOeffnen" data-arg="todos"><div class="stat-n" style="color:${_zahl.auf?'var(--amber)':'var(--green)'}">${_zahl.auf}</div><div class="stat-l">Aufgaben</div></div>
+    <div class="stat" style="cursor:pointer" data-action-click="aufgabenOeffnen" data-arg="maengel"><div class="stat-n" style="color:${_zahl.mng?'var(--red)':'var(--green)'}">${_zahl.mng}</div><div class="stat-l">Mängel</div></div>
   </div>`;
   html += await speicherSchutzKarteHTML();
   if (istVerwalter() && PM_STAND && PM_STAND.offen > 0) {
@@ -2107,6 +2109,7 @@ async function renderDash() {
   }
   html += `<div class="quick-actions">
     <button class="qa-btn" data-action-click="modalAddAufgabe" data-args="[null, null]"><i class="ti ti-plus"></i> ToDo</button>
+    <button class="qa-btn" data-action-click="modalAddMangel" data-args="[null, null]"><i class="ti ti-alert-triangle"></i> Mangel</button>
     <button class="qa-btn" data-action-click="nav" data-arg="lager"><i class="ti ti-package"></i> Lager</button>
     <button class="qa-btn" data-action-click="newProtokoll"><i class="ti ti-clipboard-check"></i> Neues Protokoll</button>
     <button class="qa-btn" data-action-click="nav" data-arg="protokoll-archiv"><i class="ti ti-clipboard-list"></i> Protokolle</button>
@@ -2121,7 +2124,7 @@ async function renderDash() {
   </div>`;
   html += `<div class="card" style="margin-bottom:12px">
     <div class="card-hdr"><i class="ti ti-search"></i> Suche</div>
-    <input type="text" id="dashZaehlerSuche" enterkeyhint="search" placeholder="Name, WE 12, TG 43, Objekt, Rechnung, Auftrag, Handwerker, Zählernr. …"
+    <input type="text" id="dashZaehlerSuche" enterkeyhint="search" placeholder="Name, Haus und WE, TG 43, Telefon, Rechnung, Handwerker …"
       data-action-input="zaehlerSucheInput" style="width:100%;padding:10px;border:1px solid var(--ink-20);border-radius:8px;font-size:14px">
     <div id="dashZaehlerTreffer" style="margin-top:8px"></div>
   </div>`;
@@ -3715,166 +3718,6 @@ function zaehlerSucheNorm(t){ return String(t||'').toLowerCase().replace(/[\s\-\
 function zaehlerSucheInput(){
   clearTimeout(window._zaehlerSucheTimer);
   window._zaehlerSucheTimer=setTimeout(zaehlerSucheAusfuehren, 250);
-}
-async function zaehlerSucheAusfuehren(){
-  const box=document.getElementById('dashZaehlerTreffer');
-  const q=(document.getElementById('dashZaehlerSuche')?.value||'').trim();
-  if(!box) return;
-  if(q.length<2){ box.innerHTML = q ? '<div style="font-size:12px;color:var(--ink-40)">Mindestens 2 Zeichen eingeben …</div>' : ''; return; }
-  const qn=zaehlerSucheNorm(q), ql=q.toLowerCase();
-  const mWe = ql.match(/^we\s*(\d+)$/);
-  const mTg = ql.match(/^tg\s*(\d+)$/);
-  const nurZiffern = /^\d+$/.test(ql);
-  const treffer=[];
-  const add=(o)=>treffer.push(o);
-  let mieter=[];
-  try{ mieter=await idbGetAll('mieter'); }catch(e){}
-  for(const m of mieter){
-    if(!m || !m.mieter || !darfObjekt(m.objektId)) continue;
-    if(m._vormieter && !ql.includes('ehem')) {   }
-    const obj=getObj(m.objektId);
-    const weNr=String(m.weNr||'');
-    let rang=null, warum='';
-    if(mWe){ if(weNr===mWe[1]) { rang=0; warum='WE '+weNr; } }
-    else if(mTg){   }
-    else {
-      const name=(m.mieter||'').toLowerCase();
-      if(name.includes(ql)) { rang = name.startsWith(ql)?0:1; warum=''; }
-      else if(istVerwalter() && m.iban && zaehlerSucheNorm(m.iban).includes(qn)) { rang=2; warum='IBAN'; }
-      else if(m.telefon && zaehlerSucheNorm(m.telefon).includes(qn)) { rang=2; warum='Telefon'; }
-      else if(m.email && (m.email||'').toLowerCase().includes(ql)) { rang=2; warum='E-Mail'; }
-      else if(nurZiffern && weNr===ql) { rang=1; warum='WE '+weNr; }
-    }
-    if(rang===null) continue;
-    if(m._vormieter) rang+=4;
-    add({typ:'Mieter', icon:'ti-user', rang,
-      titel:(m.mieter||'')+(m._vormieter?' (ehemalig)':'')+(m.leerstand?' · Leerstand':''),
-      zeile:[obj?.name||'', weNr?'WE '+weNr:'', warum].filter(Boolean).join(' · '),
-      aktion:`showMieter('${m.id}')`});
-  }
-  let sps=[];
-  try{ sps=await idbGetAll('stellplaetze'); }catch(e){}
-  for(const sp of sps){
-    if(!sp || sp.geloescht || !darfObjekt(sp.objektId)) continue;
-    const nr=String(sp.nr||'');
-    let rang=null;
-    if(mTg){ if(nr===mTg[1]) rang=0; }
-    else if(nurZiffern){ if(nr===ql) rang=1; }
-    else if((sp.mieterName||'').toLowerCase().includes(ql)) rang=2;
-    if(rang===null) continue;
-    add({typ:'Stellplatz', icon:'ti-parking', rang,
-      titel:'TG '+nr+' · '+fmtEur(sp.miete)+'/Mon.',
-      zeile:[sp.status==='vermietet'?(sp.mieterName||''):sp.status, getObj(sp.objektId)?.name||''].filter(Boolean).join(' · '),
-      aktion:`tgSpringeZuStellplatz('${sp.objektId}','${sp.id}')`});
-  }
-  if(!mWe && !mTg){
-    let alle=[];
-    try{ alle=await idbGetAll('zaehler'); }catch(e){}
-    for(const z of alle){
-      if(!z || !darfObjekt(z.objektId)) continue;
-      const nr=zaehlerSucheNorm(z.zaehlernummer);
-      const nameTreffer=(z.name||'').toLowerCase().includes(ql);
-      if(!(nr && nr.includes(qn)) && !nameTreffer) continue;
-      add({typ:'Zähler', icon:ZAEHLER_ICON[z.art]||'ti-gauge', rang: (nr&&nr.startsWith(qn))?0:2,
-        titel:(z.name||'')+(z.weNr?' · WE '+z.weNr:' · Allgemein'),
-        zeile:[z.zaehlernummer?'Nr. '+z.zaehlernummer:'', getObj(z.objektId)?.name||''].filter(Boolean).join(' · '),
-        aktion:`zaehlerTrefferOeffnen('${z.id}')`});
-    }
-  }
-  if(!mWe && !mTg){
-    for(const o of OBJEKTE){
-      if(!darfObjekt(o.id)) continue;
-      if(!(o.name||'').toLowerCase().includes(ql) && !(o.ort||'').toLowerCase().includes(ql)) continue;
-      add({typ:'Objekt', icon:'ti-building', rang:1, titel:o.name, zeile:o.ort||'',
-        aktion:`showObjekt('${o.id}')`});
-    }
-  }
-  if(!mWe && !mTg && istVerwalter()){
-    let rechn=[];
-    try{ rechn=await idbGetAll('rechnungen'); }catch(e){ console.warn('Suche: Rechnungen nicht lesbar', e); }
-    for(const r of rechn){
-      if(!r || (r.objektId && !darfObjekt(r.objektId))) continue;
-      const lief=(r.lieferant||'').toLowerCase();
-      const nr=zaehlerSucheNorm(r.rechnungsnummer||r.nr);
-      const belegNr=zaehlerSucheNorm(r.belegNrHand);
-      let rang=null, warum='';
-      if(lief && lief.includes(ql)) rang = lief.startsWith(ql)?1:2;
-      else if(nr && qn && nr.includes(qn)) { rang=1; warum='Rechnungsnr.'; }
-      else if(belegNr && qn && belegNr===qn) { rang=1; warum='eigene Beleg-Nr.'; }
-      else if((r.notiz||'').toLowerCase().includes(ql)) { rang=3; warum='Notiz'; }
-      else {
-        for(const p of (Array.isArray(r.positionen)?r.positionen:[])){
-          if(!p) continue;
-          const bez=String(p.bezeichnung||'').toLowerCase();
-          const kla=String(p.klartext||'').toLowerCase();
-          const art=zaehlerSucheNorm(p.artikelnr);
-          if(bez.includes(ql) || kla.includes(ql) || (art && qn && art===qn)){
-            rang=2;
-            warum='Position: '+(p.bezeichnung||p.klartext||'').slice(0,40)
-                 +(p.markiert?'':' (nicht bezahlt)');
-            break;
-          }
-        }
-      }
-      if(rang===null) continue;
-      add({typ:'Rechnung', icon:'ti-file-invoice', rang,
-        titel:(r.lieferant||'Ohne Lieferant')+' · '+fmtEur(r.betrag),
-        zeile:[r.datum?fmtDatumKurz(r.datum):'', getObj(r.objektId)?.name||'', warum].filter(Boolean).join(' · '),
-        aktion:`modalRechnungDetail('${r.id}')`});
-    }
-  }
-  if(!mWe && !mTg){
-    for(const store of ['maengel','reparaturen']){
-      let liste=[];
-      try{ liste=await idbGetAll(store); }catch(e){ console.warn('Suche: '+store+' nicht lesbar', e); }
-      for(const m of liste){
-        if(!m || !darfObjekt(m.objektId)) continue;
-        const tit=(m.titel||'').toLowerCase();
-        let rang=null;
-        if(tit && tit.includes(ql)) rang = tit.startsWith(ql)?1:2;
-        else if((m.beschreibung||'').toLowerCase().includes(ql)) rang=3;
-        if(rang===null) continue;
-        const erledigt = m.status==='behoben' || m.status==='erledigt';
-        if(erledigt) rang+=3;
-        add({typ:'Auftrag', icon:'ti-tool', rang,
-          titel:(m.titel||'Ohne Titel')+(erledigt?' (erledigt)':''),
-          zeile:[getObj(m.objektId)?.name||'', m.status||''].filter(Boolean).join(' · '),
-          aktion:`showMangelDetail('${m.id}','${store}')`});
-      }
-    }
-  }
-  if(!mWe && !mTg){
-    let bb=[];
-    try{ bb=await idbGetAll('branchenbuch'); }catch(e){ console.warn('Suche: Branchenbuch nicht lesbar', e); }
-    for(const x of bb){
-      if(!x || x._deleted) continue;
-      if(!istVerwalter() && !bbSichtbarFuerHM(x.kategorie)) continue;
-      const firma=(x.firma||'').toLowerCase();
-      let rang=null, warum='';
-      if(firma && firma.includes(ql)) rang = firma.startsWith(ql)?1:2;
-      else if((x.ansprechpartner||'').toLowerCase().includes(ql)) { rang=2; warum='Ansprechpartner'; }
-      else if(bbKat(x.kategorie).label.toLowerCase().includes(ql)) { rang=3; warum='Gewerk'; }
-      else if(qn && (zaehlerSucheNorm(x.telefon).includes(qn) || zaehlerSucheNorm(x.mobil).includes(qn))) { rang=2; warum='Telefon'; }
-      if(rang===null) continue;
-      add({typ:'Handwerker', icon:bbKat(x.kategorie).icon, rang,
-        titel:(x.firma||'')+(x.notdienst?' · Notdienst':''),
-        zeile:[bbKat(x.kategorie).label, x.ansprechpartner||'', warum].filter(Boolean).join(' · '),
-        aktion:`nav('branchenbuch')`});
-    }
-  }
-  if(!treffer.length){ box.innerHTML='<div style="font-size:12px;color:var(--ink-40)">Nichts gefunden. Durchsucht wurden Mieter, Stellplätze, Objekte, Zähler, Rechnungen, Aufträge und Handwerker.</div>'; return; }
-  treffer.sort((a,b)=> a.rang-b.rang || (a.titel||'').localeCompare(b.titel||'','de'));
-  const gekuerzt=treffer.slice(0,20);
-  const rest=treffer.length-gekuerzt.length;
-  box.innerHTML=gekuerzt.map(t=>`<div style="display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--ink-10);cursor:pointer" onclick="${t.aktion}">
-      <i class="ti ${t.icon}" style="font-size:18px;color:var(--copper)"></i>
-      <div style="flex:1;min-width:0">
-        <div style="font-size:13px;font-weight:600">${esc(t.titel)}</div>
-        <div style="font-size:11px;color:var(--ink-40)"><span style="color:var(--copper)">${t.typ}</span>${t.zeile?' · '+esc(t.zeile):''}</div>
-      </div>
-      <i class="ti ti-chevron-right" style="color:var(--ink-30)"></i>
-    </div>`).join('')
-    + (rest>0?`<div style="font-size:11px;color:var(--ink-40);padding-top:6px">… und ${rest} weitere. Suche verfeinern.</div>`:'');
 }
 async function zaehlerTrefferOeffnen(zid){
   const z=await idbGet('zaehler', zid).catch(()=>null);
@@ -9404,47 +9247,47 @@ async function mailVorlagenModal(){
     <div class="m-title"><i class="ti ti-template"></i> Textvorlagen</div>
     <div style="font-size:12px;color:var(--ink-60);margin-bottom:10px;line-height:1.5">Platzhalter: {name}, {wohnung}, {objekt}, {we}, {termin}.
       Die Anrede und die Grußformel setzt die App selbst.</div>
-    ${liste.map((v, i) => `<div style="border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-bottom:6px;display:flex;gap:8px;align-items:center">
+    ${liste.map(v => `<div style="border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-bottom:6px;display:flex;gap:8px;align-items:center">
       <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13px">${esc(v.name)}</div>
         <div style="font-size:11px;color:var(--ink-40);overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${esc(v.betreff || '')}</div></div>
-      <button class="btn btn-sm" data-action-click="mailVorlageBearbeiten" data-arg="${i}" data-argnum title="Bearbeiten"><i class="ti ti-pencil"></i></button>
-      <button class="btn btn-sm btn-danger" data-action-click="mailVorlageLoeschen" data-arg="${i}" data-argnum title="Löschen"><i class="ti ti-trash"></i></button></div>`).join('')}
+      <button class="btn btn-sm" data-action-click="mailVorlageBearbeiten" data-arg="${escAttr(v.id)}" title="Bearbeiten"><i class="ti ti-pencil"></i></button>
+      <button class="btn btn-sm btn-danger" data-action-click="mailVorlageLoeschen" data-arg="${escAttr(v.id)}" title="Löschen"><i class="ti ti-trash"></i></button></div>`).join('')}
     <div class="f-row" style="margin-top:10px">
-      <button class="btn btn-copper btn-full" data-action-click="mailVorlageBearbeiten" data-arg="-1" data-argnum><i class="ti ti-plus"></i> Neue Vorlage</button>
+      <button class="btn btn-copper btn-full" data-action-click="mailVorlageBearbeiten" data-arg=""><i class="ti ti-plus"></i> Neue Vorlage</button>
       <button class="btn btn-full" data-action-click="mailVorlagenStandard"><i class="ti ti-restore"></i> Standard</button>
     </div>
     <button class="btn btn-full" style="margin-top:8px" data-action-click="mailVorlagenSchliessen">Schließen</button>`);
 }
-async function mailVorlageBearbeiten(i){
+async function mailVorlageBearbeiten(id){
   const liste = await mailVorlagenLaden();
-  const v = i >= 0 ? liste[i] : { id:'', name:'', betreff:'', text:'' };
+  const v = id ? liste.find(x => x.id === id) : { id:'', name:'', betreff:'', text:'' };
   if(!v){ toast('Vorlage nicht gefunden'); return; }
   showModal(`
-    <div class="m-title"><i class="ti ti-pencil"></i> Vorlage ${i >= 0 ? 'bearbeiten' : 'anlegen'}</div>
+    <div class="m-title"><i class="ti ti-pencil"></i> Vorlage ${id ? 'bearbeiten' : 'anlegen'}</div>
     <div class="f"><label for="mvName">Name</label><input type="text" id="mvName" value="${escAttr(v.name)}" placeholder="z. B. Schlüssel abholen"></div>
     <div class="f"><label for="mvBetreff">Betreff</label><input type="text" id="mvBetreff" value="${escAttr(v.betreff)}"></div>
     <div class="f"><label for="mvText">Text (ohne Anrede und Gruß)</label><textarea id="mvText" lang="de" spellcheck="true" style="min-height:160px">${esc(v.text)}</textarea></div>
     <div style="font-size:11px;color:var(--ink-40);margin-bottom:10px">Platzhalter: {name}, {wohnung}, {objekt}, {we}, {termin}</div>
     <div class="f-row">
-      <button class="btn btn-copper btn-full" data-action-click="mailVorlageSpeichern" data-arg="${i}" data-argnum><i class="ti ti-check"></i> Speichern</button>
+      <button class="btn btn-copper btn-full" data-action-click="mailVorlageSpeichern" data-arg="${escAttr(v.id)}"><i class="ti ti-check"></i> Speichern</button>
       <button class="btn btn-full" data-action-click="mailVorlagenModal">Zurück</button>
     </div>`);
 }
-async function mailVorlageSpeichern(i){
+async function mailVorlageSpeichern(id){
   const name = (document.getElementById('mvName')?.value || '').trim();
   const betreff = (document.getElementById('mvBetreff')?.value || '').trim();
   const text = (document.getElementById('mvText')?.value || '').replace(/\s+$/, '');
   if(!name || !text){ toast('Bitte Name und Text angeben'); return; }
-  const liste = await mailVorlagenLaden();
-  if(i >= 0 && liste[i]) Object.assign(liste[i], { name, betreff, text });
-  else liste.push({ id:'v_' + uid(), name, betreff, text });
+  const liste = await mailVorlagenLaden(), da = id && liste.find(x => x.id === id);
+  if(da) Object.assign(da, { name, betreff, text });
+  else liste.push({ id: id || 'v_' + uid(), name, betreff, text });
   await mailVorlagenSpeichern(liste);
   toast('Vorlage gespeichert ✓');
   await mailVorlagenModal();
 }
-async function mailVorlageLoeschen(i){
-  const liste = await mailVorlagenLaden();
-  if(!liste[i] || !confirm('Vorlage „' + liste[i].name + '“ löschen?')) return;
+async function mailVorlageLoeschen(id){
+  const liste = await mailVorlagenLaden(), i = liste.findIndex(x => x.id === id);
+  if(i < 0 || !confirm('Vorlage „' + liste[i].name + '“ löschen?')) return;
   liste.splice(i, 1);
   await mailVorlagenSpeichern(liste);
   await mailVorlagenModal();
@@ -14738,6 +14581,7 @@ async function modalSchluessel(objektId, weNr){
   const obj = getObj(objektId);
   const soll = await getSchluesselSoll(objektId, weNr);
   const w = await getWohnungStamm(objektId, weNr);
+  whgMaskeMerken(objektId, String(weNr), w, { schluessel: soll, schluesselNotiz: w.schluesselNotiz || '' });
   showModal(`
     <div class="m-title"><i class="ti ti-key"></i> Schlüssel – ${obj?.name||''} · WE ${esc(String(weNr))}</div>
     <div style="font-size:12px;color:var(--ink-40);margin-bottom:10px;line-height:1.5">
@@ -14761,7 +14605,8 @@ async function saveSchluessel(objektId, weNr){
   const schluessel = {};
   SCHLUESSEL_TYPEN.forEach(t => { schluessel[t.key] = Number(document.getElementById('sk_'+t.key)?.value)||0; });
   const schluesselNotiz = document.getElementById('skNotiz')?.value?.trim()||'';
-  await saveWohnungStamm(objektId, weNr, {schluessel, schluesselNotiz});
+  try{ await saveWohnungStamm(objektId, weNr, {schluessel, schluesselNotiz}, {maske:true}); }
+  catch(e){ console.warn('Schlüsselbestand:', e); toast('Nicht gespeichert – bitte noch einmal versuchen.', 5000); return; }
   closeModal();
   toast('Schlüsselbestand gespeichert ✓');
 }
@@ -14789,6 +14634,7 @@ async function modalGebaeudeStamm(objektId){
   if(!istVerwalter()){ toast('Nur für Admins'); return; }
   const obj=getObj(objektId);
   const s=(await idbGet('objekt_stamm',objektId).catch(()=>null))||{};
+  if(s.id) maskeMerken('objekt_stamm', s);
   const eigListe=await getEigentuemerListe();
   const eigAktuell=await getEigentuemerFuerObjekt(objektId);
   window._eigListeCache=eigListe;
@@ -14904,9 +14750,10 @@ async function onEigSelectChange(){
 }
 async function saveGebaeudeStamm(objektId){
   if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  const alt = (await idbGet('objekt_stamm', objektId)) || {};
   let eigId='', eigName='', eigAnschrift='';
   const eigSel=document.getElementById('gsEigSelect')?.value||'';
-  const liste=(window._eigListeCache||await getEigentuemerListe()).slice();
+  const liste=(await getEigentuemerListe()).slice();
   if(eigSel==='__neu'){
     eigName=document.getElementById('gsEigNeuName')?.value?.trim()||'';
     eigAnschrift=document.getElementById('gsEigNeuAnschrift')?.value?.trim()||'';
@@ -14916,10 +14763,11 @@ async function saveGebaeudeStamm(objektId){
       await saveEigentuemerListe(liste);
     }
   }else if(eigSel){
-    const e=liste.find(x=>x.id===eigSel);
+    const e=liste.find(x=>x.id===eigSel) || (window._eigListeCache||[]).find(x=>x.id===eigSel);
     if(e){ eigId=e.id; eigName=e.name; eigAnschrift=e.anschrift||''; }
   }
   const rec={
+    ...alt,
     id:objektId,
     eigentuemerId:eigId,
     eigentuemerName:eigName,
@@ -14951,7 +14799,8 @@ async function saveGebaeudeStamm(objektId){
     },
     geaendert:now(),
   };
-  await idbPut('objekt_stamm',rec);
+  erfasseLeerungen(alt, rec);
+  await idbPut('objekt_stamm',rec,{maske:true});
   closeModal();
   clearTimeout(window._syncTimer);
   window._syncTimer=setTimeout(()=>syncToOneDrive(),3000);
@@ -15628,8 +15477,7 @@ async function migriereFlaecheInStamm(){
     let objGeaendert = 0;
     for(const oid of dirty){
       const id='wohnungen_'+oid;
-      let rec; try{ rec=await idbGet('objekt_stamm',id); }catch(_){ rec=null; }
-      if(!rec||typeof rec!=='object') rec={id, wohnungen:{}};
+      const rec=(await idbGet('objekt_stamm',id))||{id, wohnungen:{}};
       if(!rec.wohnungen) rec.wohnungen={};
       const map=stammCache[oid];
       for(const we of Object.keys(map)){
@@ -17362,16 +17210,25 @@ function aufgabenTab(t,btn){
   if(t==='einkauf') renderEinkaufsliste();
   aufSucheAnwenden();
 }
+async function aufgabenOeffnen(tab){
+  window._aufTab = tab === 'maengel' ? 'maengel' : 'todos';
+  if(window._aufFilter) Object.assign(window._aufFilter, { lg:'', obj:'', q:'' });
+  await window.nav('aufgaben');
+}
+registerActions({ aufgabenOeffnen });
+function aufOffeneZahlen(aufgaben, maengel, reparaturen, objekte){
+  const ids = new Set(objekte.map(o => o.id)), offen = x => x.status !== 'erledigt' && x.status !== 'behoben';
+  return { auf: aufgaben.filter(a => a.status !== 'erledigt' && (istAllgemein(a.objektId) || ids.has(a.objektId)) && aufgabeSichtbarFuerUser(a)).length,
+    mng: maengel.filter(m => ids.has(m.objektId) && offen(m)).length + reparaturen.filter(r => ids.has(r.objektId) && r.type !== 'austausch' && offen(r)).length };
+}
 async function refreshAufgaben(){
   if(curPage==='aufgaben') await renderAufgaben();
   await updateBadge();
 }
 async function updateBadge(){
   const myObj=await getMyObjekte();
-  const myIds=myObj.map(o=>o.id);
-  const auf=(await idbGetAll('aufgaben')).filter(a=>(istAllgemein(a.objektId)||myIds.includes(a.objektId))&&a.status!=='erledigt');
-  const mng=(await idbGetAll('maengel')).filter(m=>myIds.includes(m.objektId)&&m.status!=='behoben');
-  const n=auf.length+mng.length;
+  const z=aufOffeneZahlen(await idbGetAll('aufgaben'), await idbGetAll('maengel'), await idbGetAll('reparaturen').catch(()=>[]), myObj);
+  const n=z.auf+z.mng;
   const badge=document.getElementById('navBadge');
   if(badge){badge.style.display=n?'flex':'none';badge.textContent=n>99?'99+':n;}
   updateMailBadge();
@@ -21648,6 +21505,10 @@ function bearbeiterBlockHTML(store, rec){
     <div class="bearb-info" style="font-size:11px;color:var(--ink-40);margin-top:5px">${info}</div>
   </div>`;
 }
+function bearbeiterEintragen(rec, u){
+  rec.bearbeiterId = u ? u.id : ''; rec.bearbeiterName = u ? u.name : ''; rec.bearbeiterFarbe = u ? u.farbe : ''; rec.bearbeiterSeit = u ? nowIso() : '';
+  rec.bearbeiterVon = (CU && CU.name) || '';
+}
 async function bearbeiterSetzen(store, id, userId){
   if(!BEARB_STORES.includes(store)) return;
   const rec = await idbGet(store, id).catch(() => null);
@@ -21657,15 +21518,9 @@ async function bearbeiterSetzen(store, id, userId){
   if(String(rec.bearbeiterId || '') !== neu){
     const alt = bearbeiterInfo(rec);
     if(neu && alt && !confirm(alt.name + ' bearbeitet das bereits' + (alt.seit ? ' seit ' + urlaubZeitText(alt.seit) : '') + '. Trotzdem umtragen?')) return;
-    const snap = {...rec};
-    if(neu){
-      const u = _bearbeiterUsers.find(x => x.id === neu);
-      if(!u){ toast('Benutzer nicht gefunden'); return; }
-      rec.bearbeiterId = u.id; rec.bearbeiterName = u.name; rec.bearbeiterFarbe = u.farbe; rec.bearbeiterSeit = nowIso();
-    } else {
-      rec.bearbeiterId = ''; rec.bearbeiterName = ''; rec.bearbeiterFarbe = ''; rec.bearbeiterSeit = '';
-    }
-    rec.bearbeiterVon = (CU && CU.name) || '';
+    const snap = {...rec}, u = neu ? _bearbeiterUsers.find(x => x.id === neu) : null;
+    if(neu && !u){ toast('Benutzer nicht gefunden'); return; }
+    bearbeiterEintragen(rec, u);
     rec.updatedAt = nowIso();
     erfasseLeerungen(snap, rec);
     try{ await idbPut(store, rec); }
@@ -23342,6 +23197,25 @@ function nkaEtagenBasis(mieter, leer, von, bis){
   const wert = m => { const s = monate.get(key(m)) || 0; return (anz && s>0) ? (weMonate(m,von,bis)/s)/anz : 0; };
   return { anz, monateVon: m => monate.get(key(m)) || 0, wert };
 }
+function nkaEtagenText(mieter){
+  const haus = new Map(), ohne = new Set(), offen = new Set();
+  const mehr = new Set((mieter||[]).map(m => m.objektId)).size > 1;
+  const we = m => (mehr ? ((getObj(m.objektId)||{}).name || '') + ' ' : '') + 'WE ' + m.weNr;
+  for(const m of (mieter||[])){
+    const k = nkaEtageKey(m), txt = String(m.etage||m.lage||'').trim();
+    if(k == null){ ohne.add(we(m)); continue; }
+    if(mbEtageGrundlage(txt) === 'Obergeschoss' && mbEtageZahl(txt) == null) offen.add(we(m));
+    const e = Number(k.split('#').pop()), h = haus.get(m.objektId) || haus.set(m.objektId, new Map()).get(m.objektId);
+    (h.get(e) || h.set(e, new Set()).get(e)).add(weSchluessel(m.weNr));
+  }
+  const name = e => e === 0 ? 'EG' : e === 99 ? 'DG' : e + '. OG';
+  const bekannt = new Set((mieter||[]).filter(m => nkaEtageKey(m) != null).map(we));
+  const luecke = [...ohne].filter(x => !bekannt.has(x));
+  return {
+    text: [...haus].map(([oid, h]) => (mehr ? ((getObj(oid)||{}).name || oid) + ': ' : '') + [...h].sort((a, c) => a[0] - c[0]).map(([e, s]) => name(e) + ' ' + s.size).join(' · ')).join(' | '),
+    hinweis: [luecke.length ? luecke.join(', ') + ' ohne Etage – Anteil trägt der Vermieter' : '', offen.size ? [...offen].join(', ') + ': „OG“ ohne Nummer, zählt als 1. OG' : ''].filter(Boolean).join('. ')
+  };
+}
 function nkaDivisorenSetzen(liste, von, bis){
   const alle = liste || window._nkaAlleMieter || [];
   if(!von || !bis){ return; }
@@ -23359,7 +23233,10 @@ function nkaSchlInfoText(schl){
     case 'personen':      return 'Schlüssel: '+d.p+' Personenmonate im Zeitraum';
     case 'wfl':           return 'Schlüssel: '+f2(d.f)+' m²-Monate im Zeitraum';
     case 'we': case 'monate': return 'Schlüssel: '+d.we+' Wohnmonate im Zeitraum';
-    case 'etage':         return 'Zuerst gleichmäßig auf die Etagen, dann auf die Wohnungen der Etage';
+    case 'etage': {
+      const e = nkaEtagenText(window._nkaAlleMieter);
+      return 'Zuerst gleichmäßig auf die Etagen, dann auf die Wohnungen der Etage' + (e.text ? '. Wohnungen je Etage: ' + e.text : '') + (e.hinweis ? '. Achtung: ' + e.hinweis : '');
+    }
     case 'personen_fest': return 'Festpreis je Person und Monat ('+d.p+' Personenmonate gesamt)';
     case 'we_fest':       return 'Festpreis je Wohneinheit';
     case 'besonders':     return 'Betrag wird 1:1 übernommen';
@@ -23380,12 +23257,12 @@ function nkaSchlChange(kId){
   const info=document.getElementById('nkaSchlInfo_'+kId);
   if(sel&&info) info.textContent=nkaSchlInfoText(sel.value);
 }
-function nkaAddCustom(kId, name, schl, betrag){
+function nkaAddCustom(kId, name, schl, betrag, bids){
   const list=document.getElementById('nkaCustomList'); if(!list) return;
   kId=kId||('cust_'+Date.now().toString(36)+Math.floor(Math.random()*1000));
   const opts=NKA_SCHL_OPTS.map(o=>'<option value="'+o.val+'"'+(o.val===(schl||'wfl')?' selected':'')+'>'+o.label+'</option>').join('');
   const row=document.createElement('div');
-  row.className='nkaCustomRow'; row.dataset.kid=kId;
+  row.className='nkaCustomRow'; row.dataset.kid=kId; if(bids) row.dataset.bids=bids;
   row.style.cssText='margin-bottom:8px;border:1px dashed var(--ink-10);border-radius:8px;padding:8px';
   row.innerHTML='<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">'
     +'<input type="text" class="nkaCustName" placeholder="Bezeichnung der Kostenart" value="'+String(name||'').replace(/"/g,'&quot;')+'" style="flex:1;min-width:140px;padding:6px 8px;border:1.5px solid var(--ink-10);border-radius:6px;font-size:13px">'
@@ -23422,7 +23299,7 @@ function nkaSammlePositionen(){
       const betrag=parseBetrag(inp.value);
       const nameInp=inp.parentElement.querySelector('.nkaPosName');
       const nm=nameInp?nameInp.value.trim():'';
-      if(betrag>0 || nm) rows.push({betrag:inp.value, name:nm});
+      if(betrag || nm) rows.push(Object.assign({betrag:inp.value, name:nm}, inp.parentElement.dataset.rid ? {rid:inp.parentElement.dataset.rid} : {}));
     });
     if(rows.length) positionen[kId]=rows;
   });
@@ -23435,9 +23312,9 @@ function nkaSammlePositionen(){
   const custom=[];
   document.querySelectorAll('.nkaCustomRow').forEach(row=>{
     const kId=row.dataset.kid;
-    custom.push({id:kId, name:row.querySelector('.nkaCustName')?.value||'',
+    custom.push(Object.assign({id:kId, name:row.querySelector('.nkaCustName')?.value||'',
       schluessel:row.querySelector('.nkaSchlSel')?.value||'wfl',
-      betrag:document.getElementById('nka_'+kId)?.value||''});
+      betrag:document.getElementById('nka_'+kId)?.value||''}, row.dataset.bids ? {bids:row.dataset.bids} : {}));
   });
   const schl={};
   document.querySelectorAll('.nkaSchlSel').forEach(sel=>{
@@ -23495,6 +23372,12 @@ async function nkaLoadPositionen(objektId){
     if(data) ausVorjahr=true;
   }
   data = data ? nkaLiftAltformat(data) : {positionen:{},summen:{},custom:[],schl:{},mieterFelder:{}};
+  if(ausVorjahr) for(const kId of Object.keys(data.positionen||{})){
+    const alt=data.positionen[kId], rest=alt.filter(p=>!p.rid);
+    if(rest.length===alt.length) continue;
+    if(rest.length) data.positionen[kId]=rest; else delete data.positionen[kId];
+    if(data.summen) delete data.summen[kId];
+  }
   document.querySelectorAll('.nkaCustomRow').forEach(r=>r.remove());
   document.querySelectorAll('[id^="nkaPosList_"]').forEach(l=>l.innerHTML='');
   document.querySelectorAll('[id^="nkaPos_"]').forEach(b=>b.style.display='none');
@@ -23517,7 +23400,7 @@ async function nkaLoadPositionen(objektId){
     const sel=document.querySelector('.nkaSchlSel[data-kid="'+kId+'"]');
     if(sel && !sel.closest('.nkaCustomRow')){ sel.value=data.schl[kId]; nkaSchlChange(kId); }
   });
-  (data.custom||[]).forEach(c=>nkaAddCustom(c.id,c.name,c.schluessel,c.betrag));
+  (data.custom||[]).forEach(c=>nkaAddCustom(c.id,c.name,c.schluessel,c.betrag,ausVorjahr?'':c.bids));
   Object.keys(data.summen||{}).forEach(kId=>{
     if(/^(ein|aus|wm)_/.test(kId)) return;
     const inp=document.getElementById('nka_'+kId);
@@ -23533,6 +23416,7 @@ async function nkaLoadPositionen(objektId){
       const row=list.lastElementChild;
       row.querySelector('.nkaPosBetrag').value = pos.betrag||'';
       row.querySelector('.nkaPosName').value   = pos.name||'';
+      if(pos.rid) row.dataset.rid = pos.rid;
     });
     nkaTeilSumme(kId);
   }
@@ -23561,7 +23445,7 @@ function nkaKostenZeile(kId, name, schl, fest){
       <div class="f"><label style="display:flex;gap:6px;align-items:center;flex-wrap:wrap" for="nka_${kId}">${name} ${selHtml}</label>
         <input type="text" inputmode="decimal" id="nka_${kId}" placeholder="0,00"
           data-action-input="nkaSummeManuell" data-arg="${escAttr(String(kId))}">
-        <div id="nkaSchlInfo_${kId}" style="font-size:10px;color:var(--ink-40);margin-top:2px">${nkaSchlInfoText(schl)}</div>
+        <div id="nkaSchlInfo_${kId}" style="font-size:10px;color:var(--ink-40);margin-top:2px">${esc(nkaSchlInfoText(schl))}</div>
       </div>
       <button type="button" class="btn btn-sm" style="align-self:flex-end;margin-bottom:2px;white-space:nowrap"
         data-action-click="nkaTogglePos" data-arg="${escAttr(String(kId))}" title="Einzelpositionen aufschlüsseln">
@@ -23609,18 +23493,18 @@ function nkaTeilSumme(kId){
   if(!box) return;
   let s=0, hatWert=false;
   box.querySelectorAll('.nkaPosBetrag').forEach(inp=>{
-    const v=parseBetrag(inp.value); s+=v; if(v>0) hatWert=true;
+    const v=parseBetrag(inp.value); s+=v; if(v) hatWert=true;
   });
   const sum=document.getElementById('nka_'+kId);
   if(sum){
     if(hatWert){ sum.value=s.toFixed(2); sum.readOnly=true; sum.style.background='var(--ink-05)'; }
-    else { sum.readOnly=false; sum.style.background=''; }
+    else { if(sum.readOnly) sum.value=''; sum.readOnly=false; sum.style.background=''; }
   }
 }
 function nkaSummeManuell(kId){
   const box=document.getElementById('nkaPos_'+kId);
   if(!box) return;
-  const hatPos=[...box.querySelectorAll('.nkaPosBetrag')].some(i=>parseBetrag(i.value)>0);
+  const hatPos=[...box.querySelectorAll('.nkaPosBetrag')].some(i=>parseBetrag(i.value));
   if(hatPos) nkaTeilSumme(kId);
 }
 async function nkaBuchPanelToggle(objektId){
@@ -23634,7 +23518,8 @@ async function nkaBuchPanelToggle(objektId){
   const konto=ZA_KONTEN.find(k=>k.objekte.includes(objektId));
   if(!konto){ panel.innerHTML='<div style="font-size:12px;color:var(--ink-40)">Diesem Objekt ist kein Import-Konto zugeordnet.</div>'; return; }
   const alle=await idbGetAll('buchungen').catch(()=>[]);
-  const _nkaRelevant=alle.filter(b=>b && b.kontoId===konto.id && nkaBuchungBezug(b,objektId)!=='fremd');
+  const _schonRechnung=await nkaRechnBuchungen(objektId);
+  const _nkaRelevant=alle.filter(b=>b && b.kontoId===konto.id && nkaBuchungBezug(b,objektId)!=='fremd' && !_schonRechnung(b));
   const s=buchKatSummen(_nkaRelevant, von, bis, buchNkaDatum);
   const _imZr=_nkaRelevant.filter(b=>b.typ==='ausgang' && buchZeitAnteil(b, von, bis) > 0);
   const _grpAnz=_imZr.filter(b=>nkaBuchungBezug(b,objektId)==='gruppe').length;
@@ -23647,7 +23532,7 @@ async function nkaBuchPanelToggle(objektId){
     const empfListe=Object.entries(dat.empfaenger).sort((a,b)=>b[1].summe-a[1].summe);
     for(const [name,e] of empfListe){
       rows+=`<label style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);cursor:pointer;font-size:12px">
-        <input type="checkbox" class="nkaBuPos" data-kat="${k.id}" data-betrag="${e.summe}" data-empf="${esc(name)}" style="width:15px;height:15px">
+        <input type="checkbox" class="nkaBuPos" data-kat="${k.id}" data-betrag="${e.summe}" data-empf="${esc(name)}" data-ids="${escAttr((e.ids||[]).join(' '))}" style="width:15px;height:15px">
         <span style="flex:1"><strong>${esc(k.label)}</strong> – ${esc(name)} <span style="color:var(--ink-40)">(${e.anzahl}×)</span></span>
         <span style="font-weight:600;font-variant-numeric:tabular-nums">${eur(e.summe)} €</span>
       </label>`;
@@ -23713,21 +23598,214 @@ function nkaBuchUebernehmen(){
   const proKat={};
   for(const cb of gewaehlt){
     const kat=cb.dataset.kat;
-    const g=(proKat[kat]=proKat[kat]||{summe:0, empf:[]});
+    const g=(proKat[kat]=proKat[kat]||{summe:0, empf:[], ids:[]});
     g.summe+=Number(cb.dataset.betrag)||0;
-    g.empf.push(cb.dataset.empf);
+    g.empf.push(cb.dataset.empf); if(cb.dataset.ids) g.ids.push(cb.dataset.ids);
   }
   let n=0;
   for(const kat of Object.keys(proKat)){
     const g=proKat[kat];
     const name=buchKatLabel(kat)+' ('+g.empf.join(', ')+')';
-    nkaAddCustom(null, name, 'wfl', g.summe.toFixed(2).replace('.',','));
+    nkaAddCustom(null, name, 'wfl', g.summe.toFixed(2).replace('.',','), g.ids.join(' '));
     n++;
   }
   const panel=document.getElementById('nkaBuchPanel');
   if(panel){ panel.dataset.offen='0'; panel.innerHTML=''; }
+  nkaEingabeMelden('nka');
   toast(n+' Kostenart(en) aus der Buchhaltung übernommen ✓');
 }
+const NKA_RECHN_LG = {
+  lg_krefeld: { wasser:{ inrather:'wasser_inr', wilmendyk:'wasser_wilm' }, entwaesserung:{ inrather:'entw_inr', wilmendyk:'entw_wilm' } },
+  lg_mg: { hausreinigung:{ alle:'treppenhaus' } }
+};
+const NKA_RECHN_NACHLAUF = 120, NKA_RECHN_VORLAUF = 90;
+let _nkaLgRech = {}, _nkaRechn = null;
+function nkaRechnWaehlbar(k){ return k.schluessel !== 'einzeln' && !k.perMieterOptIn && !/_fest$/.test(k.schluessel); }
+function nkaRechnKostenart(kostenartId, objektId, ctx){
+  const m = ctx.lg && (NKA_RECHN_LG[ctx.lg] || {})[kostenartId], id = m ? (m.alle || m[krefeldGruppeVonObjekt(objektId)] || '') : kostenartId;
+  return (id && ctx.vorlage.kosten.find(k => k.id === id)) || null;
+}
+function nkaRechnCtx(ziel){
+  const lg = LIEGENSCHAFTEN.find(l => l.id === ziel), p = lg ? 'nkaLg' : 'nka', wert = id => document.getElementById(p + id)?.value || '';
+  return { ziel, lg: lg ? lg.id : null, ids: lg ? [...lg.objektIds, lg.id] : [ziel], p, vorlage: lg ? getNKALgVorlage(lg.id) : getNKAVorlage(ziel), von: wert('Von'), bis: wert('Bis') };
+}
+function nkaRechnStand(ctx){
+  const rids = new Set(ctx.lg ? Object.values(_nkaLgRech).flat().map(x => x.rid) : [...document.querySelectorAll('[id^="nkaPosList_"] > [data-rid]')].map(x => x.dataset.rid).filter(Boolean));
+  const bids = new Set(ctx.lg ? [] : [...document.querySelectorAll('.nkaCustomRow[data-bids]')].flatMap(x => x.dataset.bids.split(' ')).filter(Boolean));
+  return { rids, bids };
+}
+function nkaRechnZeilen(ctx, rechnungen, stand){
+  const aus = { zeilen:[], drin:{ n:0, summe:0 }, heiz:{ n:0, summe:0 } }, gesehen = new Map(); let kurz = null;
+  if(!ctx.vorlage || !ctx.von || !ctx.bis || ctx.bis < ctx.von) return aus;
+  const liste = (rechnungen || []).filter(r => r && !r._deleted && !r._papierkorb && ctx.ids.includes(r.objektId) && Number(r.betrag)
+    && (r.zuordnung === 'nk' || (r.umlagefaehig === true && r.zuordnung === 'allgemein'))).sort((a, b) => String(a.datum || '').localeCompare(String(b.datum || '')));
+  for(const r of liste){
+    const lz = !!(r.leistungVonISO && r.leistungBisISO && r.leistungBisISO >= r.leistungVonISO);
+    const anteil = buchZeitAnteil({ leistungVonISO:r.leistungVonISO, leistungBisISO:r.leistungBisISO, datumISO:r.datum || '' }, ctx.von, ctx.bis);
+    const spaet = !anteil && !lz && r.datum > ctx.bis && rbTage(ctx.bis, r.datum) <= NKA_RECHN_NACHLAUF;
+    if(!anteil && !spaet) continue;
+    const betrag = rc(Number(r.betrag) * (anteil || 1)), k = nkaRechnKostenart(r.kostenartId, r.objektId, ctx), hinweise = [];
+    if(k && k.schluessel === 'einzeln'){ aus.heiz.n++; aus.heiz.summe += betrag; continue; }
+    if(stand.rids.has(r.id)){ aus.drin.n++; aus.drin.summe += betrag; continue; }
+    let ziel = k && nkaRechnWaehlbar(k) ? k.id : '', haken = !!ziel && !spaet;
+    if(!ziel){
+      kurz = kurz || rechnKurz(rechnungen);
+      const v = nkaRechnKostenart(rechnKostenartAusFrueheren(rechnFruehere(kurz, r.lieferant, r.id).kombis, r.objektId), r.objektId, ctx);
+      if(v && nkaRechnWaehlbar(v)) ziel = v.id;
+      hinweise.push(ziel ? 'Kostenart aus früheren Rechnungen – bitte prüfen' : 'Kostenart wählen');
+    }
+    if(anteil && anteil < 1) hinweise.push('anteilig ' + (anteil * 100).toFixed(1).replace('.', ',') + ' % von ' + fmtEur(r.betrag) + ' (Leistung ' + datumAnzeige(r.leistungVonISO) + ' – ' + datumAnzeige(r.leistungBisISO) + ')');
+    if(anteil && !lz && rbTage(ctx.von, r.datum) < NKA_RECHN_VORLAUF) hinweise.push('kein Leistungszeitraum eingetragen – gehört sie noch zum Vorjahr?');
+    const nr = rechnungNorm(r.rechnungsnr), schluessel = nr && rechnungNorm(r.lieferant) + '|' + nr + '|' + Number(r.betrag);
+    if(schluessel && gesehen.has(schluessel)){ hinweise.push('dieselbe Rechnungsnummer steht zweimal in der Liste'); haken = false; }
+    if(schluessel) gesehen.set(schluessel, r.id);
+    if(r.bezahltBuchungId && stand.bids.has(r.bezahltBuchungId)){ hinweise.push('schon über die Buchhaltung übernommen'); haken = false; }
+    if(Array.isArray(r.positionen) && r.positionen.some(p => p && p.umlagefaehig === true) && r.positionen.some(p => p && p.umlagefaehig !== true)) hinweise.push('nur ein Teil der Positionen ist als umlagefähig markiert');
+    aus.zeilen.push({ r, ziel, betrag, anteil:anteil || 1, haken, spaet, hinweise });
+  }
+  const folge = z => { const i = ctx.vorlage.kosten.findIndex(k => k.id === z.ziel); return (z.spaet ? 1000 : 0) + (i < 0 ? -1 : i); };
+  aus.zeilen = aus.zeilen.map((z, i) => [z, i]).sort((a, b) => folge(a[0]) - folge(b[0]) || a[1] - b[1]).map(x => x[0]);
+  return aus;
+}
+function nkaRechnText(z){ return [z.r.lieferant || 'Rechnung', z.r.rechnungsnr ? 'Nr. ' + z.r.rechnungsnr : '', datumAnzeige(z.r.datum), z.anteil < 1 ? 'anteilig ' + (z.anteil * 100).toFixed(1).replace('.', ',') + ' %' : ''].filter(Boolean).join(' · '); }
+async function nkaRechnKnopf(ziel){
+  const ctx = nkaRechnCtx(ziel), panel = document.getElementById(ctx.p + 'RechnPanel');
+  if(panel){ panel.innerHTML = ''; panel.dataset.offen = '0'; }
+  const alle = await idbGetAll('rechnungen').catch(e => { console.warn('NK-Abrechnung: Rechnungen nicht lesbar', e); return null; });
+  const el = document.getElementById(ctx.p + 'RechnZahl'); if(!el) return;
+  const jetzt = nkaRechnCtx(ziel), n = alle ? nkaRechnZeilen(jetzt, alle, nkaRechnStand(jetzt)).zeilen.filter(z => !z.spaet).length : 0;
+  el.textContent = !alle ? 'Rechnungen nicht lesbar' : n ? n + (n === 1 ? ' Rechnung wartet' : ' Rechnungen warten') : 'keine offen';
+}
+async function nkaRechnPanelToggle(ziel){
+  const ctx = nkaRechnCtx(ziel), panel = document.getElementById(ctx.p + 'RechnPanel');
+  if(!panel || !istVerwalter()) return;
+  if(panel.dataset.offen === '1'){ panel.dataset.offen = '0'; panel.innerHTML = ''; return; }
+  const leer = t => { panel.innerHTML = '<div style="font-size:12px;color:var(--ink-40);margin:6px 0">' + t + '</div>'; };
+  panel.dataset.offen = '1';
+  if(!ctx.von || !ctx.bis || ctx.bis < ctx.von){ leer('Bitte zuerst den Abrechnungszeitraum wählen.'); return; }
+  let alle; try{ alle = await idbGetAll('rechnungen'); }catch(e){ console.warn('NK-Abrechnung: Rechnungen nicht lesbar', e); leer('Die Rechnungen konnten nicht gelesen werden. Bitte die App neu öffnen.'); return; }
+  const erg = nkaRechnZeilen(ctx, alle, nkaRechnStand(ctx)); _nkaRechn = { ctx, zeilen:erg.zeilen };
+  const klein = 'font-size:11px;color:var(--ink-40)', arten = ctx.vorlage.kosten.filter(nkaRechnWaehlbar);
+  const rest = (erg.drin.n ? '<div style="' + klein + ';margin-top:6px"><i class="ti ti-check"></i> Schon übernommen: ' + erg.drin.n + ' (' + fmtEur(erg.drin.summe) + ')</div>' : '')
+    + (erg.heiz.n ? '<div style="font-size:11px;color:var(--amber);margin-top:6px"><i class="ti ti-flame"></i> ' + erg.heiz.n + ' mit Kostenart Heizung (' + fmtEur(erg.heiz.summe) + ') bleiben hier außen vor: Heizkosten werden je Mieter eingetragen.</div>' : '');
+  if(!erg.zeilen.length){ leer('Keine weiteren Rechnungen für ' + esc(datumAnzeige(ctx.von)) + ' – ' + esc(datumAnzeige(ctx.bis)) + '. Hier erscheinen Rechnungen mit der Zuordnung „Objekt + Kostenart (NK-Umlage)“.' + rest); return; }
+  let kopfSpaet = false;
+  panel.innerHTML = `<div style="border:1px dashed var(--ink-10);border-radius:8px;padding:10px;margin:6px 0">
+    <div style="font-size:12px;font-weight:600;margin-bottom:4px"><i class="ti ti-file-invoice"></i> Rechnungen ${esc(datumAnzeige(ctx.von))} – ${esc(datumAnzeige(ctx.bis))}</div>
+    ${erg.zeilen.map((z, i) => { const kopf = z.spaet && !kopfSpaet ? '<div style="font-size:11px;color:var(--amber);margin-top:10px"><i class="ti ti-calendar-question"></i> Rechnungsdatum kurz nach dem Zeitraum, kein Leistungszeitraum eingetragen. Nur anhaken, wenn die Leistung in den Zeitraum fällt:</div>' : ''; if(z.spaet) kopfSpaet = true;
+      return kopf + `<div style="padding:6px 0;border-bottom:1px solid var(--line)">
+      <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:12px">
+        <input type="checkbox" class="nkaReHaken" data-i="${i}"${z.haken ? ' checked' : ''} data-action-change="nkaRechnVorschau" style="width:16px;height:16px;flex:0 0 auto">
+        <span style="flex:1;min-width:0;overflow-wrap:anywhere"><strong>${esc(z.r.lieferant || 'Rechnung')}</strong>
+          <span style="color:var(--ink-40)">${esc([z.r.rechnungsnr ? 'Nr. ' + z.r.rechnungsnr : '', datumAnzeige(z.r.datum), ctx.lg ? zielName(z.r.objektId) : '', z.r.bezahlt ? '' : 'noch offen'].filter(Boolean).join(' · '))}</span>
+          ${z.hinweise.length ? '<span style="display:block;font-size:11px;color:var(--amber)">' + esc(z.hinweise.join(' · ')) + '</span>' : ''}</span>
+        <span style="font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap">${fmtEur(z.betrag)}</span>
+      </label>
+      <select class="nkaReZiel" data-i="${i}" aria-label="Kostenart" data-action-change="nkaRechnVorschau" style="font-size:12px;padding:4px 6px;margin:4px 0 0 24px;max-width:calc(100% - 24px);border:1px solid var(--ink-10);border-radius:6px">
+        <option value="">– Kostenart wählen –</option>${arten.map(k => '<option value="' + escAttr(k.id) + '"' + (k.id === z.ziel ? ' selected' : '') + '>' + esc(k.name) + '</option>').join('')}</select>
+    </div>`; }).join('')}
+    ${rest}
+    <div id="nkaRechnSumme" style="font-size:12px;margin-top:8px"></div>
+    <label id="nkaRechnErsetzenZeile" style="display:none;align-items:flex-start;gap:8px;font-size:12px;margin-top:6px;cursor:pointer">
+      <input type="checkbox" class="nkaReErsetzen" checked style="width:16px;height:16px;flex:0 0 auto"><span></span></label>
+    <button type="button" class="btn btn-sm btn-copper" style="margin-top:8px" data-action-click="nkaRechnUebernehmen"><i class="ti ti-check"></i> Angehakte übernehmen</button>
+  </div>`;
+  nkaRechnVorschau();
+}
+function nkaRechnGewaehlt(){
+  const proK = new Map(); let ohne = 0;
+  for(const cb of document.querySelectorAll('.nkaReHaken')){
+    if(!cb.checked || !_nkaRechn) continue;
+    const ziel = document.querySelector('.nkaReZiel[data-i="' + cb.dataset.i + '"]')?.value || '', z = _nkaRechn.zeilen[Number(cb.dataset.i)];
+    if(!ziel || !z){ ohne++; continue; }
+    if(!proK.has(ziel)) proK.set(ziel, []);
+    proK.get(ziel).push(z);
+  }
+  return { proK, ohne };
+}
+function nkaRechnHandwert(ctx, kid){
+  const feld = parseBetrag(document.getElementById(ctx.p + '_' + kid)?.value);
+  if(ctx.lg) return rc(feld - (_nkaLgRech[kid] || []).reduce((s, x) => s + x.betrag, 0));
+  const zeilen = [...(document.getElementById('nkaPosList_' + kid)?.children || [])].map(x => ({ rid:x.dataset.rid, wert:parseBetrag(x.querySelector('.nkaPosBetrag')?.value) }));
+  return zeilen.some(x => x.wert) ? rc(zeilen.filter(x => !x.rid).reduce((s, x) => s + x.wert, 0)) : rc(feld);
+}
+function nkaRechnVorschau(){
+  if(!_nkaRechn) return;
+  const { ctx } = _nkaRechn, { proK, ohne } = nkaRechnGewaehlt(), name = kid => ctx.vorlage.kosten.find(k => k.id === kid)?.name || kid;
+  const el = document.getElementById('nkaRechnSumme'), zeile = document.getElementById('nkaRechnErsetzenZeile'); if(!el || !zeile) return;
+  el.innerHTML = [...proK].map(([kid, l]) => '<div style="display:flex;gap:8px"><span style="flex:1;min-width:0">' + esc(name(kid)) + ' <span style="color:var(--ink-40)">(' + l.length + ')</span></span><strong>' + fmtEur(l.reduce((s, z) => s + z.betrag, 0)) + '</strong></div>').join('')
+    + (ohne ? '<div style="color:var(--amber)">' + ohne + ' angehakt, aber ohne Kostenart</div>' : '');
+  const hand = [...proK.keys()].map(kid => [kid, nkaRechnHandwert(ctx, kid)]).filter(x => Math.abs(x[1]) >= 0.005);
+  zeile.style.display = hand.length ? 'flex' : 'none';
+  zeile.querySelector('span').textContent = hand.length ? 'Schon eingetragene Werte ersetzen: ' + hand.map(([kid, w]) => name(kid) + ' ' + fmtEur(w)).join(', ') + '. Ohne Haken wird dazugerechnet.' : '';
+}
+function nkaRechnUebernehmen(){
+  if(!_nkaRechn) return;
+  const { ctx } = _nkaRechn, jetzt = nkaRechnCtx(ctx.ziel), { proK, ohne } = nkaRechnGewaehlt();
+  if(jetzt.von !== ctx.von || jetzt.bis !== ctx.bis){ toast('Der Zeitraum wurde geändert – bitte die Rechnungen neu öffnen.'); nkaRechnKnopf(ctx.ziel); return; }
+  if(!proK.size){ toast(ohne ? 'Bitte eine Kostenart wählen.' : 'Bitte mindestens eine Rechnung anhaken.'); return; }
+  const ersetzen = !!document.querySelector('.nkaReErsetzen')?.checked; let n = 0;
+  for(const [kid, liste] of proK) if(ctx.lg ? nkaRechnInLiegenschaft(ctx, kid, liste, ersetzen) : nkaRechnInHaus(ctx, kid, liste, ersetzen)) n += liste.length;
+  _nkaRechn = null;
+  nkaEingabeMelden(ctx.p);
+  toast(n + (n === 1 ? ' Rechnung' : ' Rechnungen') + ' übernommen ✓' + (ohne ? ' – ' + ohne + ' ohne Kostenart ausgelassen' : ''));
+  nkaRechnKnopf(ctx.ziel);
+}
+function nkaRechnInHaus(ctx, kid, liste, ersetzen){
+  const box = document.getElementById('nkaPos_' + kid), pos = document.getElementById('nkaPosList_' + kid), feld = document.getElementById('nka_' + kid);
+  if(!box || !pos || !feld) return false;
+  const neu = (betrag, name, rid) => { nkaAddPos(kid); const z = pos.lastElementChild; z.querySelector('.nkaPosBetrag').value = betrag.toFixed(2).replace('.', ','); z.querySelector('.nkaPosName').value = name; if(rid) z.dataset.rid = rid; };
+  const hand = nkaRechnHandwert(ctx, kid), hatPos = [...pos.children].some(x => parseBetrag(x.querySelector('.nkaPosBetrag')?.value));
+  for(const z of [...pos.children]) if(!z.dataset.rid && (ersetzen || !parseBetrag(z.querySelector('.nkaPosBetrag')?.value))) z.remove();
+  if(!ersetzen && !hatPos && hand) neu(hand, 'bisheriger Wert');
+  for(const z of liste) neu(z.betrag, nkaRechnText(z), z.r.id);
+  box.style.display = 'block'; nkaTeilSumme(kid);
+  return true;
+}
+function nkaRechnInLiegenschaft(ctx, kid, liste, ersetzen){
+  const feld = document.getElementById('nkaLg_' + kid); if(!feld) return false;
+  const hand = ersetzen ? 0 : nkaRechnHandwert(ctx, kid);
+  _nkaLgRech[kid] = (_nkaLgRech[kid] || []).concat(liste.map(z => ({ rid:z.r.id, betrag:z.betrag, name:nkaRechnText(z) + ' · ' + zielName(z.r.objektId) })));
+  feld.value = rc(hand + _nkaLgRech[kid].reduce((s, x) => s + x.betrag, 0)).toFixed(2).replace('.', ',');
+  nkaLgRechnZeigen();
+  return true;
+}
+function nkaLgRechnZeigen(){
+  for(const el of document.querySelectorAll('[data-nkalgre]')){
+    const kid = el.dataset.nkalgre, liste = _nkaLgRech[kid] || [];
+    if(!liste.length){ el.innerHTML = ''; continue; }
+    const rest = nkaRechnHandwert({ lg:true, p:'nkaLg' }, kid);
+    el.innerHTML = '<details' + (el.querySelector('details')?.open ? ' open' : '') + ' style="margin-top:2px"><summary style="font-size:11px;color:var(--copper);cursor:pointer;padding:4px 0"><i class="ti ti-file-invoice"></i> aus ' + liste.length + (liste.length === 1 ? ' Rechnung ' : ' Rechnungen ')
+      + fmtEur(liste.reduce((s, x) => s + x.betrag, 0)) + (Math.abs(rest) >= 0.005 ? ' · von Hand ' + (rest > 0 ? '+' : '') + fmtEur(rest) : '') + '</summary>'
+      + liste.map(x => '<div style="display:flex;gap:8px;align-items:center;font-size:11px;padding:3px 0;border-bottom:1px solid var(--line)"><span style="flex:1;min-width:0;overflow-wrap:anywhere">' + esc(x.name) + '</span><strong style="white-space:nowrap">' + fmtEur(x.betrag) + '</strong>'
+        + '<button type="button" class="btn btn-sm btn-danger" aria-label="Rechnung herausnehmen" data-action-click="nkaLgRechnWeg" data-arg="' + escAttr(kid) + '" data-arg2="' + escAttr(x.rid) + '"><i class="ti ti-x"></i></button></div>').join('') + '</details>';
+  }
+}
+function nkaLgRechnWeg(kid, rid){
+  const feld = document.getElementById('nkaLg_' + kid), hand = nkaRechnHandwert({ lg:true, p:'nkaLg' }, kid); if(!feld) return;
+  _nkaLgRech[kid] = (_nkaLgRech[kid] || []).filter(x => x.rid !== rid);
+  if(!_nkaLgRech[kid].length) delete _nkaLgRech[kid];
+  const neu = rc(hand + (_nkaLgRech[kid] || []).reduce((s, x) => s + x.betrag, 0));
+  feld.value = neu ? neu.toFixed(2).replace('.', ',') : '';
+  nkaLgRechnZeigen(); nkaEingabeMelden('nkaLg'); if(window._nkaLgId) nkaRechnKnopf(window._nkaLgId);
+}
+function nkaEingabeMelden(p){ document.getElementById(p + 'FormWrap')?.dispatchEvent(new Event('input')); }
+async function nkaRechnFehlt(ziel){
+  const ctx = nkaRechnCtx(ziel); let alle; try{ alle = await idbGetAll('rechnungen'); }catch(e){ return ['Die Rechnungen konnten nicht gelesen werden – fehlende Kostenarten wurden nicht geprüft.']; }
+  const leer = new Map();
+  for(const z of nkaRechnZeilen(ctx, alle, nkaRechnStand(ctx)).zeilen) if(z.haken && !parseBetrag(document.getElementById(ctx.p + '_' + z.ziel)?.value)) leer.set(z.ziel, (leer.get(z.ziel) || 0) + z.betrag);
+  return leer.size ? ['Rechnungen erfasst, aber kein Betrag in der Abrechnung: ' + [...leer].map(([kid, s]) => (ctx.vorlage.kosten.find(k => k.id === kid)?.name || kid) + ' ' + fmtEur(s)).join(', ')] : [];
+}
+async function nkaRechnBuchungen(ziel){
+  const { rids } = nkaRechnStand(nkaRechnCtx(ziel)); if(!rids.size) return () => false;
+  const ids = new Set((await idbGetAll('rechnungen').catch(() => [])).filter(r => r && rids.has(r.id) && r.bezahltBuchungId).map(r => r.bezahltBuchungId));
+  return b => ids.has(b.id) || rids.has(b.rechnungId);
+}
+function nkaRechnBereich(ziel, p){
+  return '<div style="margin:0 0 10px"><button type="button" class="btn btn-sm btn-copper" data-action-click="nkaRechnPanelToggle" data-arg="' + escAttr(String(ziel)) + '"><i class="ti ti-file-invoice"></i> Aus Rechnungen übernehmen</button>'
+    + ' <span id="' + p + 'RechnZahl" style="font-size:11px;color:var(--ink-40);white-space:nowrap"></span><div id="' + p + 'RechnPanel" data-offen="0"></div></div>';
+}
+registerActions({ nkaRechnPanelToggle, nkaRechnUebernehmen, nkaRechnVorschau, nkaLgRechnWeg });
 async function modalNKA(objektId) {
   if (!istVerwalter()) { toast('Nur für Verwalter'); return; }
   const obj      = getObj(objektId);
@@ -23811,6 +23889,7 @@ async function modalNKA(objektId) {
     </label>
     <div style="font-size:11px;color:var(--ink-40);margin:-4px 0 8px 23px;line-height:1.5">Nicht anhaken, solange nach Fläche abgerechnet wird: Der auf leerstehende Wohnungen entfallende Anteil trägt der Vermieter (BGH VIII ZR 159/05).</div>
     <div id="nkaLeerInfo"></div>
+    ${nkaRechnBereich(objektId, 'nka')}
     ${kostenHTML}
     <div class="f-section-title" style="margin-top:8px"><i class="ti ti-playlist-add"></i> Eigene Kostenarten</div>
     <div id="nkaCustomList"></div>
@@ -23852,6 +23931,7 @@ async function modalNKA(objektId) {
   nkaDivisorenSetzen(mieter, window._nkaPeriode.von, window._nkaPeriode.bis);
   nkaUpdateWohnmonate(mieter);
   await nkaLoadPositionen(objektId);
+  nkaRechnKnopf(objektId);
   function nkaUpdateWohnmonate(liste){
     const von=document.getElementById('nkaVon')?.value, bis=document.getElementById('nkaBis')?.value;
     const n=anzahlMonate(von,bis);
@@ -23893,6 +23973,7 @@ async function modalNKA(objektId) {
     nkaDivisorenSetzen(mieter, window._nkaPeriode.von, window._nkaPeriode.bis);
     nkaUpdateWohnmonate(mieter);
     await nkaLoadPositionen(objektId);
+    nkaRechnKnopf(objektId);
   };
   document.getElementById('nkaJahr').addEventListener('change', async e => { setPeriode(e.target.value); await periodeWechsel(); });
   document.getElementById('nkaVon').addEventListener('change', periodeWechsel);
@@ -24006,7 +24087,7 @@ async function erstelleNKA(objektId, korrektur, opts) {
   const _flaechenKosten = kostenDef
     .filter(k => k.schluessel==='wfl' || k.schluessel==='wfl_gruppe')
     .reduce((sum,k) => sum + (Number(kostenMap[k.id])||0), 0);
-  const _deckung = nkaDeckungPruefen([objektId], mieterKandidaten, von, bis, gesamtWFL, _flaechenKosten, await nkaObjektFlaechen([objektId]));
+  const _deckung = nkaDeckungPruefen([objektId], mieterKandidaten, von, bis, gesamtWFL, _flaechenKosten, await nkaObjektFlaechen([objektId])).concat(await nkaRechnFehlt(objektId));
   if(nkaDeckungAbbrechen(_deckung)) return;
   if(nkaPruefAbbrechen(mieter, von, bis)) return;
   const mieterExtras = {};
@@ -24102,7 +24183,7 @@ async function erstelleNKA(objektId, korrektur, opts) {
     if(diff>0) gesamtNachzahlung+=diff; else gesamtGuthaben+=Math.abs(diff);
     mieterErgebnisse.push({m, ex, nkAnteil, gesamt, vzJahres, diff});
     uebersichtRows+=`<tr>
-      <td style="padding:4px 6px;border:1px solid #dde;font-size:9px">WE ${m.weNr}</td>
+      <td style="padding:4px 6px;border:1px solid #dde;font-size:9px">WE ${esc(String(m.weNr||''))}</td>
       <td style="padding:4px 6px;border:1px solid #dde;font-size:9px">${esc(m.mieter)}</td>
       <td style="padding:4px 6px;border:1px solid #dde;font-size:9px;text-align:right">${qm(parseFloat(m.flaeche)||0)} m²</td>
       <td style="padding:4px 6px;border:1px solid #dde;font-size:9px;text-align:right">${fmtEur(gesamt-(kostenMap['heizung']?.[m.id]||0)-(ex.kr||0)-(ex.so||0))}</td>   <!-- A520 -->
@@ -24571,6 +24652,7 @@ function nkaLgSammlePositionen(){
     if(el.type==='checkbox') werte[el.id]=el.checked;
     else if(el.value!=='')   werte[el.id]=el.value;
   });
+  if(Object.keys(_nkaLgRech).length) werte._rechnungen=_nkaLgRech;
   return werte;
 }
 async function nkaLgSavePositionen(lgId, von, bis){
@@ -24585,6 +24667,7 @@ async function nkaLgSavePositionen(lgId, von, bis){
 async function nkaLgLoadPositionen(lgId, von, bis){
   von=von||document.getElementById('nkaLgVon')?.value;
   bis=bis||document.getElementById('nkaLgBis')?.value;
+  _nkaLgRech={}; nkaLgRechnZeigen();
   if(!von||!bis) return;
   let rec=await idbGet('settings', nkaLgPosKey(lgId,von,bis));
   if(!rec && von===nkaLgPeriode(lgId, von.slice(0,4)).von && von.slice(4)!=='-01-01'){
@@ -24600,6 +24683,8 @@ async function nkaLgLoadPositionen(lgId, von, bis){
     if(el.type==='checkbox') el.checked=!!werte[id];
     else                     el.value=werte[id];
   });
+  if(werte._rechnungen && typeof werte._rechnungen==='object') _nkaLgRech=JSON.parse(JSON.stringify(werte._rechnungen));
+  nkaLgRechnZeigen();
   nkaLgUpdateWohnmonate();
 }
 async function nkaLgAbbrechen(lgId){
@@ -24629,7 +24714,7 @@ async function modalNKALiegenschaft(lgId, jahr){
       const aISO = mieterAuszugISO(m) || '';
       const objN = getObj(m.objektId)?.name||'';
       return `<div style="background:var(--ink-05);border-radius:8px;padding:8px;margin-bottom:6px" id="nkaLgCard_${m.id}">
-        <div style="font-size:12px;font-weight:600;margin-bottom:6px">${objN} · WE ${m.weNr} – ${esc(m.mieter)}
+        <div style="font-size:12px;font-weight:600;margin-bottom:6px">${objN} · WE ${esc(String(m.weNr||''))} – ${esc(m.mieter)}
           ${m._vormieter?'<span class="chip chip-warn" style="font-size:9px;padding:0 5px">Vormieter</span>':''}
           <span id="nkaLgWohnM_${m.id}" style="font-weight:400;color:var(--ink-40)"></span></div>
         <div class="f-row">
@@ -24656,9 +24741,13 @@ async function modalNKALiegenschaft(lgId, jahr){
     } else if(k.schluessel==='wfl'){ hint='<div style="font-size:10px;color:var(--ink-40)">Verteilung nach Fläche (alle)</div>'; }
     else if(k.schluessel==='personen'){ hint='<div style="font-size:10px;color:var(--ink-40)">Verteilung nach Personen (alle)</div>'; }
     else if(k.schluessel==='we'){ hint='<div style="font-size:10px;color:var(--ink-40)">Verteilung je Wohneinheit (alle)</div>'; }
-    else if(k.schluessel==='etage'){ hint='<div style="font-size:10px;color:var(--ink-40)">Verteilung je Etage, getrennt nach Gebäude</div>'; }
+    else if(k.schluessel==='etage'){
+      const e=nkaEtagenText(mieter);
+      hint='<div style="font-size:10px;color:var(--ink-40)">Verteilung je Etage, getrennt nach Gebäude'+(e.text?'. Wohnungen je Etage – '+esc(e.text):'')+'</div>'
+        +(e.hinweis?'<div style="font-size:11px;color:var(--red)">'+esc(e.hinweis)+'</div>':'');
+    }
     return `<div class="f"><label for="nkaLg_${k.id}">${esc(k.name)} (€)</label>
-      <input type="text" inputmode="decimal" id="nkaLg_${k.id}" placeholder="0,00">${hint}</div>`;
+      <input type="text" inputmode="decimal" id="nkaLg_${k.id}" placeholder="0,00" onchange="nkaLgRechnZeigen()">${hint}<div data-nkalgre="${escAttr(k.id)}"></div></div>`;
   }).join('');
   let jahrOpts=''; for(let y=cy;y>=2024;y--) jahrOpts+='<option value="'+y+'" '+(y===defJahr?'selected':'')+'>'+y+'</option>';
   showModal(`
@@ -24683,6 +24772,7 @@ async function modalNKALiegenschaft(lgId, jahr){
     </label>
     <div style="font-size:11px;color:var(--ink-40);margin:-4px 0 8px 23px;line-height:1.5">Nicht anhaken, solange nach Fläche abgerechnet wird: Der auf leerstehende Wohnungen entfallende Anteil trägt der Vermieter (BGH VIII ZR 159/05).</div>
     <div id="nkaLgLeerInfo"></div>
+    ${nkaRechnBereich(lgId, 'nkaLg')}
     ${gesamtFelder}
     <div style="margin:8px 0">
       <button type="button" class="btn btn-sm btn-copper" data-action-click="nkaLgBuchPanelToggle" data-arg="${escAttr(String(lgId))}">
@@ -24705,6 +24795,7 @@ async function modalNKALiegenschaft(lgId, jahr){
   await populateNkaLgSigPick();
   nkaLgUpdateWohnmonate();
   await nkaLgLoadPositionen(lgId, von0, bis0);
+  nkaRechnKnopf(lgId);
   const lgWrap=document.getElementById('nkaLgFormWrap');
   if(lgWrap) lgWrap.addEventListener('input', ()=>{
     clearTimeout(window._nkaLgSaveTimer);
@@ -24717,8 +24808,7 @@ async function modalNKALiegenschaft(lgId, jahr){
     closeModal();
     await modalNKALiegenschaft(lgId, j);
   });
-  document.getElementById('nkaLgVon').addEventListener('change', nkaLgUpdateWohnmonate);
-  document.getElementById('nkaLgBis').addEventListener('change', nkaLgUpdateWohnmonate);
+  for(const id of ['nkaLgVon','nkaLgBis']) document.getElementById(id).addEventListener('change', ()=>{ nkaLgUpdateWohnmonate(); nkaRechnKnopf(lgId); });
 }
 window.nkaLgDatumChange=function(){ nkaLgUpdateWohnmonate(); };
 function nkaLgUpdateWohnmonate(){
@@ -24852,7 +24942,8 @@ async function nkaLgBuchPanelToggle(lgId){
   const von=document.getElementById('nkaLgVon')?.value||'';
   const bis=document.getElementById('nkaLgBis')?.value||'';
   const alle=await idbGetAll('buchungen').catch(()=>[]);
-  const imZr=alle.filter(b=>b && b.kontoId===konto.id && b.typ==='ausgang' && !b.storniert
+  const _schonRechnung=await nkaRechnBuchungen(lgId);
+  const imZr=alle.filter(b=>b && b.kontoId===konto.id && b.typ==='ausgang' && !b.storniert && !_schonRechnung(b)
     && buchZeitAnteil(b, von, bis) > 0);
   const drin=imZr.filter(b=>nkaLgBuchBezug(b,lg)==='drin');
   const unzAnz=imZr.filter(b=>nkaLgBuchBezug(b,lg)==='unzugeordnet').length;
@@ -24909,8 +25000,9 @@ function nkaLgBuchUebernehmen(){
   for(const ziel of Object.keys(proZiel)){
     const inp=document.getElementById('nkaLg_'+ziel); if(!inp) continue;
     if(inp.value && parseBetrag(inp.value)>0) ueberschrieben++;
-    inp.value=proZiel[ziel].toFixed(2).replace('.',','); n++;
+    inp.value=proZiel[ziel].toFixed(2).replace('.',','); delete _nkaLgRech[ziel]; n++;
   }
+  nkaLgRechnZeigen(); nkaEingabeMelden('nkaLg');
   const panel=document.getElementById('nkaLgBuchPanel');
   if(panel){ panel.dataset.offen='0'; panel.innerHTML=''; }
   toast(n+' Kostenfeld(er) befüllt'+(ueberschrieben?' ('+ueberschrieben+' Wert(e) ersetzt)':'')+(ohneZiel?' – '+ohneZiel+' Zeile(n) ohne Ziel übersprungen':''));
@@ -24968,7 +25060,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur, opts){
   const _flaechenKosten = vorlage.kosten
     .filter(k => k.schluessel==='wfl' || k.schluessel==='wfl_gruppe')
     .reduce((sum,k) => sum + (Number(kostenMap[k.id])||0), 0);
-  const _deckung = nkaDeckungPruefen(lg.objektIds, mieterKandidaten, von, bis, gesamtWFL, _flaechenKosten, await nkaObjektFlaechen(lg.objektIds));
+  const _deckung = nkaDeckungPruefen(lg.objektIds, mieterKandidaten, von, bis, gesamtWFL, _flaechenKosten, await nkaObjektFlaechen(lg.objektIds)).concat(await nkaRechnFehlt(lg.id));
   if(nkaDeckungAbbrechen(_deckung)) return;
   if(nkaPruefAbbrechen(mieter, von, bis)) return;
   const mieterExtras={};
@@ -25061,7 +25153,7 @@ async function erstelleNKALiegenschaft(lgId, korrektur, opts){
     const diffCol=diff>0?'#C0392B':'#2E7D52';
     const diffTxt=diff>0?`Nachz.: ${fmtEur(diff)}`:`Gutschr.: ${fmtEur(Math.abs(diff))}`;
     uebersichtRows+=`<tr>
-      <td style="padding:4px 6px;border:1px solid #dde;font-size:9px">${objN} · WE ${m.weNr}</td>
+      <td style="padding:4px 6px;border:1px solid #dde;font-size:9px">${objN} · WE ${esc(String(m.weNr||''))}</td>
       <td style="padding:4px 6px;border:1px solid #dde;font-size:9px">${esc(m.mieter)}</td>
       <td style="padding:4px 6px;border:1px solid #dde;font-size:9px;text-align:right">${qm(parseFloat(m.flaeche)||0)} m²</td>
       <td style="padding:4px 6px;border:1px solid #dde;font-size:9px;text-align:right">${fmtEur(gesamt-heiz-ex.kr-ex.so)}</td>   <!-- A520 -->
@@ -26072,21 +26164,22 @@ async function getWohnungStamm(objektId, weNr){
   const all=await ladeWohnungsStamm(objektId);
   return all[String(weNr)]||{};
 }
-async function saveWohnungStamm(objektId, weNr, daten){
-  const id='wohnungen_'+objektId;
-  let rec; try{ rec=await idbGet('objekt_stamm',id); }catch(_){ rec=null; }
-  if(!rec||typeof rec!=='object') rec={id, wohnungen:{}};
+async function saveWohnungStamm(objektId, weNr, daten, opts){
+  const id='wohnungen_'+objektId, we=String(weNr);
+  const rec=(await idbGet('objekt_stamm',id))||{id, wohnungen:{}};
   if(!rec.wohnungen) rec.wohnungen={};
-  rec.wohnungen[String(weNr)]={...rec.wohnungen[String(weNr)], ...daten};
+  const heute=rec.wohnungen[we]||{};
+  rec.wohnungen[we]={...heute, ...(opts&&opts.maske ? whgMaskeAngleichen(objektId, we, daten, heute) : daten)};
   rec.geaendert=now();
   await idbPut('objekt_stamm',rec);
   clearTimeout(window._syncTimer);
   window._syncTimer=setTimeout(()=>syncToOneDrive(),2500);
+  return rec.wohnungen[we];
 }
 async function modalWohnungHeizNk(objektId, weNr){
   if(!istVerwalter()){ toast('Nur für Admins'); return; }
   const obj = getObj(objektId);
-  const w   = await getWohnungStamm(objektId, weNr);
+  const w   = await getWohnungStamm(objektId, weNr), _wRoh = JSON.parse(JSON.stringify(w));
   try{
     const _alle=(await idbGetAll('mieter','objektId',objektId)).filter(x=>!x._vormieter && String(x.weNr)===String(weNr));
     const _akt=_alle.find(x=>!x.leerstand && x.mieter) || _alle[0];
@@ -26168,6 +26261,7 @@ async function modalWohnungHeizNk(objektId, weNr){
   window._whFotos = Array.isArray(w.fotos) ? w.fotos.slice() : [];
   window._whGrundriss = w.grundriss || '';
   renderWhFotoGalerie();
+  whgMaskeMerken(objektId, String(weNr), _wRoh, { ...whFormLesen(), fotos: window._whFotos.slice(), grundriss: window._whGrundriss });
   window._whNvCtx = null;
   whNvRechnen();
   if(nvInfo) whNvKontext(objektId, weNr, nvInfo.vorher).then(c => { window._whNvCtx = c; whNvRechnen(); }).catch(() => {});
@@ -26332,10 +26426,7 @@ function whGrundrissEntfernen(){
   window._whGrundriss = '';
   renderWhFotoGalerie();
 }
-async function saveWohnungHeizNk(objektId, weNr){
-  if(!istVerwalter()){ toast('Nur für Admins'); return; }
-  const _nv = whNvAusFormular();
-  if(_nv && _nv.fehler){ toast('Neuvermietung: ' + _nv.fehler, 5000); return; }
+function whFormLesen(){
   const heiz = document.getElementById('whHeiz')?.value || '';
   const nk = {};
   MV_NK_KOSTENARTEN.forEach(ka=>{
@@ -26354,6 +26445,13 @@ async function saveWohnungHeizNk(objektId, weNr){
   daten.diele   = !!document.getElementById('whDiele')?.checked;
   daten.kellerNr= document.getElementById('whKeller')?.value?.trim()||'';
   daten.lage    = document.getElementById('whLage')?.value?.trim()||'';
+  return daten;
+}
+async function saveWohnungHeizNk(objektId, weNr){
+  if(!istVerwalter()){ toast('Nur für Admins'); return; }
+  const _nv = whNvAusFormular();
+  if(_nv && _nv.fehler){ toast('Neuvermietung: ' + _nv.fehler, 5000); return; }
+  const daten = whFormLesen();
   const _whZiel = fotoZielFuer(objektId, weNr, 'objekt_stamm');
   const _whRoh  = Array.isArray(window._whFotos) ? window._whFotos.slice() : [];
   const _whNeu  = [];
@@ -26370,7 +26468,11 @@ async function saveWohnungHeizNk(objektId, weNr){
     if(ref) _whGr = ref;
   }
   daten.grundriss = _whGr;
-  await saveWohnungStamm(objektId, weNr, daten);
+  let _gilt;
+  try{ _gilt = await saveWohnungStamm(objektId, weNr, daten, {maske:true}); }
+  catch(e){ console.warn('Wohnungsinfos:', e); toast('Nicht gespeichert – bitte noch einmal versuchen.', 5000); return; }
+  if('flaeche' in daten) daten.flaeche = _gilt.flaeche;
+  daten.lage = String(_gilt.lage || '');
   try{ await whNvSpeichern(objektId, weNr, _nv); }
   catch(e){ console.warn('Neuvermietung:', e); toast('Neue Miete/NK konnten nicht gespeichert werden.', 5000); }
   try{
@@ -27632,19 +27734,29 @@ async function mvLegeMieterAn(D, rd){
     return null;
   }
 }
+const ETAGE_ROEMISCH = { i:1, ii:2, iii:3, iv:4, v:5, vi:6, vii:7, viii:8 };
+const ETAGE_WORT = { erst:1, zweit:2, dritt:3, viert:4, 'fünft':5, sechst:6 };
+const ETAGE_LEER_ROEMISCH = /^\s*(iii|ii|iv|i)\s*\.?\s*(?:$|li\b|re\b|mi\b|links|rechts|mitte|vorne|hinten)/;
 function mbEtageZahl(txt){
   const t=String(txt||'').toLowerCase();
   let m=t.match(/(\d+)\s*\.?\s*(?:og|obergeschoss|stock|stockwerk|etage|geschoss|ober)/);
   if(m) return parseInt(m[1]);
+  m=t.match(/\b(viii|vii|vi|iv|v|iii|ii|i)\s*\.?\s*(?:og|obergeschoss|stock|etage|geschoss)/);
+  if(m) return ETAGE_ROEMISCH[m[1]];
+  m=t.match(/(?:^|\s)(erst|zweit|dritt|viert|fünft|sechst)e[rsnm]?\s+(?:og|obergeschoss|stock|etage|geschoss)/);
+  if(m) return ETAGE_WORT[m[1]];
+  m=t.match(/(?:og|obergeschoss|stock|etage)\s*(\d{1,2}|viii|vii|vi|iv|v|iii|ii|i)\b(?!\s*(?:\.\s*)?(?:-|zi|raum|räum|m²|qm|pers))/);
+  if(m) return ETAGE_ROEMISCH[m[1]] || parseInt(m[1]);
   m=t.match(/^\s*(\d+)\b/);
   if(m) return parseInt(m[1]);
-  return null;
+  m=t.match(ETAGE_LEER_ROEMISCH);
+  return m ? ETAGE_ROEMISCH[m[1]] : null;
 }
 function mbEtageGrundlage(txt){
   const t=String(txt||'').toLowerCase();
   if(/dach|dg\b|dachgeschoss/.test(t)) return 'Dachgeschoss';
   if(/erdgeschoss|\beg\b|parterre|hochparterre|souterrain/.test(t)) return 'Erdgeschoss';
-  if(/og|obergeschoss|stock|etage|geschoss/.test(t) || /^\s*\d/.test(t)) return 'Obergeschoss';
+  if(/og|obergeschoss|stock|etage|geschoss/.test(t) || /^\s*\d/.test(t) || ETAGE_LEER_ROEMISCH.test(t)) return 'Obergeschoss';
   return '';
 }
 function mbLage2AusText(txt){
@@ -27685,7 +27797,7 @@ async function modalMietbescheinigung(mieterId){
   if(!istVerwalter()){ toast('Nur für Admins'); return; }
   const m=await idbGet('mieter',mieterId); if(!m){ toast('Mieter nicht gefunden'); return; }
   const obj=getObj(m.objektId);
-  const w=await getWohnungStamm(m.objektId, m.weNr);
+  const w=await getWohnungStamm(m.objektId, m.weNr), _wRoh=JSON.parse(JSON.stringify(w));
   if(!w.lage  && m.etage) w.lage  = mbEtageGrundlage(m.etage) || w.lage;
   if(!w.lage2 && m.etage) w.lage2 = mbLage2AusText(m.etage)   || w.lage2;
   const _mbEtZahl  = (w.etageZahl!=null && w.etageZahl!=='') ? w.etageZahl : (m.etage? (mbEtageZahl(m.etage)||'') : '');
@@ -27807,6 +27919,7 @@ async function modalMietbescheinigung(mieterId){
         <i class="ti ti-file-type-pdf"></i> Bescheinigung erstellen</button>
       <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
     </div>`);
+  whgMaskeMerken(m.objektId, String(m.weNr), _wRoh, mbWohnungLesen());
   mbRechneNK();
 }
 function mbRechneNK(){
@@ -27832,6 +27945,20 @@ async function mbGewaehlteSignaturen(){
   for(const id of ids){ const u=_uMap.get(id); if(sigErlaubt(u)) out.push({name:u.name||'', signatur:await sigDruckbild(u)}); }
   return out;
 }
+function mbWohnungLesen(){
+  const v=id=>document.getElementById(id), val=id=>v(id)?.value||'', chk=id=>v(id)?.checked||false;
+  const radioVal=name=>document.querySelector('input[name="'+name+'"]:checked')?.value||'';
+  return {
+    zimmer:val('mbZimmer'), baujahr:val('mbBaujahr'),
+    lage:radioVal('mbLage'), lage2:radioVal('mbLage2'),
+    sammelheizung:chk('mbSammelheizung'), bad:chk('mbBad'),
+    brennstoff:radioVal('mbBrennstoff'), warmwasser:val('mbWarmwasser'),
+    modernisiert:chk('mbModern'), modernisiertText:val('mbModernText'),
+    gefoerdert:chk('mbGefoerdert'), gewerbe:chk('mbGewerbe'),
+    moeblierung:val('mbMoeblierung'), heizAnteil:val('mbHeiz'),
+    etageZahl:val('mbEtageZahl'), lageZusatz:val('mbLageZusatz'),
+  };
+}
 async function erstelleMietbescheinigung(mieterId){
   const m=await idbGet('mieter',mieterId); if(!m) return;
   const obj=getObj(m.objektId);
@@ -27843,17 +27970,8 @@ async function erstelleMietbescheinigung(mieterId){
   const val=id=>v(id)?.value||'';
   const chk=id=>v(id)?.checked||false;
   const radioVal=name=>document.querySelector('input[name="'+name+'"]:checked')?.value||'';
-  const wDaten={
-    zimmer:val('mbZimmer'), baujahr:val('mbBaujahr'),
-    lage:radioVal('mbLage'), lage2:radioVal('mbLage2'),
-    sammelheizung:chk('mbSammelheizung'), bad:chk('mbBad'),
-    brennstoff:radioVal('mbBrennstoff'), warmwasser:val('mbWarmwasser'),
-    modernisiert:chk('mbModern'), modernisiertText:val('mbModernText'),
-    gefoerdert:chk('mbGefoerdert'), gewerbe:chk('mbGewerbe'),
-    moeblierung:val('mbMoeblierung'), heizAnteil:val('mbHeiz'),
-    etageZahl:val('mbEtageZahl'), lageZusatz:val('mbLageZusatz'),
-  };
-  await saveWohnungStamm(m.objektId, m.weNr, wDaten);
+  try{ await saveWohnungStamm(m.objektId, m.weNr, mbWohnungLesen(), {maske:true}); }
+  catch(e){ console.warn('Mietbescheinigung, Wohnungsdaten:', e); toast('Wohnungsdaten nicht gespeichert – die Bescheinigung wird trotzdem erstellt.', 5000); }
   const kalt=parseBetrag(val('mbKalt'));
   const heiz=parseBetrag(val('mbHeiz'));
   const nkGes=parseBetrag(val('mbNkGes'));
@@ -29122,6 +29240,7 @@ async function starteNKAKorrektur(nkaId){
     Object.entries(nka.kostenBetraege||{}).forEach(([k,v])=>setVal('nkaLg_'+k, v));
     const vorlage=getNKALgVorlage(nka.lgId);
     const heizId=(vorlage?.kosten.find(k=>k.schluessel==='einzeln')||{}).id;
+    nkaLgRechnZeigen();
     if(heizId) Object.entries(nka.heizBetraege||{}).forEach(([mid,v])=>setVal('nkaLg_'+heizId+'_'+mid, v));
     Object.entries(nka.mieterFelder||{}).forEach(([mid,f])=>{
       setVal('nkaLg_vz_'+mid, f.vz); setVal('nkaLg_so_'+mid, f.so);
@@ -31006,12 +31125,12 @@ function heuteZiehenEinrichten(){
   });
 }
 heuteZiehenEinrichten();
-function dashListenKarteHTML(key, titel, icon, eintraege, zeile, nav){
+function dashListenKarteHTML(key, titel, icon, eintraege, zeile){
   if(!eintraege.length) return '';
   return `<details class="card dash-klapp" data-klapp="${key}" ${dashKlappOffen(key, false)} style="margin-bottom:12px">
     <summary class="card-hdr"><i class="ti ${icon}"></i> ${esc(titel)} (${eintraege.length})<i class="ti ti-chevron-down"></i></summary>
     ${eintraege.slice(0, 6).map(zeile).join('')}
-    ${eintraege.length > 6 ? `<div style="font-size:12px;color:var(--ink-40);padding-top:6px;cursor:pointer" data-action-click="nav" data-arg="${nav}">+${eintraege.length - 6} weitere anzeigen</div>` : ''}
+    ${eintraege.length > 6 ? `<div style="font-size:12px;color:var(--ink-40);padding-top:6px;cursor:pointer" data-action-click="aufgabenOeffnen" data-arg="${key}">+${eintraege.length - 6} weitere anzeigen</div>` : ''}
   </details>`;
 }
 function dashKurzZeile(text, ort, farbe, klick){
@@ -31032,11 +31151,11 @@ async function dashTeileZusammen(teile, ctx, konf){
     todos: () => dashListenKarteHTML('todos', 'Offene To Dos', 'ti-checklist',
       alleAuf.filter(a => a.status !== 'erledigt' && !heuteAufListe(a)).sort(aufRangSort),
       a => dashKurzZeile(a.titel, istAllgemein(a.objektId) ? 'Allgemein' : (getObj(a.objektId)?.name || ''),
-        a.prio === 'hoch' ? 'var(--red)' : a.prio === 'mittel' ? 'var(--amber)' : 'var(--green)', `showAufgabeDetail('${escJs(a.id)}')`), 'aufgaben'),
+        a.prio === 'hoch' ? 'var(--red)' : a.prio === 'mittel' ? 'var(--amber)' : 'var(--green)', `showAufgabeDetail('${escJs(a.id)}')`)),
     maengel: () => dashListenKarteHTML('maengel', 'Offene Mängel', 'ti-tool',
       (ctx.myMng || []).slice().sort(mngRangSort),
       m => dashKurzZeile((m.nummer ? m.nummer + ' · ' : '') + m.titel, getObj(m.objektId)?.name || '',
-        m.schwere === 'schwerwiegend' ? 'var(--red)' : 'var(--amber)', `showMangelDetail('${escJs(m.id)}')`), 'aufgaben'),
+        m.schwere === 'schwerwiegend' ? 'var(--red)' : 'var(--amber)', `showMangelDetail('${escJs(m.id)}')`)),
   };
   let html = '';
   for(const id of konf.reihenfolge){
@@ -31627,6 +31746,7 @@ async function modalTlRegeln(){
   let regeln = await tlRegelnLaden();
   if(regeln === null) regeln = tlRegelnVorschlag(today());
   window._tlRegelnEdit = JSON.parse(JSON.stringify(regeln));
+  window._tlRegelnBasis = JSON.parse(JSON.stringify(regeln));
   showModal(`<div class="m-title"><i class="ti ti-calendar-repeat"></i> Regelmäßige Punkte</div>
     <div style="font-size:12px;color:var(--ink-40);margin-bottom:8px;line-height:1.5">Am Stichtag kommt der Punkt als normales To Do auf die Tagesliste „Heute“.
       Fällt der Tag aufs Wochenende, standardmäßig am Freitag davor. Gilt für alle Benutzer.</div>
@@ -31713,7 +31833,8 @@ function tlRegelFormularUebernehmen(){
 async function tlRegelnUebernehmen(){
   if(document.getElementById('tlrTitel')){ toast('Bitte den geöffneten Punkt erst übernehmen oder „Zurück“.'); return; }
   try{
-    await tlRegelnSpeichern(window._tlRegelnEdit || []);
+    const basis = window._tlRegelnBasis || [];
+    await tlRegelnSpeichern(listeDreiwege(basis, window._tlRegelnEdit || [], (await tlRegelnLaden()) || basis));
     closeModal();
     const neu = await tlRegelnAusfuehren();
     toast('Regelmäßige Punkte gespeichert ✓' + (neu ? ' – ' + neu + ' heute auf die Tagesliste' : ''));
@@ -32522,6 +32643,7 @@ function a546RepFelderUmschalten(p){
   const cb = document.getElementById(p === 'em' ? 'em_istRep' : 'mgIstRep');
   const box = document.getElementById(p + 'RepFelder');
   if(box) box.style.display = cb && cb.checked ? 'block' : 'none';
+  if(cb && cb.checked) document.getElementById(p + 'KostenBox')?.setAttribute('open', '');
   const t = document.getElementById('mgTitelKopf');
   if(p === 'mg' && t) t.textContent = cb && cb.checked ? 'Kleinreparatur erfassen' : 'Mangel erfassen';
   a546KostenNeu(p);
@@ -36514,7 +36636,7 @@ function openGlobalSearch() {
     <div class="search-bar" style="margin-bottom:12px">
       <div class="search-wrap" style="flex:1">
         <i class="ti ti-search"></i>
-        <input class="search-input" id="globalSearchQ" enterkeyhint="search" placeholder="Mieter, Objekt, Rechnung, Dokument, Handwerker..."
+        <input class="search-input" id="globalSearchQ" enterkeyhint="search" placeholder="z. B. Vor- und Nachname, Inrather 181 WE 1, Rechnung …"
           oninput="runGlobalSearch(this.value)" autofocus>
       </div>
     </div>
@@ -36525,139 +36647,203 @@ function openGlobalSearch() {
     </div>`);
   setTimeout(()=>document.getElementById('globalSearchQ')?.focus(), 100);
 }
-async function runGlobalSearch(q) {
-  clearTimeout(_searchTimeout);
-  const el = document.getElementById('globalSearchResults');
-  if (!el) return;
-  if (!q || q.length < 2) {
-    el.innerHTML = '<div style="text-align:center;color:var(--ink-40);padding:20px;font-size:13px">Mind. 2 Zeichen eingeben</div>';
-    return;
+function sucheFalten(t){
+  return String(t == null ? '' : t).toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/strasse\b/g, 'str').replace(/str\./g, 'str ');
+}
+function sucheZiffern(t){ return String(t == null ? '' : t).replace(/^\s*(\+49|0049)\s*(\(0\))?/, '0').replace(/\D/g, ''); }
+function sucheZerlegen(q){
+  const roh = String(q || '').trim(), s = { roh, we:null, tg:null, telefon:'', norm:zaehlerSucheNorm(roh) };
+  let t = sucheFalten(roh);
+  if(/^[\d\s\/+().\-]+$/.test(roh)){ const z = sucheZiffern(roh); if(z.length >= 4) s.telefon = z; }
+  t = t.replace(/(^|[^a-z0-9])we\s*0*(\d+[a-z]?)(?![a-z0-9])/, (_, v, n) => { s.we = n; return v; });
+  t = t.replace(/(^|[^a-z0-9])(?:tg|stellplatz)\s*0*(\d+)(?![a-z0-9])/, (_, v, n) => { s.tg = n; return v; });
+  s.worte = t.split(/[\s,;·|()"„“<>=]+/).map(w => w.replace(/^[.:\-\/]+|[.:\-\/]+$/g, '').replace(/str(a|as|ass)$/, 'str')).filter(Boolean);
+  return s;
+}
+function sucheWortIn(w, t){
+  let i = t.indexOf(w), mitten = 0;
+  while(i >= 0){
+    if(i === 0 || !/[a-z0-9]/.test(t[i - 1])) return 2;
+    mitten = 1; i = t.indexOf(w, i + 1);
   }
-  el.innerHTML = '<div style="text-align:center;padding:10px"><i class="ti ti-loader" style="animation:spin 1s linear infinite"></i></div>';
-  _searchTimeout = setTimeout(async () => {
-    const ql = q.toLowerCase();
-    const myObj = await getMyObjekte();
-    const myIds = myObj.map(o=>o.id);
-    const results = [];
-    const mieter = (await idbGetAll('mieter')).filter(m=>myIds.includes(m.objektId));
-    mieter.forEach(m=>{
-      const score = [m.mieter,m.telefon,m.email,m.weNr,m.etage,m.objekt].filter(Boolean).join(' ').toLowerCase();
-      if (score.includes(ql)) results.push({type:'mieter', icon:'ti-user', color:'var(--copper)', label:m.mieter, sub:'WE '+(m.weNr||'–')+' · '+(m.objekt||getObj(m.objektId)?.name||''), action:`closeModal();showMieter('${m.id}')`, id:m.id});
-    });
-    const _idOk = x => /^[\w.\-]+$/.test(String(x||''));
-    (await idbGetAll('zaehler').catch(()=>[])).filter(z=>z && myIds.includes(z.objektId) && _idOk(z.objektId)).forEach(z=>{
-      if ([z.name,z.zaehlernummer,z.nummer,z.art].filter(Boolean).join(' ').toLowerCase().includes(ql))
-        results.push({type:'zaehler', icon:'ti-gauge', color:'var(--blue)', label:z.name||('Zähler '+(z.zaehlernummer||z.nummer||'')), sub:[getObj(z.objektId)?.name, z.weNr?('WE '+z.weNr):'', z.zaehlernummer||z.nummer].filter(Boolean).join(' · ')+' · Reiter Zähler', action:`closeModal();showObjekt('${z.objektId}')`, id:z.id});
-    });
-    (await idbGetAll('lager').catch(()=>[])).filter(a=>a && _idOk(a.id)).forEach(a=>{
-      if ([a.bezeichnung,a.hersteller,a.herstellernummer,a.lagerort,a.typ].filter(Boolean).join(' ').toLowerCase().includes(ql))
-        results.push({type:'lager', icon:'ti-package', color:'var(--ink-60)', label:a.bezeichnung||'Lagerartikel', sub:['Lager', a.lagerort].filter(Boolean).join(' · '), action:`closeModal();modalLagerArtikel('${a.id}')`, id:a.id});
-    });
-    (await idbGetAll('aufgaben')).filter(a=>istAllgemein(a.objektId)||myIds.includes(a.objektId)).forEach(a=>{
-      if ((a.titel+' '+(a.beschreibung||'')).toLowerCase().includes(ql))
-        results.push({type:'aufgabe', icon:'ti-checklist', color:'var(--amber)', label:a.titel, sub:[istAllgemein(a.objektId)?'Allgemein':getObj(a.objektId)?.name, a.status].filter(Boolean).join(' · '), action:`closeModal();showAufgabeDetail('${a.id}')`, id:a.id});
-    });
-    (await idbGetAll('maengel')).filter(m=>myIds.includes(m.objektId)).forEach(m=>{
-      if ((m.titel+' '+(m.beschreibung||'')).toLowerCase().includes(ql))
-        results.push({type:'mangel', icon:'ti-alert-triangle', color:'var(--red)', label:m.titel, sub:[getObj(m.objektId)?.name, m.status].filter(Boolean).join(' · '), action:`closeModal();showMangelDetail('${m.id}')`, id:m.id});
-    });
-    (await idbGetAll('reparaturen')).filter(r=>myIds.includes(r.objektId)).forEach(r=>{
-      if ((r.titel+' '+(r.beschreibung||'')).toLowerCase().includes(ql))
-        results.push({type:'reparatur', icon:'ti-tools', color:'var(--ink-60)', label:r.titel, sub:[getObj(r.objektId)?.name, r.datum].filter(Boolean).join(' · '), action:`closeModal();showReparaturDetail('${r.id}')`, id:r.id});
-    });
-    (await idbGetAll('protokolle')).filter(p=>!p._papierkorb&&myIds.includes(p.objektId)).forEach(p=>{
-      if ((p.mieterName+' '+p.objektName+' WE '+(p.weNr||'')).toLowerCase().includes(ql))
-        results.push({type:'protokoll', icon:'ti-clipboard-check', color:'var(--green)', label:(p.mieterName||'–')+' · WE '+(p.weNr||'?'), sub:p.objektName+' · '+fmtDate(p.datum), action:`closeModal();editProtokoll('${p.id}')`, id:p.id});
-    });
-    try{
-      const bu = await idbGetAll('buchungen');
-      const treffer = [];
-      for(const b of bu){
-        if(!b || b.geloescht) continue;
-        const txt = [b.zweck, b.buchungstext, b.name, b.mieterName, b.notiz]
-                      .filter(Boolean).join(' ').toLowerCase();
-        if(!txt.includes(ql)) continue;
-        treffer.push(b);
-        if(treffer.length >= 500) break;
-      }
-      treffer.sort((a,b)=>String(b.datumISO||'').localeCompare(String(a.datumISO||'')));
-      for(const b of treffer){
-        const dat = b.datumISO ? b.datumISO.split('-').reverse().join('.') : '';
-        const betrag = (Number(b.betrag)||0).toLocaleString('de-DE',
-                        {minimumFractionDigits:2, maximumFractionDigits:2});
-        results.push({ type:'buchung', icon:'ti-cash', color:'var(--green)',
-          label: `${betrag} € · ${b.mieterName || b.name || 'ohne Absender'}`,
-          sub: `${dat}${b.zweck?' · '+String(b.zweck).slice(0,70):''}`,
-          action: 'closeModal();nav(\'einstellungen\',\'Einstellungen\')' });
-      }
-    }catch(_){ }
-    const MAX_JE_ART = 500;
-    const passt = (...felder) => felder.filter(Boolean).join(' ').toLowerCase().includes(ql);
-    myObj.forEach(o=>{
-      if (passt(o.name, o.strasse, o.ort, o.plz))
-        results.push({type:'objekt', icon:'ti-building', color:'var(--blue)',
-          label:o.name, sub:[o.strasse,o.ort].filter(Boolean).join(' · '),
-          action:`closeModal();showObjekt('${escJs(o.id)}')`});
-    });
-    try{ results.push(...await gsRechnungenSuchen(q, myIds)); }catch(e){ console.warn('Suche Rechnungen:', e); }
-    try{
-      let n=0;
-      for(const d of await idbGetAll('dokumente')){
-        if (n>=MAX_JE_ART) break;
-        if (d._geloescht) continue;
-        if (!myIds.includes(d.objektId) && !istAllgemein(d.objektId)) continue;
-        if (!passt(d.name, d.titel, d.typ)) continue;
-        n++;
-        const bez = getObj(d.objektId)?.name || '';
-        results.push({type:'dokument', icon:'ti-file-text', color:'var(--ink-60)',
-          label:d.name||d.titel||'Dokument', sub:[bez, fmtDate(d.erstellt)].filter(Boolean).join(' · '),
-          action:`closeModal();openArchivDok('${escJs(d.id)}')`});
-      }
-    }catch(_){}
-    try{
-      let n=0;
-      for(const t of (await idbGetAll('termine')).sort((a,b)=>String(b.datum||'').localeCompare(String(a.datum||'')))){
-        if (n>=MAX_JE_ART) break;
-        if (!myIds.includes(t.objektId) && !istAllgemein(t.objektId)) continue;
-        if (!passt(t.titel, t.notiz, t.ort)) continue;
-        n++;
-        results.push({type:'termin', icon:'ti-calendar', color:'var(--green)',
-          label:t.titel||'Termin', sub:[fmtDate(t.datum), getObj(t.objektId)?.name].filter(Boolean).join(' · '),
-          action:`closeModal();nav('kalender','Kalender')`});
-      }
-    }catch(_){}
-    try{
-      let n=0;
-      for(const b of await idbGetAll('branchenbuch')){
-        if (n>=MAX_JE_ART) break;
-        if (!passt(b.firma, b.name, b.kategorie, b.telefon, b.email, b.notiz)) continue;
-        n++;
-        results.push({type:'firma', icon:'ti-address-book', color:'var(--copper)',
-          label:b.firma||b.name||'Eintrag', sub:[b.kategorie, b.telefon].filter(Boolean).join(' · '),
-          action:`closeModal();nav('branchenbuch','Branchenbuch')`});
-      }
-    }catch(_){}
-    try{
-      let n=0;
-      for(const i of await idbGetAll('interessenten')){
-        if (n>=MAX_JE_ART) break;
-        if (!myIds.includes(i.objektId) && !istAllgemein(i.objektId) && !(ohneHausSichtbar() && !i.objektId)) continue;
-        if (!passt(i.name, i.vorname, i.nachname, i.email, i.telefon)) continue;
-        n++;
-        results.push({type:'interessent', icon:'ti-user-search', color:'var(--blue)',
-          label:[i.vorname,i.nachname].filter(Boolean).join(' ')||i.name||'Interessent',
-          sub:[getObj(i.objektId)?.name || (i.objektId ? '' : 'ohne Haus'), interessentStatusInfo(i.status, i).label].filter(Boolean).join(' · '),
-          action:`closeModal();modalInteressentDetail('${escJs(i.id)}')`});
-      }
-    }catch(_){}
-    if (!el) return;
-    _gsErgebnisse = results; _gsLetzteQ = q;
-    if (!results.length) {
-      el.innerHTML = '<div style="text-align:center;color:var(--ink-40);padding:20px;font-size:13px"><i class="ti ti-search-off" style="font-size:28px;display:block;margin-bottom:6px"></i>Keine Ergebnisse für „'+esc(q)+'"</div>';
-      return;
+  return mitten && w.length >= 3 && !/^\d+$/.test(w) ? 1 : 0;
+}
+function sucheWeGleich(we, gesucht){ return sucheFalten(we).trim().replace(/^0+(?=\d)/, '') === gesucht; }
+function sucheRang(s, eigen, neben, weNr, ortReicht){
+  if(s.tg !== null) return null;
+  const e = sucheFalten(eigen), n = sucheFalten(neben);
+  if(s.we !== null && !sucheWeGleich(weNr, s.we) && !new RegExp('(^|[^a-z0-9])we\\s*0*' + s.we + '(?![a-z0-9])').test(e)) return null;
+  if(!s.worte.length) return s.we !== null && ortReicht ? 0 : null;
+  let selbst = s.we !== null && !!ortReicht, rang = 0;
+  for(const w of s.worte){
+    const imEigenen = sucheWortIn(w, e);
+    if(imEigenen){ selbst = true; if(imEigenen === 1) rang = 1; }
+    else if(!sucheWortIn(w, n)) return null;
+  }
+  if(!selbst) return null;
+  return e.startsWith(s.worte[0]) ? rang : rang + 1;
+}
+async function sucheTreffer(q, gross){
+  const s = sucheZerlegen(q), aus = [], nurWe = s.we !== null && !s.worte.length;
+  const lies = store => idbGetAll(store).catch(e => { console.warn('Suche: ' + store + ' nicht lesbar', e); return []; });
+  const haus = id => istAllgemein(id) ? 'Allgemein' : ((getObj(id) || {}).name || ''), ort = id => (getObj(id) || {}).ort || '';
+  const neben = x => haus(x.objektId) + ' ' + ort(x.objektId) + (x.weNr ? ' WE ' + x.weNr : '');
+  const darf = id => darfObjekt(id) || istAllgemein(id);
+  const dazu = (type, icon, color, rang, label, sub, aktion) => aus.push({ type, icon, color, rang, label, sub:sub.filter(Boolean).join(' · '), aktion });
+  const ruf = (fn, ...a) => fn + '(' + a.map(x => "'" + escJs(String(x)) + "'").join(',') + ')';
+  const nummer = (...n) => s.telefon.length >= 4 && n.some(x => x && sucheZiffern(x).includes(s.telefon));
+  if(gross && (nurWe || s.tg !== null)) return aus;
+  const mieter = await lies('mieter'), mieterName = new Map(mieter.map(m => [m.id, m.mieter || '']));
+  if(gross) return sucheGross(s, aus, { lies, haus, neben, darf, dazu, ruf, mieterName });
+  for(const m of mieter){
+    if(!m || !(m.mieter || m.leerstand) || !darfObjekt(m.objektId)) continue;
+    const personen = (Array.isArray(m.personen_liste) ? m.personen_liste : []).filter(p => p && p.name).map(p => String(p.name));
+    let rang = sucheRang(s, [m.mieter, ...personen, m.email, ...(m.personen_liste || []).map(p => p && p.email)].filter(Boolean).join(' '), neben(m) + ' ' + (m.etage || ''), m.weNr, true), warum = '';
+    if(rang === null && nummer(m.telefon, ...(m.personen_liste || []).map(p => p && p.telefon))){ rang = 1; warum = 'Telefon'; }
+    if(rang === null && istVerwalter() && s.norm.length >= 4 && /\d/.test(s.norm) && [m.iban, ...(m.ibans || []).map(i => i && (i.iban || i))].some(i => typeof i === 'string' && zaehlerSucheNorm(i).includes(s.norm))){ rang = 2; warum = 'IBAN'; }
+    if(rang === null && /^\d+$/.test(s.roh) && sucheWeGleich(m.weNr, String(Number(s.roh)))){ rang = 1; }
+    if(rang === null) continue;
+    if(!warum){
+      const kurz = sucheFalten(m.mieter), p = personen.find(p => s.worte.some(w => sucheWortIn(w, sucheFalten(p)) && !sucheWortIn(w, kurz)));
+      if(p) warum = p.split(',').map(x => x.trim()).reverse().join(' ');
     }
-    el.innerHTML = '<div style="font-size:11px;color:var(--ink-40);margin-bottom:8px">'+results.length+' Ergebnis'+( results.length!==1?'se':'')+' für „'+esc(q)+'"</div>' +
-      gsAnzeigeListe(results).map(gsZeileHTML).join('');
+    dazu('mieter', 'ti-user', 'var(--copper)', rang + (m._vormieter ? 4 : 0), (m.mieter || 'Leerstand') + (m._vormieter ? ' (ehemalig)' : '') + (m.leerstand && m.mieter ? ' · Leerstand' : ''),
+      [m.weNr ? 'WE ' + m.weNr : '', haus(m.objektId), warum], ruf('showMieter', m.id));
+  }
+  if(!nurWe) for(const o of OBJEKTE){
+    if(!darfObjekt(o.id) || s.we !== null) continue;
+    const rang = sucheRang(s, o.name, o.ort);
+    const r = rang === null ? sucheRang(s, o.ort, '') : rang;
+    if(r !== null) dazu('objekt', 'ti-building', 'var(--blue)', r, o.name, [o.ort], ruf('showObjekt', o.id));
+  }
+  for(const sp of await lies('stellplaetze')){
+    if(!sp || sp.geloescht || !darfObjekt(sp.objektId) || s.we !== null) continue;
+    const nr = String(sp.nr || ''), gleich = s.tg !== null ? sucheWeGleich(nr, s.tg) : (/^\d+$/.test(s.roh) && sucheWeGleich(nr, String(Number(s.roh))));
+    const rang = gleich ? (s.tg !== null ? 0 : 1) : sucheRang(s, sp.mieterName, neben(sp));
+    if(rang !== null) dazu('stellplatz', 'ti-parking', 'var(--copper)', gleich ? rang : rang + 1, 'TG ' + nr + ' · ' + fmtEur(sp.miete) + '/Mon.',
+      [sp.status === 'vermietet' ? (sp.mieterName || '') : sp.status, haus(sp.objektId)], ruf('tgSpringeZuStellplatz', sp.objektId, sp.id));
+  }
+  if(s.tg !== null) return aus;
+  for(const z of await lies('zaehler')){
+    if(!z || !darfObjekt(z.objektId)) continue;
+    const nr = zaehlerSucheNorm(z.zaehlernummer || z.nummer);
+    const rang = nr && s.norm.length >= 3 && nr.includes(s.norm) ? (nr.startsWith(s.norm) ? 0 : 2) : (nurWe ? null : sucheRang(s, [z.name, z.art].filter(Boolean).join(' '), neben(z), z.weNr, true));
+    if(rang !== null) dazu('zaehler', ZAEHLER_ICON[z.art] || 'ti-gauge', 'var(--blue)', nr.includes(s.norm) ? rang : rang + 2, (z.name || 'Zähler') + (z.weNr ? ' · WE ' + z.weNr : ' · Allgemein'),
+      [z.zaehlernummer || z.nummer ? 'Nr. ' + (z.zaehlernummer || z.nummer) : '', haus(z.objektId)], ruf('zaehlerTrefferOeffnen', z.id));
+  }
+  if(nurWe) return aus;
+  if(istVerwalter()) for(const r of await lies('rechnungen')){
+    if(!r || r._deleted || !(istSystemAdmin() ? (!r.objektId || darf(r.objektId)) : darf(r.objektId))) continue;
+    const t = rechnTreffer(r, s.roh);
+    const rang = t ? (sucheFalten(r.lieferant).startsWith(s.worte[0] || '\u0000') ? 0 : (t.position ? 2 : 1))
+      : sucheRang(s, [r.lieferant, r.rechnungsnr, r.belegNr, r.belegNrHand, r.notiz].filter(Boolean).join(' '), haus(r.objektId), r.wohnung);
+    if(rang !== null) dazu('rechnung', 'ti-file-invoice', 'var(--amber)', rang + 1, (r.lieferant || 'Rechnung') + (r.rechnungsnr ? ' · ' + r.rechnungsnr : '') + (r.belegNr ? ' · ' + r.belegNr : ''),
+      [t && t.position ? 'Position: ' + String(t.position).slice(0, 60) : '', fmtDate(r.datum), r.betrag != null ? fmtEur(r.betrag) : '', r.objektId ? (zielName(r.objektId) || '') : ''], ruf('modalRechnungDetail', r.id));
+  }
+  for(const a of await lies('aufgaben')){
+    if(!a || !darf(a.objektId) || !aufgabeSichtbarFuerUser(a)) continue;
+    const rang = sucheRang(s, a.titel + ' ' + (a.beschreibung || ''), neben(a) + ' ' + (a.mieterName || ''), a.weNr);
+    if(rang !== null) dazu('aufgabe', 'ti-checklist', 'var(--amber)', rang + 1 + (a.status === 'erledigt' ? 3 : 0), a.titel || 'To Do', [haus(a.objektId), a.status], ruf('showAufgabeDetail', a.id));
+  }
+  for(const [store, type, icon, color] of [['maengel', 'mangel', 'ti-alert-triangle', 'var(--red)'], ['reparaturen', 'reparatur', 'ti-tools', 'var(--ink-60)']]) for(const m of await lies(store)){
+    if(!m || !darfObjekt(m.objektId)) continue;
+    const rang = sucheRang(s, [m.nummer, m.titel, m.beschreibung].filter(Boolean).join(' '), neben(m) + ' ' + (mieterName.get(m.mieterId) || ''), m.weNr), zu = m.status === 'behoben' || m.status === 'erledigt';
+    if(rang !== null) dazu(type, icon, color, rang + 1 + (zu ? 3 : 0), (m.titel || 'Ohne Titel') + (zu ? ' (erledigt)' : ''), [haus(m.objektId), m.weNr ? 'WE ' + m.weNr : '', m.status], ruf('showMangelDetail', m.id, store));
+  }
+  for(const t of (await lies('termine')).sort((a, b) => String(b.datum || '').localeCompare(String(a.datum || '')))){
+    if(!t || !darf(t.objektId) || (t.typ === 'urlaub' && !istVerwalter() && t.userId !== CU?.id)) continue;
+    const rang = sucheRang(s, [t.titel, t.notiz, t.ort].filter(Boolean).join(' '), neben(t), t.weNr);
+    if(rang !== null) dazu('termin', 'ti-calendar', 'var(--green)', rang + 2, t.titel || 'Termin', [fmtDate(t.datum), haus(t.objektId)], ruf('showTerminDetail', t.id));
+  }
+  for(const b of await lies('branchenbuch')){
+    if(!b || b._deleted || (!istVerwalter() && !bbSichtbarFuerHM(b.kategorie))) continue;
+    const kat = bbKat(b.kategorie), nr = nummer(b.telefon, b.mobil), rang = nr ? 2 : sucheRang(s, [b.firma || b.name, b.ansprechpartner, b.email, b.notiz].filter(Boolean).join(' '), kat.label) ?? sucheRang(s, kat.label, '');
+    if(rang !== null) dazu('firma', kat.icon, 'var(--copper)', rang + 1, (b.firma || b.name || 'Eintrag') + (b.notdienst ? ' · Notdienst' : ''), [kat.label, b.ansprechpartner, b.telefon], ruf('nav', 'branchenbuch'));
+  }
+  for(const i of await lies('interessenten')){
+    if(!i || !(darf(i.objektId) || (ohneHausSichtbar() && !i.objektId))) continue;
+    const rang = nummer(i.telefon) ? 2 : sucheRang(s, [i.vorname, i.nachname, i.name, i.email].filter(Boolean).join(' '), haus(i.objektId));
+    if(rang !== null) dazu('interessent', 'ti-user-search', 'var(--blue)', rang + 2, [i.vorname, i.nachname].filter(Boolean).join(' ') || i.name || 'Interessent',
+      [haus(i.objektId) || (i.objektId ? '' : 'ohne Haus'), interessentStatusInfo(i.status, i).label], ruf('modalInteressentDetail', i.id));
+  }
+  for(const a of await lies('lager')){
+    const rang = a ? sucheRang(s, [a.bezeichnung, a.hersteller, a.herstellernummer, a.typ, a.lagerort].filter(Boolean).join(' '), '') : null;
+    if(rang !== null) dazu('lager', 'ti-package', 'var(--ink-60)', rang + 2, a.bezeichnung || 'Lagerartikel', ['Lager', a.lagerort], ruf('modalLagerArtikel', a.id));
+  }
+  return aus;
+}
+async function sucheGross(s, aus, { lies, haus, neben, darf, dazu, ruf, mieterName }){
+  for(const p of await lies('protokolle')){
+    if(!p || p._papierkorb || !darfObjekt(p.objektId)) continue;
+    const rang = sucheRang(s, [p.mieterName, p.objektName].filter(Boolean).join(' '), neben(p) + ' Protokoll', p.weNr);
+    if(rang !== null) dazu('protokoll', 'ti-clipboard-check', 'var(--green)', rang + 2, (p.mieterName || '–') + ' · WE ' + (p.weNr || '?'), [p.objektName, fmtDate(p.datum)], ruf('editProtokoll', p.id));
+  }
+  for(const d of await lies('dokumente')){
+    if(!d || d._geloescht || !darf(d.objektId)) continue;
+    const rang = sucheRang(s, [d.name, d.titel, d.typ].filter(Boolean).join(' '), neben(d) + ' ' + (mieterName.get(d.mieterId) || ''), d.weNr);
+    if(rang !== null) dazu('dokument', 'ti-file-text', 'var(--ink-60)', rang + 2, d.name || d.titel || 'Dokument', [haus(d.objektId), fmtDate(d.erstellt)], ruf('openArchivDok', d.id));
+  }
+  if(istVerwalter()){
+    const buch = [];
+    for(const b of await lies('buchungen')) if(b && !b.geloescht && sucheRang(s, [b.zweck, b.buchungstext, b.name, b.mieterName, b.notiz].filter(Boolean).join(' '), '', null) !== null) buch.push(b);
+    buch.sort((a, b) => String(b.datumISO || '').localeCompare(String(a.datumISO || '')));
+    for(const b of buch.slice(0, 500)) dazu('buchung', 'ti-cash', 'var(--green)', 5, (Number(b.betrag) || 0).toLocaleString('de-DE', { minimumFractionDigits:2, maximumFractionDigits:2 }) + ' € · ' + (b.mieterName || b.name || 'ohne Absender'),
+      [b.datumISO ? b.datumISO.split('-').reverse().join('.') : '', b.zweck ? String(b.zweck).slice(0, 70) : ''], 'finanzenOeffnen()');
+  }
+  return aus;
+}
+const SUCHE_FOLGE = ['mieter','objekt','stellplatz','zaehler','rechnung','aufgabe','mangel','reparatur','termin','firma','interessent','protokoll','dokument','lager','buchung'];
+function sucheSortieren(liste, nachArt){
+  const art = t => { const i = SUCHE_FOLGE.indexOf(t.type); return i < 0 ? 99 : i; };
+  return liste.map((t, i) => [t, i]).sort(([a, i], [b, j]) => (nachArt ? art(a) - art(b) || a.rang - b.rang : a.rang - b.rang || art(a) - art(b))
+    || (a.type === 'mieter' || a.type === 'objekt' ? a.label.localeCompare(b.label, 'de', { numeric:true }) : 0) || i - j).map(x => x[0]);
+}
+async function zaehlerSucheAusfuehren(){
+  const feld = document.getElementById('dashZaehlerSuche'), q = (feld?.value || '').trim();
+  let box = document.getElementById('dashZaehlerTreffer');
+  if(!box) return;
+  if(q.length < 2){ box.innerHTML = q ? '<div style="font-size:12px;color:var(--ink-40)">Mindestens 2 Zeichen eingeben …</div>' : ''; return; }
+  const treffer = sucheSortieren(await sucheTreffer(q, false), false);
+  box = document.getElementById('dashZaehlerTreffer');
+  if(!box || (document.getElementById('dashZaehlerSuche')?.value || '').trim() !== q) return;
+  const mehr = text => `<button type="button" class="btn btn-sm" style="margin-top:8px" data-action-click="sucheAllesZeigen"><i class="ti ti-search"></i> ${text}</button>`;
+  if(!treffer.length){ box.innerHTML = '<div style="font-size:12px;color:var(--ink-40)">Nichts gefunden.</div>' + mehr('Auch in Dokumenten, Protokollen und Buchungen suchen'); return; }
+  const MAX = 20;
+  box.innerHTML = treffer.slice(0, MAX).map(t => `<div style="display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--ink-10);cursor:pointer" onclick="${escAttr(t.aktion)}">
+      <i class="ti ${escAttr(t.icon)}" style="font-size:18px;color:var(--copper)"></i>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:13px;font-weight:600">${esc(t.label)}</div>
+        <div style="font-size:11px;color:var(--ink-40)"><span style="color:var(--copper)">${esc(GS_ARTNAMEN_EINZAHL[t.type] || '')}</span>${t.sub ? ' · ' + esc(t.sub) : ''}</div>
+      </div>
+      <i class="ti ti-chevron-right" style="color:var(--ink-30)"></i>
+    </div>`).join('') + mehr(treffer.length > MAX ? 'Alle ' + treffer.length + ' Treffer und weitere Bereiche' : 'Auch in Dokumenten, Protokollen und Buchungen suchen');
+}
+const GS_ARTNAMEN_EINZAHL = { mieter:'Mieter', objekt:'Objekt', stellplatz:'Stellplatz', zaehler:'Zähler', rechnung:'Rechnung', aufgabe:'To Do', mangel:'Mangel', reparatur:'Reparatur',
+  termin:'Termin', firma:'Handwerker', interessent:'Bewerber', lager:'Lager' };
+function sucheAllesZeigen(){ _gsLetzteQ = (document.getElementById('dashZaehlerSuche')?.value || '').trim(); gsZurueckZurSuche(); }
+registerActions({ sucheAllesZeigen });
+let _sucheLauf = 0;
+async function runGlobalSearch(q){
+  clearTimeout(_searchTimeout);
+  const lauf = ++_sucheLauf, feld = () => lauf === _sucheLauf ? document.getElementById('globalSearchResults') : null;
+  if(!feld()) return;
+  q = String(q || '').trim();
+  const mitte = 'text-align:center;color:var(--ink-40);padding:20px;font-size:13px';
+  if(q.length < 2){ feld().innerHTML = '<div style="' + mitte + '">Mind. 2 Zeichen eingeben</div>'; return; }
+  const laedt = '<div style="text-align:center;padding:10px"><i class="ti ti-loader" style="animation:spin 1s linear infinite"></i></div>';
+  feld().innerHTML = laedt;
+  const zeigen = (liste, fertig) => {
+    const el = feld(); if(!el) return;
+    _gsErgebnisse = sucheSortieren(liste, true).map(t => Object.assign({}, t, { action:'closeModal();' + t.aktion })); _gsLetzteQ = q;
+    if(!liste.length){ el.innerHTML = fertig ? '<div style="' + mitte + '"><i class="ti ti-search-off" style="font-size:28px;display:block;margin-bottom:6px"></i>Keine Ergebnisse für „' + esc(q) + '“</div>' : laedt; return; }
+    el.innerHTML = '<div style="font-size:11px;color:var(--ink-40);margin-bottom:8px">' + liste.length + ' Ergebnis' + (liste.length !== 1 ? 'se' : '') + ' für „' + esc(q) + '“' + (fertig ? '' : ' · suche weiter …') + '</div>'
+      + gsAnzeigeListe(_gsErgebnisse).map(gsZeileHTML).join('');
+  };
+  _searchTimeout = setTimeout(async () => {
+    const schnell = await sucheTreffer(q, false); if(!feld()) return;
+    zeigen(schnell, false);
+    zeigen(schnell.concat(await sucheTreffer(q, true)), true);
   }, 300);
 }
 const TERMIN_TYPEN = [
@@ -39833,17 +40019,21 @@ function mangelMaskeHTML(modus, w){
     </div>
     <div class="f"><label for="${I.beschr}">Beschreibung</label><textarea spellcheck="true" lang="de" id="${I.beschr}" placeholder="Detaillierte Beschreibung...">${esc(w.beschr||'')}</textarea></div>
     <div class="f-row">
-      <div class="f"><label for="${I.teile}">Materialkosten Teile (€)</label><input type="number" inputmode="decimal" id="${I.teile}" value="${wert(w.teile)}" placeholder="0,00" step="0.01" oninput="${I.kosten}"></div>
+      ${w.zustaendigHTML || ''}
       <div class="f"><label for="${I.status}">Status</label><select id="${I.status}">
         ${w.stOpts.map(([v,l]) => `<option value="${escAttr(v)}" ${(w.status||'offen')===v?'selected':''}>${esc(l)}</option>`).join('')}
       </select></div>
     </div>
+    <details id="${I.p}KostenBox" style="margin-bottom:12px" ${w.istRep || w.teile || w.stunden || w.altPos ? 'open' : ''}>
+    <summary class="f-section-title" style="cursor:pointer"><i class="ti ti-coin-euro"></i> Kosten und Arbeitszeit (optional)</summary>
+    <div class="f" style="margin-top:8px"><label for="${I.teile}">Materialkosten Teile (€)</label><input type="number" inputmode="decimal" id="${I.teile}" value="${wert(w.teile)}" placeholder="0,00" step="0.01" oninput="${I.kosten}"></div>
     ${w.altPos ? `<div style="font-size:12px;color:var(--ink-60);margin:-4px 0 10px">Bereits erfasste Positionen (Arbeit/Material): <b>${fmtEur(w.altPos)}</b> – bleiben erhalten und zählen zur Summe.</div>` : ''}
     <div class="f-row">
       <div class="f"><label for="${I.stunden}">Arbeitsstunden</label><input type="number" inputmode="decimal" id="${I.stunden}" value="${wert(w.stunden)}" placeholder="0" step="0.25" oninput="${I.kosten}"></div>
       <div class="f"><label for="${I.satz}">Stundensatz (€/h)</label><input type="number" inputmode="decimal" id="${I.satz}" value="${wert(w.satz)}" placeholder="0,00" step="0.01" oninput="${I.kosten}"></div>
     </div>
     <div id="${I.summe}" style="font-size:13px;color:var(--ink-60);margin-bottom:12px;padding:8px 12px;background:var(--ink-05);border-radius:8px;display:none"></div>
+    </details>
     ${w.fotoHTML}
     <div class="f-row" style="margin-top:12px">
       ${w.knoepfeHTML}
@@ -39856,11 +40046,14 @@ async function modalAddMangel(mieterId,objektId,type='mangel'){
   window._mangelAlleMieter=myMieter;
   const vorObj=objektId||(myObj[0]?.id||'');
   const istRep=type==='reparatur';
+  const wer=(await bearbeiterUsersLaden()).filter(u=>u.aktiv);
   showModal(mangelMaskeHTML('neu', {
     kopf: `<i class="ti ti-alert-triangle"></i> <span id="mgTitelKopf">${istRep?'Kleinreparatur erfassen':'Mangel erfassen'}</span>`,
     objOptionen: myObj.map(o=>`<option value="${o.id}" ${o.id===vorObj?'selected':''}>${esc(o.name)}</option>`).join(''),
     istRep, repDaten: {istReparatur:istRep}, schwere: 'mittel', datum: today(),
     stOpts: [['offen','Offen'],['behoben','Behoben / Erledigt']], status: 'offen',
+    zustaendigHTML: `<div class="f"><label for="mgZustaendig">Zuständig (optional)</label><select id="mgZustaendig">
+        <option value="">– niemand –</option>${wer.map(u=>`<option value="${escAttr(u.id)}">${esc(u.name + (CU && u.id===CU.id ? ' (ich)' : ''))}</option>`).join('')}</select></div>`,
     fotoHTML: `<div id="mgPhotoGrid" class="ph-grid" style="display:none"></div>
     <div class="ph-area" data-action-click="openPhotoForMangel">
       <i class="ti ti-camera"></i><span>Fotos hinzufügen</span>
@@ -39966,6 +40159,8 @@ async function saveMangel(){
     erstellt:now(),ersteller:CU?.name||'',
   };
   if(entry.status==='behoben'){ entry.erledigtAm=today(); erledigtVermerk(entry, CU?.name||'', CU?.id||'', new Date()); }
+  const wer=_bearbeiterUsers.find(u=>u.id===document.getElementById('mgZustaendig')?.value);
+  if(wer) bearbeiterEintragen(entry, wer);
   await idbPut('maengel',entry);
   if(entry.portalMeldungId && entry.status==='behoben'){
     try{ await portalMeldungStatusStill(entry.portalMeldungId,'erledigt'); }catch(e){}
@@ -43806,8 +44001,8 @@ async function pruneSyncLog(){
 function istPersonenObjekt(oid){
   return ['ruhrt41','mind23','mind25','kyff28','kyff30','kyff32'].includes(oid);
 }
-const FELD_STORES = new Set(['mieter','aufgaben','termine','maengel','reparaturen','versorger','versicherungen','interessenten','branchenbuch','rechnungen']);
-const FELD_META = new Set(['id','_geleert','_fz','updatedAt','geaendert','erstellt','_konflikte']);
+const FELD_STORES = new Set(['mieter','aufgaben','termine','maengel','reparaturen','versorger','versicherungen','interessenten','branchenbuch','rechnungen','objekt_stamm']);
+const FELD_META = new Set(['id','_geleert','_fz','_sz','updatedAt','geaendert','erstellt','_konflikte']);
 const _FG_ORT = ['objektId','objektName','mieterId','mieterName','weNr'], _FG_ZUSTAENDIG = ['zugewiesen','zugewiesenName'],
   _FG_STATUS = ['status','erledigtAm','erledigtVon','erledigtVonId','erledigtZeit','erledigtNachMin','erledigtIso'];
 const FELD_GRUPPEN = {
@@ -43819,6 +44014,7 @@ const FELD_GRUPPEN = {
   termine: [['datum','uhrzeit','uhrzeitEnd'], _FG_ORT, _FG_ZUSTAENDIG],
   interessenten: [_FG_ORT, ['mietbeginn','mietbeginnISO']],
   versorger: [['kuendigungsfristWert','kuendigungsfristEinheit','kuendigungsfristMonate']],
+  objekt_stamm: [['eigentuemerId','eigentuemerName','eigentuemerAnschrift'], ['ktoInhaber','ktoIban','ktoBic','ktoBank'], ['sepaGlaeubigerId','sepaGlaeubigerAnschrift']],
   rechnungen: [['bezahlt','bezahltAm','bezahltBuchungId','bezahltKonto','bezahltVia'], ['zuordnung','objektId','kostenartId','kostenartName','mieterId','mieterName','reparaturId','reparaturTitel'],
                ['beleg','belegMime','belegName','belegOdId','belegOdName','belegOdMime']]
 };
@@ -43826,7 +44022,9 @@ const FELD_NAMEN = { miete:'Kaltmiete', nk:'Nebenkosten', gesamt:'Gesamtmiete', 
   mieter:'Name', einzugISO:'Einzug', auszugISO:'Auszug', kaution:'Kaution', iban:'IBAN', flaeche:'Wohnfläche', etage:'Etage', notiz:'Notiz', titel:'Titel', beschreibung:'Beschreibung',
   status:'Status', prio:'Priorität', datum:'Datum', uhrzeit:'Uhrzeit', zugewiesenName:'Zugewiesen an', faellig:'Fällig', bestand:'Bestand', bezahlt:'Bezahlt', betrag:'Betrag',
   abschlag:'Abschlag', arbeitspreis:'Arbeitspreis', schwere:'Schwere', firma:'Firma', beitrag:'Beitrag',
-  bezahltAm:'Bezahlt am', lieferant:'Lieferant', rechnungsnr:'Rechnungsnummer', objektId:'Haus', zuordnung:'Art', beleg:'Beleg', positionen:'Positionen', zahlkonto:'Zahlkonto' };
+  bezahltAm:'Bezahlt am', lieferant:'Lieferant', rechnungsnr:'Rechnungsnummer', objektId:'Haus', zuordnung:'Art', beleg:'Beleg', positionen:'Positionen', zahlkonto:'Zahlkonto',
+  wohnflaeche:'Wohnfläche gesamt', wohneinheiten:'Wohneinheiten', baujahr:'Baujahr', modernisiert:'Modernisiert', heizung:'Heizung', eigentuemerName:'Eigentümer',
+  ktoIban:'IBAN Mietkonto', ktoZweck:'Verwendungszweck', mietspiegel:'Mietspiegel', gemeinschaft:'Gemeinschaftseinrichtungen', energieausweis:'Energieausweis' };
 function feldEinheiten(store, felder){
   const rest = new Set(felder), out = [];
   for(const g of (FELD_GRUPPEN[store] || [])){
@@ -43857,7 +44055,7 @@ function _mieteSummeAngleichen(rec, ...quellen){
 function _fzGueltig(r){ return !!(r && r._fz && typeof r._fz === 'object' && r._fz['*s'] && r._fz['*s'] === r.updatedAt); }
 function feldZeit(r, k){ return _fzGueltig(r) ? zeitWert(r._fz[k] || r._fz['*ab'] || '') : zeitWert(recStamp(r)); }
 function feldZeitenFuehren(store, obj, alt){
-  if(!FELD_STORES.has(store) || !obj) return;
+  if(!FELD_STORES.has(store) || !obj || sammelArt(store, obj.id)) return;
   if(!alt){ delete obj._fz; return; }
   const z = _fzGueltig(alt) ? { ...alt._fz } : { '*ab': recStamp(alt) };
   let neu = false;
@@ -43870,7 +44068,7 @@ function feldZeitenFuehren(store, obj, alt){
   z['*s'] = obj.updatedAt; obj._fz = z;
 }
 function feldweiseZusammenfuehren(store, local, remote, merged, primary, grab){
-  if(!FELD_STORES.has(store) || !(_fzGueltig(local) || _fzGueltig(remote))) return;
+  if(!FELD_STORES.has(store) || sammelArt(store, merged.id) || !(_fzGueltig(local) || _fzGueltig(remote))) return;
   const felder = [...new Set([...Object.keys(local), ...Object.keys(remote)])].filter(k => !FELD_META.has(k));
   for(const einheit of feldEinheiten(store, felder)){
     if(einheit.every(k => _feldText(local[k]) === _feldText(remote[k]))) continue;
@@ -43995,6 +44193,144 @@ async function konfliktInOrdnung(id){
   await konflikteHinweisRendern();
 }
 registerActions({ modalKonflikte, konfliktInOrdnung });
+const SAMMEL_ANFANG = '2000-01-01T00:00:00.000Z';
+const SAMMEL_LISTEN = new Map([['finanz_posten', null], ['tl_regeln', () => tlRegelnVorschlag(today())],
+  ['eigentuemer_liste', () => EIGENTUEMER_DEFAULTS], ['mail_vorlagen', () => MAIL_VORLAGEN_STANDARD]]);
+const SAMMEL_KARTEN = new Set(['intervall_config','homepage_leerstand','portal_typ_freigabe','eigentum_ab']);
+function sammelArt(store, id){
+  const s = String(id || '');
+  if(store === 'objekt_stamm') return s.startsWith('wohnungen_') ? 'wohnungen' : '';
+  if(store !== 'settings') return '';
+  return SAMMEL_LISTEN.has(s) ? 'liste' : (SAMMEL_KARTEN.has(s) || s.startsWith('excel_zuordnung_')) ? 'karte' : '';
+}
+const _istKarte = o => !!o && typeof o === 'object' && !Array.isArray(o);
+function sammelZellen(art, rec){
+  const z = new Map();
+  if(!rec) return null;
+  if(art === 'wohnungen'){
+    if(!_istKarte(rec.wohnungen)) return rec.wohnungen === undefined ? z : null;
+    for(const we of Object.keys(rec.wohnungen)){
+      if(!_istKarte(rec.wohnungen[we])) return null;
+      for(const f of Object.keys(rec.wohnungen[we])) z.set(we + '|' + f, rec.wohnungen[we][f]);
+    }
+    return z;
+  }
+  if(art === 'karte'){
+    if(!_istKarte(rec.value)) return null;
+    for(const k of Object.keys(rec.value)) z.set(k, rec.value[k]);
+    return z;
+  }
+  if(!Array.isArray(rec.value)) return null;
+  for(const e of rec.value){
+    if(!e || !e.id || z.has(String(e.id))) return null;
+    z.set(String(e.id), e);
+  }
+  return z;
+}
+function _szGueltig(r){ return !!(r && _istKarte(r._sz) && r._sz['*s'] && r._sz['*s'] === r.updatedAt); }
+function _szGruppe(r, g){ return _szGueltig(r) && _istKarte(r._sz[g]) ? r._sz[g] : {}; }
+function _szAb(r){ return _szGueltig(r) ? (r._sz['*ab'] || SAMMEL_ANFANG) : recStamp(r); }
+function _szSortiert(o){ return Object.keys(o).sort().reduce((a, k) => { a[k] = o[k]; return a; }, {}); }
+const _szLeer = v => v === false || _istLeer(v);
+function sammelZeitenFuehren(store, obj, alt){
+  const art = sammelArt(store, obj && obj.id);
+  if(!art) return;
+  const neu = sammelZellen(art, obj);
+  if(!neu){ delete obj._sz; return; }
+  const vorgabe = SAMMEL_LISTEN.get(String(obj.id));
+  let vorher = sammelZellen(art, alt), z = {}, w = {}, ab;
+  if(vorher){ ab = _szAb(alt) || SAMMEL_ANFANG; z = { ..._szGruppe(alt, 'z') }; w = { ..._szGruppe(alt, 'w') }; }
+  else if(!alt && vorgabe){ vorher = sammelZellen(art, { value: vorgabe() }); ab = SAMMEL_ANFANG; }
+  else { vorher = neu; ab = obj.updatedAt; }
+  let geaendert = false;
+  for(const [k, v] of neu){
+    const a = vorher.get(k), da = vorher.has(k);
+    if(da && _feldText(a) === _feldText(v)) continue;
+    if(art === 'wohnungen' && _szLeer(a) && _szLeer(v)) continue;
+    z[k] = obj.updatedAt; delete w[k]; geaendert = true;
+  }
+  for(const [k, v] of vorher) if(!neu.has(k)){
+    if(art === 'wohnungen'){
+      const i = k.lastIndexOf('|'), we = k.slice(0, i);
+      (obj.wohnungen = obj.wohnungen || {})[we] = Object.assign({}, obj.wohnungen[we], { [k.slice(i + 1)]: v });
+      continue;
+    }
+    w[k] = obj.updatedAt; delete z[k]; geaendert = true;
+  }
+  if(!geaendert && alt && !alt._sz){ delete obj._sz; return; }
+  obj._sz = { '*s': obj.updatedAt, '*ab': ab, z: _szSortiert(z), w: _szSortiert(w) };
+}
+function sammelMischen(store, local, remote, merged, primary){
+  const art = sammelArt(store, merged && merged.id);
+  if(!art) return;
+  const zellen = r => sammelZellen(art, r), seiten = [local, remote].map(r => ({ r, da: zellen(r), gueltig: _szGueltig(r), z: _szGruppe(r, 'z'), w: _szGruppe(r, 'w') }));
+  const [L, R] = seiten;
+  if(!merged.updatedAt || !L.da || !R.da || !(L.gueltig || R.gueltig)){ delete merged._sz; return; }
+  const P = primary === local ? L : R, S = P === L ? R : L;
+  const zeit = (s, k) => zeitWert(s.z[k] || _szAb(s.r)), iso = ms => new Date(ms).toISOString();
+  const wert = new Map(), zeiten = new Map(), w = {};
+  for(const k of new Set([...P.da.keys(), ...S.da.keys(), ...Object.keys(L.w), ...Object.keys(R.w)])){
+    const inP = P.da.has(k), inS = S.da.has(k);
+    if(inP && inS){
+      const tP = zeit(P, k), tS = zeit(S, k);
+      let sieg = tS > tP ? S : P; const andere = sieg === P ? S : P;
+      if(art === 'wohnungen' && _szLeer(sieg.da.get(k)) && !_szLeer(andere.da.get(k)) && !sieg.z[k]) sieg = andere;
+      wert.set(k, sieg.da.get(k));
+      zeiten.set(k, _feldText(P.da.get(k)) === _feldText(S.da.get(k)) ? Math.max(tP, tS) : zeit(sieg, k));
+    } else if(inP || inS){
+      const X = inP ? P : S, Y = inP ? S : P, tX = zeit(X, k);
+      let weg = 0;
+      if(Y.gueltig) weg = Y.w[k] && zeitWert(Y.w[k]) >= tX ? zeitWert(Y.w[k]) : 0;
+      else if(art !== 'wohnungen' && !X.z[k] && zeitWert(recStamp(Y.r)) > tX) weg = zeitWert(recStamp(Y.r));
+      if(weg){ w[k] = iso(weg); continue; }
+      wert.set(k, X.da.get(k)); zeiten.set(k, tX);
+    } else w[k] = iso(Math.max(zeitWert(L.w[k]), zeitWert(R.w[k])));
+  }
+  if(art === 'liste') merged.value = [...wert.values()];
+  else if(art === 'karte') merged.value = Object.fromEntries(wert);
+  else {
+    const aus = {};
+    for(const s of [P, S]) for(const we of Object.keys(s.r.wohnungen || {})) if(!aus[we]) aus[we] = {};
+    for(const [k, v] of wert){ const i = k.lastIndexOf('|'); aus[k.slice(0, i)][k.slice(i + 1)] = v; }
+    merged.wohnungen = aus;
+  }
+  const anzahl = new Map(); let ab = 0, n = 0;
+  for(const t of zeiten.values()) anzahl.set(t, (anzahl.get(t) || 0) + 1);
+  for(const [t, c] of anzahl) if(c > n || (c === n && t > ab)){ ab = t; n = c; }
+  if(!n) ab = Math.max(zeitWert(_szAb(local)), zeitWert(_szAb(remote)));
+  const z = {};
+  for(const [k, t] of zeiten) if(t !== ab) z[k] = iso(t);
+  merged._sz = { '*s': merged.updatedAt, '*ab': iso(ab), z: _szSortiert(z), w: _szSortiert(w) };
+}
+function listeDreiwege(basis, neu, heute){
+  const karte = l => new Map((l || []).map(x => [x.id, x])), B = karte(basis), N = karte(neu), H = karte(heute), aus = [];
+  for(const x of (neu || [])){
+    if(!B.has(x.id) || _feldText(B.get(x.id)) !== _feldText(x)) aus.push(x);
+    else if(H.has(x.id)) aus.push(H.get(x.id));
+  }
+  for(const h of (heute || [])) if(!N.has(h.id) && !B.has(h.id)) aus.push(h);
+  return aus;
+}
+function karteDreiwege(basis, neu, heute){
+  const aus = {};
+  for(const k of new Set([...Object.keys(neu), ...Object.keys(heute)])){
+    const q = _feldText(neu[k]) === _feldText(basis[k]) ? heute : neu;
+    if(q[k] !== undefined) aus[k] = q[k];
+  }
+  return aus;
+}
+let _whgMaske = null;
+function whgMaskeMerken(objektId, weNr, roh, form){ _whgMaske = { k: objektId + '|' + weNr, roh: JSON.parse(JSON.stringify(roh || {})), form: form || {} }; }
+function whgMaskeAngleichen(objektId, weNr, daten, heute){
+  const m = _whgMaske; _whgMaske = null;
+  if(!m || m.k !== objektId + '|' + weNr) return daten;
+  const aus = { ...daten };
+  for(const k of Object.keys(aus)){
+    if(feldGleich(heute[k], m.roh[k]) || !(feldGleich(aus[k], m.form[k]) || feldGleich(aus[k], m.roh[k]))) continue;
+    if(k in heute) aus[k] = heute[k]; else delete aus[k];
+  }
+  return aus;
+}
 const NEUES = {
   pruefMs: 10000,
   taktMs: 3 * 60000,
@@ -44202,7 +44538,7 @@ function mergeRecord(local, remote, store){
       }
     }
   }
-  const _META = new Set(['id','_geleert','_fz','updatedAt','geaendert','erstellt','_konflikte']);
+  const _META = new Set(['id','_geleert','_fz','_sz','updatedAt','geaendert','erstellt','_konflikte']);
   for(const k in grab){
     if(_META.has(k) || _istLeer(merged[k])) continue;
     const quelleStamp = (k in primary) ? (primary===local ? ls : rs)
@@ -44214,6 +44550,7 @@ function mergeRecord(local, remote, store){
   const neuerStamp = (rs>ls)?rs:ls;
   if(neuerStamp){ if(merged.updatedAt!==undefined||rs||ls) merged.updatedAt=neuerStamp; }
   feldZeitenVereinen(store, local, remote, merged);
+  sammelMischen(store, local, remote, merged, primary);
   return {merged, changed:true};
 }
 function mergeTombstones(a, b){
@@ -44228,7 +44565,7 @@ function mergeTombstones(a, b){
   return out;
 }
 function erfasseLeerungen(altSnapshot, obj){
-  const IGNORE = new Set(['_geleert','_fz','updatedAt','geaendert','erstellt','_konflikte','id']);
+  const IGNORE = new Set(['_geleert','_fz','_sz','updatedAt','geaendert','erstellt','_konflikte','id']);
   const stamp = stempelJetzt();
   const grab = (obj._geleert && typeof obj._geleert==='object') ? {...obj._geleert} : {};
   if(altSnapshot && typeof altSnapshot==='object'){
@@ -44621,7 +44958,7 @@ async function hmRueckwegPruefer(){
     }
   };
 }
-const KONFLIKT_STORES = ['rechnungen','aufgaben','termine','maengel','reparaturen','wartung','zaehler','zaehlerstaende','lager',
+const KONFLIKT_STORES = ['objekt_stamm','rechnungen','aufgaben','termine','maengel','reparaturen','wartung','zaehler','zaehlerstaende','lager',
   'lager_anforderung','einkaufsliste','abwesenheit','versorger','versicherungen','interessenten','stellplaetze','branchenbuch'];
 async function syncFeldKonflikt(store, local, remote, merged, seit, von){
   if (!local || !remote || !FELD_STORES.has(store) || !_fzGueltig(local) || !_fzGueltig(remote)) return false;
@@ -44637,21 +44974,21 @@ async function syncFeldKonflikt(store, local, remote, merged, seit, von){
   }
   const ohneSumme = felder.filter(k => k !== 'gesamt');
   if (!ohneSumme.length) return false;
-  await logSyncKonflikt({ echt:true, store, recId: remote.id, name: remote.mieter || remote.titel || remote.bezeichnung || remote.name || remote.firma || remote.anbieter || (remote.lieferant ? 'Rechnung ' + remote.lieferant : '') || remote.id,
+  await logSyncKonflikt({ echt:true, store, recId: remote.id, name: remote.mieter || remote.titel || remote.bezeichnung || remote.name || remote.firma || remote.anbieter || (remote.lieferant ? 'Rechnung ' + remote.lieferant : '') || (store === 'objekt_stamm' ? 'Gebäudedaten ' + zielName(remote.id) : '') || remote.id,
     aktion: lokalGilt[0] ? 'lokal behalten (remote älter)' : 'übernommen von remote', felder,
     lokalStamp: recStamp(local), remoteStamp: recStamp(remote), von, snapshotLokal: local, snapshotRemote: remote });
   return true;
 }
 async function syncKonfliktPruefen(store, local, remote, merged, seit, von){
   try{
-    if (!local || !remote || !merged || !KONFLIKT_STORES.includes(store)) return;
+    if (!local || !remote || !merged || !KONFLIKT_STORES.includes(store) || sammelArt(store, remote.id)) return;
     if (FELD_STORES.has(store) && _fzGueltig(local) && _fzGueltig(remote)){ await syncFeldKonflikt(store, local, remote, merged, seit, von); return; }
     const s = zeitWert(seit);
     if (!s || !(recZeit(local) > s) || !(recZeit(remote) > s)) return;
     if (recStamp(local) === recStamp(remote)) return;
     const remoteGewinnt = recStamp(remote) >= recStamp(local);
     const verlierer = remoteGewinnt ? local : remote;
-    const felder = Object.keys(verlierer).filter(k => !['id','updatedAt','geaendert','erstellt','_geleert','_fz'].includes(k)
+    const felder = Object.keys(verlierer).filter(k => !['id','updatedAt','geaendert','erstellt','_geleert','_fz','_sz'].includes(k)
       && !_istLeer(verlierer[k]) && JSON.stringify(verlierer[k]) !== JSON.stringify(merged[k]));
     if (!felder.length) return;
     await logSyncKonflikt({ echt:true, store, recId: remote.id, name: remote.titel || remote.bezeichnung || remote.name || remote.id,
@@ -47272,8 +47609,8 @@ function buchKatSummen(buchungen, vonISO, bisISO, datumFn){
       const tb=t.betrag*anteil;
       const k=(out.proKat[t.kat]=out.proKat[t.kat]||{summe:0,anzahl:0,empfaenger:{}});
       k.summe+=tb; k.anzahl++;
-      const e=(k.empfaenger[empf]=k.empfaenger[empf]||{summe:0,anzahl:0});
-      e.summe+=tb; e.anzahl++;
+      const e=(k.empfaenger[empf]=k.empfaenger[empf]||{summe:0,anzahl:0,ids:[]});
+      e.summe+=tb; e.anzahl++; if(b.id) e.ids.push(b.id);
     }
   }
   return out;
@@ -48899,6 +49236,7 @@ async function excelZuordnung(k){
   if(!p || !c || c.saldo == null){ toast('Noch kein gültiger Stand – bitte zuerst einlesen.', 4000); return; }
   const alle = await idbGetAll('mieter').catch(() => []);
   const zuord = await excelZuordnungLaden(k);
+  window._xkZuBasis = { k, wert: zuord };
   const weListe = excelWeListe(p, alle);
   const kenn = excelKennungenSammeln(p, c);
   const opt = (wahl) => '<option value="">– keine –</option>' + weListe.map(w => {
@@ -48940,7 +49278,8 @@ async function excelZuordnungSpeichern(k){
   }
   const mehrfach = Object.entries(doppelt).filter(([, l]) => l.length > 1);
   if(mehrfach.length && !confirm('Dieselbe Wohnung ist mehreren Kennungen zugeordnet:\n' + mehrfach.map(([w, l]) => w.replace('|', ' WE ') + ': ' + l.join(', ')).join('\n') + '\n\nTrotzdem speichern?')) return;
-  try{ await idbPut('settings', { id:'excel_zuordnung_' + k, value:neu, updatedAt:nowIso() }); syncSoon(); }
+  const b = window._xkZuBasis, wert = b && b.k === k ? karteDreiwege(b.wert, neu, await excelZuordnungLaden(k)) : neu;
+  try{ await idbPut('settings', { id:'excel_zuordnung_' + k, value:wert, updatedAt:nowIso() }); syncSoon(); }
   catch(e){ console.error('Zuordnung speichern:', e); toast('Konnte nicht gespeichert werden.', 4000); return; }
   closeModal();
   toast('Zuordnung gespeichert ✓');
@@ -52469,7 +52808,7 @@ async function rbRechnungAusBuchung(id){
   setz('rLieferant', paypal ? paypal[1].trim() : (b.name||''));
   setz('rNr', rbNummerAusZweck(b.zweck));
   setz('rDatum', b.datumISO);
-  setz('rBetrag', String(Math.abs(Number(b.betrag)||0).toFixed(2)).replace('.', ','));
+  setz('rBetrag', String(rc(Math.abs(Number(b.betrag)||0))));
   if(b.objektId) setz('rObj', b.objektId);
   toast('Aus der Abbuchung vorbefüllt – bitte Beleg anhängen und prüfen. Nach dem Speichern wird die Zahlung automatisch zugeordnet.', 6000);
 }
@@ -52592,6 +52931,126 @@ function rechnCard(r){
   </div>`;
 }
 function fmtDatumKurz(ds){ return datumDe(ds); }
+const RECHN_RUECKBLICK_JAHRE = 3, RECHN_VORSCHLAG_MAX = 4;
+let _rechnVs = null, _rechnVsTimer = null;
+function rechnLieferantKern(name){
+  const t = ' ' + sucheFalten(name).replace(/[^a-z0-9]+/g, ' ').trim().replace(/ /g, '  ') + ' ';
+  return (t.replace(/ (gmbh|mbh|co|kg|kgaa|ohg|gbr|ag|se|ug|haftungsbeschraenkt|ev|eg|ek|e  [kvg]|inh|inhaber|und) /g, ' ').replace(/ /g, '')) || t.replace(/ /g, '');
+}
+function rechnKurz(alle){
+  const aus = [];
+  for(const r of (alle || [])) if(r && !r._deleted && !r._papierkorb && r.lieferant && (istSystemAdmin() ? (!r.objektId || darfObjekt(r.objektId) || istAllgemein(r.objektId)) : darfObjekt(r.objektId)))
+    aus.push({ id:r.id, name:String(r.lieferant).trim(), kern:rechnLieferantKern(r.lieferant), datum:String(r.datum || ''), zuordnung:r.zuordnung || 'allgemein', objektId:r.objektId || '',
+      kostenartId:r.zuordnung === 'nk' ? r.kostenartId || '' : '', asPosition:r.zuordnung === 'heizextern' ? r.asPosition || '' : '' });
+  return aus;
+}
+function rechnFruehere(kurz, lieferant, ohneId){
+  const kern = rechnLieferantKern(lieferant); if(kern.length < 3) return { genau:false, kombis:[] };
+  let l = kurz.filter(r => r.id !== ohneId && r.kern === kern); const genau = l.length > 0;
+  if(!genau && kern.length >= 6) l = kurz.filter(r => r.id !== ohneId && r.kern.length >= 6 && (r.kern.startsWith(kern) || kern.startsWith(r.kern)));
+  const neu = l.reduce((m, r) => r.datum > m ? r.datum : m, ''), ab = neu ? (Number(neu.slice(0, 4)) - RECHN_RUECKBLICK_JAHRE) + neu.slice(4) : '', map = new Map();
+  for(const r of l){
+    if(r.datum < ab || (r.zuordnung === 'nk' && !r.kostenartId) || (!r.objektId && r.zuordnung !== 'allgemein')) continue;
+    const k = [r.zuordnung, r.objektId, r.kostenartId, r.asPosition].join('|'), da = map.get(k);
+    if(!da) map.set(k, { zuordnung:r.zuordnung, objektId:r.objektId, kostenartId:r.kostenartId, asPosition:r.asPosition, datum:r.datum });
+    else if(r.datum > da.datum) da.datum = r.datum;
+  }
+  return { genau, kombis:[...map.values()].sort((a, b) => b.datum.localeCompare(a.datum)) };
+}
+function rechnKostenartAusFrueheren(kombis, objektId){
+  const nk = kombis.filter(k => k.zuordnung === 'nk'), hier = nk.filter(k => k.objektId === objektId), arten = new Set((hier.length ? hier : nk).map(k => k.kostenartId));
+  return arten.size === 1 ? [...arten][0] : '';
+}
+function rechnKostenartName(objektId, kostenartId){ return ((getNKAVorlage(objektId) || {}).kosten || []).find(k => k.id === kostenartId)?.name || ''; }
+function rechnKombiText(k){
+  const art = { mieter:'Mieter direkt', reparatur:'Reparatur', allgemein:'Allgemein', heizextern:'Heizkosten A+S' + (k.asPosition ? ' (' + asPositionName(k.asPosition) + ')' : '') };
+  return [k.zuordnung === 'nk' ? rechnKostenartName(k.objektId, k.kostenartId) : art[k.zuordnung] || k.zuordnung, k.objektId ? zielName(k.objektId) : ''].filter(Boolean).join(' · ');
+}
+function rechnVorschlagStart(r, bearbeiten){
+  clearTimeout(_rechnVsTimer);
+  const vs = _rechnVs = { id:r.id || '', bearbeiten, hand:{}, gesetzt:null, abgelehnt:'', liste:[], kette:Promise.resolve() };
+  vs.frueher = idbGetAll('rechnungen').then(rechnKurz).catch(e => { console.warn('Rechnung: frühere Rechnungen nicht lesbar', e); return []; });
+  vs.frueher.then(kurz => {
+    const el = document.getElementById('rLiefListe'); if(vs !== _rechnVs || !el) return;
+    const namen = new Map(); for(const x of kurz){ const da = namen.get(x.kern); if(!da || x.datum > da.datum) namen.set(x.kern, x); }
+    el.innerHTML = [...namen.values()].map(x => x.name).sort((a, b) => a.localeCompare(b, 'de')).map(n => '<option value="' + escAttr(n) + '"></option>').join('');
+  });
+}
+function rechnVorschlag(){
+  const vs = _rechnVs; if(!vs) return Promise.resolve();
+  return vs.kette = vs.kette.then(() => rechnVorschlagLauf(vs)).catch(e => console.warn('Rechnung: Vorschlag', e));
+}
+async function rechnVorschlagLauf(vs){
+  const kurz = await vs.frueher, box = document.getElementById('rLiefVorschlag'), wert = id => document.getElementById(id)?.value || '';
+  if(vs !== _rechnVs || !box) return;
+  const name = wert('rLieferant'), kern = rechnLieferantKern(name);
+  if(vs.gesetzt && vs.gesetzt.kern !== kern) await rechnVorschlagZuruecknehmen(vs);
+  const objekt = wert('rObj'), art = wert('rZuordnung'), kostenart = wert('rKostenart'), haeuser = new Set([...(document.getElementById('rObj')?.options || [])].map(o => o.value));
+  const { genau, kombis } = rechnFruehere(kurz, name, vs.id);
+  const moeglich = kombis.filter(k => haeuser.has(k.objektId) && (k.zuordnung !== 'nk' || rechnKostenartName(k.objektId, k.kostenartId)));
+  let liste = objekt && !vs.gesetzt ? moeglich.filter(k => k.objektId === objekt) : moeglich;
+  if(objekt && !liste.length){
+    const k = rechnKostenartAusFrueheren(moeglich, objekt);
+    if(k && rechnKostenartName(objekt, k)) liste = [{ zuordnung:'nk', objektId:objekt, kostenartId:k, asPosition:'', datum:moeglich.find(x => x.kostenartId === k).datum }];
+  }
+  const eine = liste.length === 1 ? liste[0] : null;
+  if(eine && genau && !vs.gesetzt && !vs.bearbeiten && vs.abgelehnt !== kern && !vs.hand.kostenart && (eine.zuordnung === 'nk' ? !(art === 'nk' && kostenart) : eine.zuordnung === 'heizextern') && (!vs.hand.zuordnung || art === eine.zuordnung))
+    await rechnVorschlagSetzen(vs, eine, kern);
+  rechnVorschlagZeigen(vs, liste);
+}
+async function rechnVorschlagSetzen(vs, k, kern){
+  const el = id => document.getElementById(id), felder = ['rZuordnung', 'rObj', 'rKostenart', 'rAsPos'], stand = () => felder.map(f => el(f)?.value || '');
+  const vorher = stand();
+  el('rZuordnung').value = k.zuordnung;
+  if(el('rObj').value !== k.objektId){ el('rObj').value = k.objektId; await rechnObjWechsel(); }
+  if(k.kostenartId) el('rKostenart').value = k.kostenartId;
+  if(k.asPosition) el('rAsPos').value = k.asPosition;
+  rechnZuordnungWechsel();
+  vs.gesetzt = kern ? { kern, k, vorher, nachher:stand() } : null;
+}
+async function rechnVorschlagZuruecknehmen(vs){
+  const { vorher, nachher } = vs.gesetzt, el = id => document.getElementById(id); vs.gesetzt = null;
+  const zurueck = (id, i) => { const e = el(id); if(e && e.value === nachher[i] && vorher[i] !== nachher[i]){ e.value = vorher[i]; return true; } return false; };
+  zurueck('rKostenart', 2);
+  if(zurueck('rObj', 1)) await rechnObjWechsel();
+  zurueck('rAsPos', 3); zurueck('rZuordnung', 0);
+  rechnZuordnungWechsel();
+}
+function rechnVorschlagZeigen(vs, liste){
+  const box = document.getElementById('rLiefVorschlag'), wert = id => document.getElementById(id)?.value || ''; if(!box) return;
+  const art = wert('rZuordnung'), fertig = art === 'nk' ? !!(wert('rObj') && wert('rKostenart')) : art !== 'allgemein' ? !!wert('rObj') : !!vs.hand.zuordnung;
+  const rahmen = t => '<div style="font-size:12px;color:var(--ink-60);margin:-4px 0 10px;line-height:1.5">' + t + '</div>';
+  vs.liste = liste.slice(0, RECHN_VORSCHLAG_MAX);
+  if(vs.gesetzt) box.innerHTML = rahmen('<i class="ti ti-history"></i> Wie bei der Rechnung vom ' + esc(datumAnzeige(vs.gesetzt.k.datum)) + ': <b>' + esc(rechnKombiText(vs.gesetzt.k)) + '</b> '
+    + '<button type="button" class="btn btn-sm" data-action-click="rechnVorschlagRueckgaengig">Rückgängig</button>');
+  else if(fertig || !vs.liste.length || (vs.bearbeiten && art !== 'nk')) box.innerHTML = '';
+  else box.innerHTML = rahmen('<i class="ti ti-history"></i> Bisher bei diesem Lieferanten:<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">'
+    + vs.liste.map((k, i) => '<button type="button" class="btn btn-sm" data-action-click="rechnVorschlagWaehlen" data-arg="' + i + '">' + esc(rechnKombiText(k)) + '</button>').join('') + '</div>');
+}
+async function rechnVorschlagWaehlen(i){
+  const vs = _rechnVs, k = vs && vs.liste[Number(i)]; if(!k) return;
+  vs.hand = { zuordnung:true, objekt:true, kostenart:true };
+  await rechnVorschlagSetzen(vs, k, '');
+  _modalGeaendert = true;
+  rechnVorschlagZeigen(vs, []);
+}
+async function rechnVorschlagRueckgaengig(){
+  const vs = _rechnVs; if(!vs || !vs.gesetzt) return;
+  vs.abgelehnt = vs.gesetzt.kern;
+  await rechnVorschlagZuruecknehmen(vs);
+  rechnVorschlagZeigen(vs, []);
+}
+function rechnLieferantGetippt(){ clearTimeout(_rechnVsTimer); _rechnVsTimer = setTimeout(rechnVorschlag, 350); }
+async function rechnVonHand(feld, folge){
+  const vs = _rechnVs;
+  if(vs){ vs.hand[feld] = true; vs.gesetzt = null; await vs.kette; }
+  if(folge) await folge();
+  await rechnVorschlag();
+}
+function rechnZuordnungGewaehlt(){ return rechnVonHand('zuordnung', rechnZuordnungWechsel); }
+function rechnObjGewaehlt(){ return rechnVonHand('objekt', rechnObjWechsel); }
+function rechnKostenartGewaehlt(){ return rechnVonHand('kostenart'); }
+registerActions({ rechnLieferantGetippt, rechnZuordnungGewaehlt, rechnObjGewaehlt, rechnKostenartGewaehlt, rechnVorschlagWaehlen, rechnVorschlagRueckgaengig });
 async function modalRechnungErfassen(rechnung){
   if(!istVerwalter()){ toast('Nur für Admins'); return; }
   _rechnBeleg = rechnung?.beleg ? {data:rechnung.beleg, mimeType:rechnung.belegMime, name:rechnung.belegName||'Beleg'} : null;
@@ -52602,7 +53061,9 @@ async function modalRechnungErfassen(rechnung){
   const heute=today();
   showModal(`<div class="m-title"><i class="ti ti-file-invoice"></i> Rechnung ${isEdit?'bearbeiten':'erfassen'}</div>
     <div class="f"><label for="rLieferant">Lieferant / Aussteller *</label>
-      <input type="text" id="rLieferant" value="${esc(r.lieferant||'')}" placeholder="z. B. Stadtwerke Krefeld"></div>
+      <input type="text" id="rLieferant" value="${esc(r.lieferant||'')}" placeholder="z. B. Stadtwerke Krefeld" list="rLiefListe" autocomplete="off" data-action-input="rechnLieferantGetippt" data-action-change="rechnLieferantGetippt">
+      <datalist id="rLiefListe"></datalist></div>
+    <div id="rLiefVorschlag"></div>
     <div class="f-row">
       <div class="f" style="flex:1"><label for="rNr">Rechnungsnr.</label>
         <input type="text" id="rNr" value="${esc(r.rechnungsnr||'')}" placeholder="optional"></div>
@@ -52634,18 +53095,18 @@ async function modalRechnungErfassen(rechnung){
     </div>
 
     <div class="f"><label for="rZuordnung">Zuordnung *</label>
-      <select id="rZuordnung" data-action-change="rechnZuordnungWechsel">
+      <select id="rZuordnung" data-action-change="rechnZuordnungGewaehlt">
         ${RECHN_ZUORDNUNG.map(z=>`<option value="${z.id}"${r.zuordnung===z.id?' selected':''}>${esc(z.name)}</option>`).join('')}
       </select></div>
 
     <div class="f" id="rObjWrap"><label for="rObj">Objekt</label>
-      <select id="rObj" data-action-change="rechnObjWechsel">
+      <select id="rObj" data-action-change="rechnObjGewaehlt">
         <option value="">– kein Objekt –</option>
         ${myObj.map(o=>`<option value="${o.id}"${r.objektId===o.id?' selected':''}>${esc(o.name)}</option>`).join('')}
       </select></div>
 
     <div class="f" id="rKostenartWrap" style="display:none"><label for="rKostenart">Kostenart (für NK-Umlage)</label>
-      <select id="rKostenart"></select></div>
+      <select id="rKostenart" data-action-change="rechnKostenartGewaehlt"></select></div>
 
     <!-- v276: Angaben fuer die A+S-Heizkostenaufstellung -->
     <div id="rAsWrap" style="display:none">
@@ -52675,14 +53136,18 @@ async function modalRechnungErfassen(rechnung){
         <div class="f" style="flex:1" id="rLohnWrap"><label for="rLohnanteil">davon Lohnkosten € (§ 35a)</label>
           <input type="number" inputmode="decimal" step="0.01" id="rLohnanteil" value="${r.lohnanteil!=null?r.lohnanteil:''}" placeholder="aus Rechnung"></div>
       </div>
+      <div class="f"><label for="rZaehlernr">Zählernummer</label>
+        <input type="text" id="rZaehlernr" value="${esc(r.zaehlernummer||'')}" placeholder="optional"></div>
+    </div>
+
+    <div id="rLeistungWrap" style="display:none">
       <div class="f-row">
         <div class="f" style="flex:1"><label for="rLeistungVon">Leistung von</label>
           <input type="date" id="rLeistungVon" value="${r.leistungVonISO||''}"></div>
         <div class="f" style="flex:1"><label for="rLeistungBis">Leistung bis</label>
           <input type="date" id="rLeistungBis" value="${r.leistungBisISO||''}"></div>
       </div>
-      <div class="f"><label for="rZaehlernr">Zählernummer</label>
-        <input type="text" id="rZaehlernr" value="${esc(r.zaehlernummer||'')}" placeholder="optional"></div>
+      <div id="rLeistungInfo" style="font-size:11px;color:var(--ink-40);margin:-4px 0 10px">Ohne Angabe zählt in der Nebenkostenabrechnung das Rechnungsdatum.</div>
     </div>
 
     <div class="f" id="rMieterWrap" style="display:none"><label for="rMieter">Mieter</label>
@@ -52731,6 +53196,7 @@ async function modalRechnungErfassen(rechnung){
       <button class="btn btn-copper btn-full" data-action-click="rechnungSpeichern" data-arg="${escAttr(String(r.id||''))}"><i class="ti ti-check"></i> Speichern</button>
       <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
     </div>`);
+  rechnVorschlagStart(r, isEdit);
   rechnZuordnungWechsel();
   rechnPosRender();
   await rechnObjWechsel();
@@ -52738,6 +53204,7 @@ async function modalRechnungErfassen(rechnung){
     if(r.kostenartId){ const k=document.getElementById('rKostenart'); if(k) k.value=r.kostenartId; }
     if(r.mieterId){ const m=document.getElementById('rMieter'); if(m) m.value=r.mieterId; }
     if(r.reparaturId){ const rp=document.getElementById('rReparatur'); if(rp) rp.value=r.reparaturId; }
+    rechnVorschlag();
   }
   rechnBelegVorschau();
 }
@@ -52919,8 +53386,9 @@ function rechnungOcrVorschlagAnwenden(v){
   const ov=v.objektVorschlag;
   if(ov && ov.objektId && (ov.konfidenz==='hoch'||ov.konfidenz==='mittel')){
     const sel=document.getElementById('rObj');
-    if(sel && [...sel.options].some(o=>o.value===ov.objektId)){ sel.value=ov.objektId; if(typeof rechnObjWechsel==='function') rechnObjWechsel(); }
+    if(sel && [...sel.options].some(o=>o.value===ov.objektId)){ sel.value=ov.objektId; rechnObjGewaehlt(); }
   }
+  rechnVorschlag();
   const hinweise=[];
   if(v.kostenkategorieVorschlag) hinweise.push('KI-Kategorie: '+v.kostenkategorieVorschlag);
   if(v.betragNetto!=null) hinweise.push('Netto: '+v.betragNetto);
@@ -53113,6 +53581,7 @@ function rechnZuordnungWechsel(){
   const show=(id,vis)=>{ const e=document.getElementById(id); if(e) e.style.display=vis?'block':'none'; };
   show('rObjWrap', true);
   show('rKostenartWrap', z==='nk');
+  show('rLeistungWrap', z==='nk' || z==='heizextern'); show('rLeistungInfo', z==='nk');
   show('rMieterWrap', z==='mieter');
   show('rReparaturWrap', z==='reparatur');
   const asWrap=document.getElementById('rAsWrap');
@@ -53122,9 +53591,10 @@ async function rechnObjWechsel(){
   const objId=document.getElementById('rObj')?.value;
   const kSel=document.getElementById('rKostenart');
   if(kSel){
-    const vorlage=objId?getNKAVorlage(objId):null;
+    const vorlage=objId?getNKAVorlage(objId):null, bisher=kSel.value;
     kSel.innerHTML='<option value="">– Kostenart wählen –</option>'+
       (vorlage?vorlage.kosten.map(k=>`<option value="${k.id}">${esc(k.name)}</option>`).join(''):'');
+    if(bisher && vorlage?.kosten.some(k=>k.id===bisher)) kSel.value=bisher;
   }
   const mSel=document.getElementById('rMieter');
   if(mSel){
@@ -53222,6 +53692,7 @@ async function rechnungSpeichern(id){
     kostenartId, kostenartName,
     mieterId, mieterName,
     reparaturId, reparaturTitel,
+    asPosition: zuordnung==='heizextern' ? (document.getElementById('rAsPos')?.value||null) : (bestehend?.asPosition||null),
     bezahlt: document.getElementById('rBezahlt').checked,
     notiz: document.getElementById('rNotiz').value.trim(),
     beleg: _rechnBeleg?.data||null,
@@ -53870,7 +54341,7 @@ function rechnTreffer(r, q, nameVon){
 const GS_ANZEIGE_JE_ART = 12;
 const GS_ARTNAMEN = { mieter:'Mieter', zaehler:'Zähler', lager:'Lagerartikel', aufgabe:'Aufgaben', mangel:'Mängel', reparatur:'Reparaturen',
   protokoll:'Protokolle', buchung:'Buchungen', objekt:'Objekte', rechnung:'Rechnungen', dokument:'Dokumente', termin:'Termine',
-  firma:'Branchenbuch', interessent:'Interessenten' };
+  firma:'Branchenbuch', interessent:'Interessenten', stellplatz:'Stellplätze' };
 let _gsErgebnisse = [], _gsLetzteQ = '';
 function gsAnzeigeListe(results){
   const zahl = {}, aus = [];
@@ -53918,23 +54389,6 @@ function gsZurueckZurSuche(){
   const q = _gsLetzteQ;
   openGlobalSearch();
   setTimeout(() => { const i = document.getElementById('globalSearchQ'); if(i){ i.value = q; runGlobalSearch(q); } }, 120);
-}
-async function gsRechnungenSuchen(q, myIds){
-  if(!istVerwalter()) return [];
-  const aus = [];
-  for(const r of await idbGetAll('rechnungen').catch(() => [])){
-    if(!r || r._deleted) continue;
-    if(!(istSystemAdmin() ? (!r.objektId || myIds.includes(r.objektId)) : myIds.includes(r.objektId))) continue;
-    const t = rechnTreffer(r, q);
-    if(!t) continue;
-    aus.push({ r, t });
-  }
-  aus.sort((a, b) => String(b.r.datum || '').localeCompare(String(a.r.datum || '')));
-  return aus.map(({ r, t }) => ({ type:'rechnung', icon:'ti-file-invoice', color:'var(--amber)',
-    label: (r.lieferant || 'Rechnung') + (r.rechnungsnr ? ' · ' + r.rechnungsnr : '') + (r.belegNr ? ' · ' + r.belegNr : ''),
-    sub: [t.position ? 'Position: ' + String(t.position).slice(0, 60) : '', fmtDate(r.datum), r.betrag != null ? fmtEur(r.betrag) : '',
-          r.objektId ? (zielName(r.objektId) || '') : ''].filter(Boolean).join(' · '),
-    action: "closeModal();modalRechnungDetail('" + escJs(r.id) + "')", id: r.id }));
 }
 const RECHN_GEWAEHR_VORLAUF_TAGE = 90;
 function rechnGewaehrInfo(r, heute){
