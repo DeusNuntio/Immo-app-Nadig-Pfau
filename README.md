@@ -27,6 +27,12 @@ die Daten liegen auf dem Gerät und werden über das eigene Cloud-Konto abgeglic
 Eine offene App fragt beim Zurückkehren und alle drei Minuten die Kennung der Abgleichdatei ab und lädt sie nur, wenn ein
 anderes Gerät etwas geändert hat (seit A594). Über Mobilfunk lädt sie große Dateien erst nach dem Antippen von „Neue Änderungen“.
 
+Ändern zwei Geräte dieselben Sammlungen (Wohnungsdaten eines Hauses, Finanzposten, regelmäßige Punkte, Textvorlagen,
+Gebäudedaten), gilt je Eintrag die spätere Änderung (seit A595). Vollen Schutz gibt es erst, wenn alle Geräte A595 oder neuer haben.
+
+Entwürfe der Nebenkostenabrechnung merken sich seit A598, aus welchen Rechnungen ein Betrag stammt. Speichert ein Gerät mit
+älterer Fassung denselben Entwurf, bleibt der Betrag erhalten, die Herkunft geht verloren.
+
 ## Datenschutz
 
 Diese Dateien sind öffentlich abrufbar. In den Quelltext und in diese Datei gehören keine
