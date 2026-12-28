@@ -332,7 +332,7 @@ const STORES_ALLE  = Object.keys(STORE_DEFS);
 const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);
 const DB_NAME='immo_v2', DB_VER=42;
-const APP_VERSION = '2026-12-28-A616';
+const APP_VERSION = '2026-12-28-A620';
 document.addEventListener('wheel', function(e){
   var a=document.activeElement;
   if(a && a.tagName==='INPUT' && a.type==='number' && a===e.target) a.blur();
@@ -2348,7 +2348,9 @@ async function heuteDranDaten(heute){
   });
   await teil('Kündigungsfristen', async () => {
     for(const x of await versorgerFristenFaellig(ids, heute + 'T12:00:00')) if(x.tage <= HD_FRIST_TAGE)
-      dazu(x.tage <= 1 ? 1 : 2, x.tage, 'ti-file-dollar', (x.v.anbieter || getSparte(x.v.sparte).label) + ' kündigen oder behalten', 'letzter Tag ' + hdInTagen(x.tage) + ' · ' + [getSparte(x.v.sparte).label, ort(x.v.objektId)].filter(Boolean).join(' · '), 'versorger', x.v.id);
+      dazu(x.tage <= 1 ? 1 : 2, x.tage, 'ti-file-dollar', (x.v.anbieter || getSparte(x.v.sparte).label) + (x.r.fristFehlt ? ': Vertrag endet' : ' kündigen oder behalten'), (x.r.fristFehlt ? 'Vertragsende ' + hdInTagen(x.tage) + ', Kündigungsfrist nicht eingetragen' : 'letzter Tag ' + hdInTagen(x.tage)) + ' · ' + [getSparte(x.v.sparte).label, ort(x.v.objektId)].filter(Boolean).join(' · '), 'versorger', x.v.id);
+    for(const x of await versorgerOffene(ids, heute + 'T12:00:00')) for(const p of x.punkte) if(p.tage !== null && p.tage >= 0 && p.tage <= HD_FRIST_TAGE)
+      dazu(p.tage <= 1 ? 1 : 2, p.tage, 'ti-file-dollar', p.titel + ': ' + (x.v.anbieter || getSparte(x.v.sparte).label), (p.art === 'preis' ? 'kündigen möglich, letzter Tag ' : p.art === 'endet' ? 'kein Folgevertrag, Ende ' : '') + hdInTagen(p.tage) + ' · ' + [getSparte(x.v.sparte).label, ort(x.v.objektId)].filter(Boolean).join(' · '), 'versorger', x.v.id);
   });
   await teil('NK-Abrechnung', async () => {
     for(const f of await nkaFristen(heute)) if(nkaFristOffen(f) && nkaFristInHeute(f))
@@ -3671,8 +3673,8 @@ async function modalInteressentNeu(objektId, id){
     <div class="f"><label for="iAdresse">Aktuelle Anschrift</label>
       <input type="text" id="iAdresse" value="${esc(k.adresse||'')}" placeholder="Straße, PLZ Ort"></div>
     <div class="f-row">
-      <div class="f"><label for="iGeb">Geburtsdatum</label><input type="date" id="iGeb" value="${k.geburtsdatum||''}"></div>
-      <div class="f"><label for="iPers">Einziehende Personen</label><input type="number" inputmode="decimal" id="iPers" value="${k.personen||''}" min="1" max="20"></div>
+      <div class="f"><label for="iGeb">Geburtsdatum</label><input type="date" id="iGeb" value="${escAttr(k.geburtsdatum||'')}"></div>
+      <div class="f"><label for="iPers">Einziehende Personen</label><input type="number" inputmode="decimal" id="iPers" value="${escAttr(k.personen||'')}" min="1" max="20"></div>
     </div>
 
     <div class="f-section-title"><i class="ti ti-briefcase"></i> Wirtschaftliches (Selbstauskunft)</div>
@@ -3682,7 +3684,7 @@ async function modalInteressentNeu(objektId, id){
     </div>
     <div class="f-row">
       <div class="f"><label for="iBesSeit">Beschäftigung seit</label><input type="text" id="iBesSeit" value="${esc(k.beschaeftigtSeit||'')}" placeholder="z. B. 2021"></div>
-      <div class="f"><label for="iEink">Netto-Haushaltseinkommen (€/Monat)</label><input type="number" inputmode="decimal" id="iEink" value="${k.einkommen||''}" step="0.01"></div>
+      <div class="f"><label for="iEink">Netto-Haushaltseinkommen (€/Monat)</label><input type="number" inputmode="decimal" id="iEink" value="${escAttr(k.einkommen||'')}" step="0.01"></div>
     </div>
     <div class="f"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
       <input type="checkbox" id="iLeistung" ${k.sozialleistung?'checked':''} style="width:16px;height:16px">
@@ -3690,7 +3692,7 @@ async function modalInteressentNeu(objektId, id){
 
     <div class="f-section-title"><i class="ti ti-info-circle"></i> Weiteres</div>
     <div class="f-row">
-      <div class="f"><label>Gewünschter Mietbeginn</label><input type="date" id="iBeginn" value="${k.mietbeginnISO||''}"></div>
+      <div class="f"><label>Gewünschter Mietbeginn</label><input type="date" id="iBeginn" value="${escAttr(k.mietbeginnISO||'')}"></div>
       <div class="f"><label for="iStatus">Status</label>
         <select id="iStatus">
           ${INTERESSENT_STATUS.filter(x=>x.val!=='uebernommen').map(x=>`<option value="${x.val}" ${(k.status||'neu')===x.val?'selected':''}>${x.label}</option>`).join('')}
@@ -4436,8 +4438,8 @@ async function modalZaehlerstandEdit(id, zaehlerId){
   const einheit = z?.einheit || st.einheit || '';
   const datumISO = st.datumISO || (st.datum && st.datum.includes('.') ? st.datum.split('.').reverse().join('-') : today());
   showModal(`
-    <div class="m-title"><i class="ti ti-pencil"></i> Ablesung bearbeiten – ${z?.name||''}</div>
-    <div class="f"><label for="zseWert">Zählerstand (${einheit}) *</label>
+    <div class="m-title"><i class="ti ti-pencil"></i> Ablesung bearbeiten – ${esc(z?.name||'')}</div>
+    <div class="f"><label for="zseWert">Zählerstand (${esc(einheit)}) *</label>
       <input type="number" id="zseWert" step="0.001" inputmode="decimal" value="${st.wert!=null?st.wert:''}"></div>
     <div class="f"><label for="zseDatum">Ablesedatum</label>
       <input type="date" id="zseDatum" value="${datumISO}"></div>
@@ -4791,7 +4793,7 @@ function versorgerFristen(v, heute){
   const h = heute ? new Date(heute) : new Date(); h.setHours(0,0,0,0);
   const f = versorgerFrist(v);
   const r = { frist:f, fristText:versorgerFristText(f), ende:null, verlaengert:0, stichtag:null, erinnerung:null,
-              jederzeit:false, art:(v && v.vertragsart) || 'sonder' };
+              jederzeit:false, beendet:false, fristFehlt:false, art:(v && v.vertragsart) || 'sonder' };
   if(!v || !v.vertragsende){
     r.jederzeit = (r.art === 'grund' || r.art === 'unbefristet') && f.wert > 0;
     return r;
@@ -4800,10 +4802,13 @@ function versorgerFristen(v, heute){
   if(isNaN(ende)) return r;
   const verl = parseInt(v.verlaengerungMonate, 10) || 0;
   let stich = versorgerFristAbziehen(ende, f);
+  const start = ende, amMonatsende = new Date(ende.getFullYear(), ende.getMonth(), ende.getDate() + 1).getDate() === 1;
   for(let i = 0; verl > 0 && stich < h && i < 120; i++){
-    ende = monateAbziehen(ende, -verl); stich = versorgerFristAbziehen(ende, f); r.verlaengert++;
+    r.verlaengert++; ende = monateAbziehen(start, -verl * r.verlaengert);
+    if(amMonatsende) ende = new Date(ende.getFullYear(), ende.getMonth() + 1, 0);
+    stich = versorgerFristAbziehen(ende, f);
   }
-  r.ende = ende; r.stichtag = stich;
+  r.ende = ende; r.stichtag = stich; r.beendet = ende < h && !(verl > 0); r.fristFehlt = !f.wert && !r.beendet;
   const vorlauf = String(v.erinnerungTage ?? '').trim();
   if(vorlauf !== '' && parseInt(vorlauf, 10) >= 0){
     const e = new Date(stich); e.setDate(e.getDate() - parseInt(vorlauf, 10)); r.erinnerung = e;
@@ -4816,7 +4821,8 @@ function versorgerFristInfoHTML(v, heute){
   const r = versorgerFristen(v, heute);
   const h = heute ? new Date(heute) : new Date(); h.setHours(0,0,0,0);
   if(r.jederzeit) return `<div style="font-size:12px;margin-top:4px;color:var(--ink-60)"><i class="ti ti-calendar-due"></i> Jederzeit kündbar, Frist ${esc(r.fristText)}${r.art === 'grund' ? ' (Grundversorgung)' : ''}</div>`;
-  if(!r.stichtag) return '';
+  const fehlt = versorgerFehlt(v, r);
+  if(!r.stichtag || r.fristFehlt) return fehlt || r.ende ? '<div style="font-size:12px;margin-top:4px;color:' + (fehlt ? 'var(--amber)' : 'var(--ink-60)') + '"><i class="ti ti-calendar-due"></i> ' + (r.ende ? 'Vertragsende ' + r.ende.toLocaleDateString('de-DE') + (fehlt ? ', ' : '') : '') + esc(fehlt) + '</div>' : '';
   const tageBis = Math.round((r.stichtag - h) / 86400000);
   const warn = tageBis <= VERSORGER_HINWEIS_TAGE && tageBis >= 0;
   const ueber = tageBis < 0;
@@ -4836,20 +4842,133 @@ async function versorgerFristenFaellig(objektIds, heute){
     .filter(x => x.tage >= 0 && x.tage <= VERSORGER_HINWEIS_TAGE)
     .sort((a, b) => a.tage - b.tage);
 }
+const VERSORGER_WECHSELBAR = ['strom', 'gas', 'heizung', 'internet'], VERSORGER_AUS_TAGE = 365;
+let _voGesehen = new Set();
+function versorgerFehlt(v, r){
+  if(r.jederzeit || r.beendet || !VERSORGER_WECHSELBAR.includes(v.sparte)) return '';
+  if(!r.ende && r.art === 'sonder') return r.frist.wert ? 'Laufzeit nicht eingetragen' : 'Laufzeit und Kündigungsfrist nicht eingetragen';
+  return r.frist.wert ? '' : 'Kündigungsfrist nicht eingetragen';
+}
+function versorgerNachfolger(v, r, alle, heute){
+  const passt = (a, b) => !a || !b || String(a) === String(b), ende = ymd(r.ende), spaetestens = ymd(new Date(r.ende.getFullYear(), r.ende.getMonth(), r.ende.getDate() + 31));
+  return alle.find(x => { if(x.id === v.id || x.objektId !== v.objektId || x.sparte !== v.sparte || String(x.weNr || '') !== String(v.weNr || '')) return false;
+    if(!passt(x.marktlokation, v.marktlokation) || !passt(x.zaehlerId, v.zaehlerId) || !passt(x.zaehlernummerVertrag, v.zaehlernummerVertrag)) return false;
+    const y = versorgerFristen(x, heute); return !y.beendet && (!y.ende || ymd(y.ende) > ende) && (!x.vertragsbeginn || String(x.vertragsbeginn).slice(0, 10) <= spaetestens); });
+}
+function versorgerPunkte(v, alle, heute){
+  const h = heute ? new Date(heute) : new Date(); h.setHours(0, 0, 0, 0);
+  const r = versorgerFristen(v, h), l = [], tag = iso => new Date(iso + 'T00:00:00'), bis = d => Math.round((d - h) / 86400000);
+  if(!VERSORGER_WECHSELBAR.includes(v.sparte)) return { r, l };
+  const dazu = (art, d, titel, text) => l.push({ art, datum:d ? ymd(d) : '', tage:d ? bis(d) : null, titel, text });
+  const fest = r.ende && !(parseInt(v.verlaengerungMonate, 10) > 0);
+  if(r.beendet){ if(!versorgerNachfolger(v, r, alle, h)) dazu('beendet', r.ende, 'Vertrag beendet', 'Vertrag endete am ' + datumDe(ymd(r.ende)) + ', kein Folgevertrag eingetragen'); return { r, l }; }
+  if(fest && r.stichtag < h && bis(r.ende) <= VERSORGER_HINWEIS_TAGE && !versorgerNachfolger(v, r, alle, h))
+    dazu('endet', r.ende, 'Vertrag endet', 'Vertrag endet am ' + datumDe(ymd(r.ende)) + ', kein Folgevertrag eingetragen');
+  const g = String(v.preisgarantieBis || '').slice(0, 10);
+  if(/^\d{4}-\d{2}-\d{2}$/.test(g) && bis(tag(g)) <= VERSORGER_HINWEIS_TAGE && !(fest && ymd(r.ende) <= g) && !versorgerVerlauf(v).some(x => x.ab && x.ab > g))
+    dazu('garantie', tag(g), 'Preisgarantie endet', bis(tag(g)) < 0 ? 'Preisgarantie ist am ' + datumDe(g) + ' ausgelaufen, neuer Preis nicht eingetragen' : 'Preisgarantie endet am ' + datumDe(g) + ', neuer Preis nicht eingetragen');
+  const a = versorgerAktuell(v), k = a.st.kuenftig, teurer = (neu, alt) => versorgerZahl(neu) !== null && alt !== null && versorgerZahl(neu) - alt > 0.0004;
+  if(k && r.art !== 'grund' && ['strom', 'gas'].includes(v.sparte) && (teurer(k.arbeitspreis, a.ap) || teurer(k.grundpreis, a.gp)) && !(fest && ymd(r.ende) < k.ab)){
+    const d = tag(k.ab); d.setDate(d.getDate() - 1);
+    if(bis(d) <= VERSORGER_HINWEIS_TAGE) dazu('preis', d, 'Preiserhöhung', 'Preiserhöhung ab ' + datumDe(k.ab) + '. Kündigung ohne Frist in der Regel möglich, sie muss bis ' + datumDe(ymd(d)) + ' beim Versorger sein (§ 41 Abs. 5 EnWG)');
+  }
+  const fehlt = versorgerFehlt(v, r); if(fehlt) dazu('laufzeit', null, 'Angaben fehlen', fehlt);
+  return { r, l };
+}
+function versorgerHinweisSchluessel(p){ return p.art + (p.datum ? ':' + p.datum : ''); }
+async function versorgerOffene(objektIds, heute, mitAus){
+  const alle = await idbGetAll('versorger').catch(() => []), ab = ymd(new Date(Date.now() - VERSORGER_AUS_TAGE * 86400000));
+  return alle.filter(v => v && (!objektIds || objektIds.includes(v.objektId))).map(v => { const { r, l } = versorgerPunkte(v, alle, heute);
+      const aus = l.filter(p => String((v.hinweisAus || {})[versorgerHinweisSchluessel(p)] || '') > ab);
+      return { v, r, punkte:mitAus ? aus : l.filter(p => !aus.includes(p)), abschlag:versorgerAktuell(v).abschlag || 0 }; })
+    .filter(x => x.punkte.length)
+    .sort((x, y) => (x.punkte[0].datum || '9').localeCompare(y.punkte[0].datum || '9') || y.abschlag - x.abschlag);
+}
+async function versorgerMeine(){ return (await getMyObjekte()).filter(o => darfObjekt(o.id)).map(o => o.id); }
+function versorgerZeileText(v, abschlag){ return [getSparte(v.sparte).label, getObj(v.objektId)?.name, v.weNr ? 'WE ' + v.weNr : '', abschlag ? fmtEur(abschlag) + ' im Monat' : ''].filter(Boolean).join(' · '); }
+async function modalVersorgerOffen(){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const ids = await versorgerMeine(), l = await versorgerOffene(ids), aus = (await versorgerOffene(ids, null, true)).length;
+  _voGesehen = new Set();
+  showModal('<div class="m-title"><i class="ti ti-file-dollar"></i> Versorgerverträge prüfen (' + l.length + ')</div>'
+    + '<p class="xk-hinweis">Vertragsdauer, nächster Kündigungstermin und Kündigungsfrist stehen auf jeder Strom- und Gasrechnung (§ 40 Abs. 2 Nr. 3 und 4 EnWG).</p>'
+    + (l.length ? l.map(({ v, punkte, abschlag }) => '<div style="padding:10px 0;border-top:1px solid var(--ink-10)"><button type="button" class="fin-name" style="font-size:13px;overflow-wrap:anywhere;min-height:32px" data-action-click="zeigeVersorgerDetail" data-arg="' + escAttr(v.id) + '">' + esc(v.anbieter || getSparte(v.sparte).label) + '</button>'
+        + '<div style="font-size:12px;color:var(--ink-60)">' + esc(versorgerZeileText(v, abschlag)) + '</div>'
+        + punkte.map(p => '<div style="font-size:12px;color:var(--amber);line-height:1.45;margin-top:2px">' + esc(p.text) + '</div>').join('')
+        + '<div style="display:flex;gap:6px;margin-top:6px"><button type="button" class="btn btn-sm btn-copper" style="flex:1;min-height:36px;justify-content:center" data-action-click="modalVersorgerLaufzeit" data-arg="' + escAttr(v.id) + '"><i class="ti ti-pencil"></i> Eintragen</button>'
+        + '<button type="button" class="btn btn-sm" style="flex:1;min-height:36px;justify-content:center" data-action-click="versorgerHinweisAus" data-arg="' + escAttr(v.id) + '"><i class="ti ti-eye-off"></i> Ausblenden</button></div></div>').join('')
+      : '<div class="empty"><i class="ti ti-check"></i><p>Alle Angaben vollständig.</p></div>')
+    + (aus ? '<div style="font-size:12px;color:var(--ink-60);border-top:1px solid var(--ink-10);padding:10px 0">' + aus + ' ausgeblendet <button type="button" class="btn btn-sm" style="min-height:34px" data-action-click="versorgerHinweiseZeigen">wieder zeigen</button></div>' : '')
+    + '<button type="button" class="btn btn-full" style="margin-top:8px" data-action-click="closeModal">Schließen</button>');
+}
+async function versorgerHinweisAus(id){
+  if(!istVerwalter()) return;
+  const alle = await idbGetAll('versorger'), v = alle.find(x => x.id === id); if(!v || !darfObjekt(v.objektId)) return;
+  const n = Object.assign({}, v, { hinweisAus:Object.assign({}, v.hinweisAus), updatedAt:nowIso() });
+  for(const p of versorgerPunkte(v, alle).l) n.hinweisAus[versorgerHinweisSchluessel(p)] = today();
+  await idbPut('versorger', n); syncSoon(); toast('Wird ein Jahr lang nicht gemeldet'); await modalVersorgerOffen(); if(curPage === 'dash') await renderDash();
+}
+async function versorgerHinweiseZeigen(){
+  if(!istVerwalter()) return;
+  for(const { v } of await versorgerOffene(await versorgerMeine(), null, true)){ const n = Object.assign({}, v, { hinweisAus:{}, updatedAt:nowIso() }); await idbPut('versorger', n); }
+  syncSoon(); await modalVersorgerOffen(); if(curPage === 'dash') await renderDash();
+}
+async function versorgerNaechste(id){ return (await versorgerOffene(await versorgerMeine())).filter(x => x.v.id !== id && !_voGesehen.has(x.v.id) && x.punkte.some(p => p.art === 'laufzeit')); }
+async function modalVersorgerLaufzeit(id){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const v = await idbGet('versorger', id); if(!v || !darfObjekt(v.objektId)) return;
+  const f = versorgerFrist(v), offen = (await versorgerNaechste(id)).length, opt = (l, w) => l.map(([x, t]) => '<option value="' + x + '"' + (String(x) === String(w) ? ' selected' : '') + '>' + t + '</option>').join('');
+  showModal('<div class="m-title"><i class="ti ti-calendar-due"></i> Laufzeit und Kündigung</div>'
+    + '<p class="xk-hinweis" style="overflow-wrap:anywhere"><b>' + esc(v.anbieter || '') + '</b><br>' + esc(versorgerZeileText(v, versorgerAktuell(v).abschlag)) + '</p>'
+    + '<div class="f"><label for="vArt">Vertragsart</label><select id="vArt" data-action-change="versorgerArtGewaehlt">' + opt(VERSORGER_VERTRAGSART.map(a => [a.val, a.label]), v.vertragsart || 'sonder') + '</select></div>'
+    + '<div class="f"><label for="vEnde">Vertragsende</label><input type="date" id="vEnde" value="' + escAttr(v.vertragsende || '') + '"><div class="ab-klein">Bei Grundversorgung und unbefristeten Verträgen leer lassen.</div></div>'
+    + '<div class="f"><label for="vKuendFrist">Kündigungsfrist</label><div style="display:flex;gap:6px"><input type="number" inputmode="numeric" id="vKuendFrist" min="0" step="1" value="' + (f.wert || '') + '" placeholder="z. B. 1" style="flex:1;min-width:0">'
+    + '<select id="vKuendEinheit" aria-label="Einheit" style="flex:1;min-width:0">' + opt(VERSORGER_FRIST_EINHEIT.map(x => [x.val, x.label]), f.einheit) + '</select></div></div>'
+    + '<div class="f"><label for="vVerl">Verlängert sich stillschweigend um</label><select id="vVerl">' + opt([0, 1, 3, 6, 12, 24].map(m => [m, m ? m + (m === 1 ? ' Monat' : ' Monate') : 'keine Verlängerung']), parseInt(v.verlaengerungMonate, 10) || 0) + '</select></div>'
+    + '<div class="f"><label for="vPreisgarantie">Preisgarantie bis</label><input type="date" id="vPreisgarantie" value="' + escAttr(v.preisgarantieBis || '') + '"></div>'
+    + (offen ? '<button type="button" class="btn btn-copper btn-full" data-action-click="versorgerLaufzeitSpeichern" data-arg="' + escAttr(id) + '" data-arg2="1"><i class="ti ti-arrow-right"></i> Speichern und nächster (noch ' + offen + ')</button>' : '')
+    + '<button type="button" class="btn btn-full' + (offen ? '' : ' btn-copper') + '" style="margin-top:8px" data-action-click="versorgerLaufzeitSpeichern" data-arg="' + escAttr(id) + '"><i class="ti ti-check"></i> Speichern</button>'
+    + '<div class="f-row" style="margin-top:8px"><button type="button" class="btn btn-full" data-action-click="modalVersorger" data-arg="' + escAttr(v.objektId) + '" data-arg2="' + escAttr(id) + '">Alle Angaben</button>'
+    + '<button type="button" class="btn btn-full" data-action-click="modalVersorgerOffen">Zur Liste</button></div>');
+}
+async function versorgerLaufzeitSpeichern(id, weiter){
+  if(!istVerwalter()) return;
+  const w = k => (document.getElementById(k) || {}).value || '', art = w('vArt') || 'sonder', ende = w('vEnde'), wert = parseInt(w('vKuendFrist'), 10) || '', einheit = w('vKuendEinheit') || 'monate';
+  if(art === 'sonder' && !ende){ toast('Bitte das Vertragsende eintragen. Läuft der Vertrag ohne Enddatum, bei Vertragsart „Unbefristet“ wählen.', 6000); return; }
+  if(art !== 'sonder' && !wert){ toast('Bitte die Kündigungsfrist eintragen.', 5000); return; }
+  const v = await idbGet('versorger', id); if(!v || !darfObjekt(v.objektId)) return;
+  if(ende && v.vertragsbeginn && ende < String(v.vertragsbeginn).slice(0, 10)){ toast('Das Vertragsende liegt vor dem Vertragsbeginn (' + datumDe(v.vertragsbeginn) + ').', 6000); return; }
+  Object.assign(v, { vertragsart:art, vertragsende:ende, kuendigungsfristWert:wert, kuendigungsfristEinheit:einheit, kuendigungsfristMonate:einheit === 'monate' ? wert : '',
+    verlaengerungMonate:parseInt(w('vVerl'), 10) || 0, preisgarantieBis:w('vPreisgarantie'), updatedAt:nowIso() });
+  try{ await syncVersorgerErinnerung(v); }catch(e){ console.warn('Vertragslaufzeit:', e); toast('Konnte nicht gespeichert werden. Bitte noch einmal versuchen.', 6000); return; }
+  syncSoon(); toast('Gespeichert ✓'); _voGesehen.add(id);
+  const naechster = weiter ? (await versorgerNaechste(id))[0] : null;
+  if(naechster) await modalVersorgerLaufzeit(naechster.v.id);
+  else if((await versorgerOffene(await versorgerMeine())).length) await modalVersorgerOffen(); else closeModal();
+  if(curPage === 'dash') await renderDash(); else if(curPage === 'objekt') await versorgerTabNeuZeichnen();
+}
+registerActions({ modalVersorgerOffen, versorgerHinweisAus, versorgerHinweiseZeigen, modalVersorgerLaufzeit, versorgerLaufzeitSpeichern });
 async function versorgerKarteHTML(objektIds){
-  const f = await versorgerFristenFaellig(objektIds);
-  if(!f.length) return '';
+  const f = await versorgerFristenFaellig(objektIds), offen = await versorgerOffene(objektIds);
+  if(!f.length && !offen.length) return '';
+  const termin = offen.flatMap(x => x.punkte.filter(p => p.art !== 'laufzeit').map(p => ({ x, p }))), ohne = offen.filter(x => x.punkte.some(p => p.art === 'laufzeit')), summe = ohne.reduce((s, x) => s + x.abschlag, 0);
   return `<details class="card dash-klapp" data-klapp="versorger" ${dashKlappOffen('versorger')} id="versorgerFristKarte" style="margin-bottom:10px;border-left:4px solid var(--amber)">
     <summary class="card-hdr" style="gap:8px">
       <i class="ti ti-file-dollar" style="font-size:18px;color:var(--amber)"></i>
-      <b style="font-size:13px;flex:1;min-width:0">Versorgerverträge: Kündigung bald fällig (${f.length})</b><i class="ti ti-chevron-down"></i></summary>
+      <b style="font-size:13px;flex:1;min-width:0">${f.length ? `Versorgerverträge: Kündigung bald fällig (${f.length})` : 'Versorgerverträge prüfen'}</b><i class="ti ti-chevron-down"></i></summary>
     <div style="text-align:right;margin:-2px 0 4px"><button class="btn btn-sm" data-action-click="modalVersorgerUebersicht"><i class="ti ti-list-details"></i> Alle</button></div>`
     + f.slice(0, 5).map(x => { const sp = getSparte(x.v.sparte);
       return `<div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:5px 0;border-top:1px solid var(--ink-10);cursor:pointer" data-action-click="zeigeVersorgerDetail" data-arg="${escAttr(x.v.id)}">
         <div style="flex:1;min-width:0"><div style="font-weight:600">${esc(x.v.anbieter || sp.label)} · ${esc(sp.label)}</div>
-        <div style="color:var(--ink-40)">${esc(getObj(x.v.objektId)?.name || '')} · kündigen bis ${x.r.stichtag.toLocaleDateString('de-DE')} (${x.tage === 0 ? 'heute' : 'in ' + x.tage + (x.tage === 1 ? ' Tag' : ' Tagen')})</div></div>
+        <div style="color:var(--ink-40)">${esc(getObj(x.v.objektId)?.name || '')} · ${x.r.fristFehlt ? 'Vertragsende' : 'kündigen bis'} ${x.r.stichtag.toLocaleDateString('de-DE')} (${x.tage === 0 ? 'heute' : 'in ' + x.tage + (x.tage === 1 ? ' Tag' : ' Tagen')})${x.r.fristFehlt ? ', Kündigungsfrist nicht eingetragen' : ''}</div></div>
         <i class="ti ti-chevron-right" style="color:var(--ink-40)"></i></div>`; }).join('')
     + (f.length > 5 ? `<div style="font-size:12px;color:var(--ink-40);padding-top:4px">+${f.length - 5} weitere</div>` : '')
+    + termin.slice(0, 5).map(({ x, p }) => `<div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:5px 0;border-top:1px solid var(--ink-10);cursor:pointer" data-action-click="${p.art === 'preis' ? 'zeigeVersorgerDetail' : 'modalVersorgerLaufzeit'}" data-arg="${escAttr(x.v.id)}">
+        <div style="flex:1;min-width:0"><div style="font-weight:600">${esc(x.v.anbieter || getSparte(x.v.sparte).label)} · ${esc(getSparte(x.v.sparte).label)}</div>
+        <div style="color:var(--ink-60)">${esc(getObj(x.v.objektId)?.name || '')} · ${esc(p.text)}</div></div><i class="ti ti-chevron-right" style="color:var(--ink-40)"></i></div>`).join('')
+    + (termin.length > 5 ? `<div style="font-size:12px;color:var(--ink-40);padding-top:4px">+${termin.length - 5} weitere</div>` : '')
+    + (offen.length ? `<div style="border-top:1px solid var(--ink-10);padding:8px 0 2px;font-size:12px;line-height:1.45">${ohne.length ? `<b>${ohne.length} ${ohne.length === 1 ? 'Vertrag' : 'Verträge'}</b> ohne Laufzeit oder Kündigungsfrist${summe ? ', zusammen ' + fmtEur(summe) + ' im Monat' : ''}. Die App kann hier an keine Kündigung erinnern.` : ''}
+        <button type="button" class="btn btn-sm btn-copper" style="width:100%;margin-top:6px;min-height:36px;justify-content:center" data-action-click="modalVersorgerOffen"><i class="ti ti-pencil"></i> ${ohne.length ? 'Angaben eintragen' : 'Verträge prüfen'}</button></div>` : '')
     + `</details>`;
 }
 async function versorgerErinnerungenNachziehen(){
@@ -5209,7 +5328,7 @@ async function renderObjVersorger(el){
       ${fristInfo}
       ${(()=>{ const t = versorgerLieferstelleText(v, v.zaehlerId ? zMap[v.zaehlerId] : null); return t ? `<div style="font-size:12px;color:var(--ink-60);margin-top:4px"><i class="ti ti-map-pin"></i> ${esc(t)}</div>` : ''; })()}
       ${versorgerPreiseHTML(v)}   <!-- A473 -->
-      ${v.zaehlerId&&zMap[v.zaehlerId]?`<div style="font-size:12px;color:var(--copper);margin-top:4px"><i class="ti ti-link"></i> Zähler: <strong>${zMap[v.zaehlerId].name}</strong>${zMap[v.zaehlerId].zaehlernummer?' · Nr. '+zMap[v.zaehlerId].zaehlernummer:''}</div>`:''}
+      ${v.zaehlerId&&zMap[v.zaehlerId]?`<div style="font-size:12px;color:var(--copper);margin-top:4px"><i class="ti ti-link"></i> Zähler: <strong>${esc(zMap[v.zaehlerId].name||'')}</strong>${zMap[v.zaehlerId].zaehlernummer?' · Nr. '+esc(zMap[v.zaehlerId].zaehlernummer):''}</div>`:''}
       <div style="display:flex;gap:6px;margin-top:8px">
         <button class="btn btn-sm" style="flex:1" data-action-click="modalVersorgerVerlauf" data-arg="${escAttr(v.id)}"><i class="ti ti-chart-line"></i> Verlauf (${versorgerVerlauf(v).length})</button>
         <button class="btn btn-sm" style="flex:1" data-action-click="zeigeVersorgerDetail" data-arg="${escAttr(String(v.id))}"><i class="ti ti-eye"></i> Details & Zugangsdaten</button>
@@ -5249,8 +5368,8 @@ async function modalVersorger(objektId, versorgerId){
       <div class="f"><label for="vMelo">Messlokations-ID (MeLo)</label><input type="text" id="vMelo" value="${escAttr(v.messlokation||'')}" placeholder="DE…"></div>
     </div>
     <div class="f-row">
-      <div class="f"><label for="vBeginn">Vertragsbeginn</label><input type="date" id="vBeginn" value="${v.vertragsbeginn||''}"></div>
-      <div class="f"><label for="vEnde">Vertragsende</label><input type="date" id="vEnde" value="${v.vertragsende||''}"></div>
+      <div class="f"><label for="vBeginn">Vertragsbeginn</label><input type="date" id="vBeginn" value="${escAttr(v.vertragsbeginn||'')}"></div>
+      <div class="f"><label for="vEnde">Vertragsende</label><input type="date" id="vEnde" value="${escAttr(v.vertragsende||'')}"></div>
     </div>
     <div class="f-row">
       <div class="f"><label for="vArt">Vertragsart</label><select id="vArt" data-action-change="versorgerArtGewaehlt">${VERSORGER_VERTRAGSART.map(a=>`<option value="${a.val}" ${(v.vertragsart||'sonder')===a.val?'selected':''}>${a.label}</option>`).join('')}</select></div>
@@ -5258,7 +5377,7 @@ async function modalVersorger(objektId, versorgerId){
     </div>
     <div class="f-row">
       <div class="f"><label for="vKuendFrist">Kündigungsfrist</label>
-        <div style="display:flex;gap:6px"><input type="number" inputmode="numeric" id="vKuendFrist" min="0" step="1" value="${_vf.wert||''}" placeholder="z. B. 1" style="flex:1;min-width:0">
+        <div style="display:flex;gap:6px"><input type="number" inputmode="numeric" id="vKuendFrist" min="0" step="1" value="${escAttr(_vf.wert||'')}" placeholder="z. B. 1" style="flex:1;min-width:0">
         <select id="vKuendEinheit" style="flex:1;min-width:0">${VERSORGER_FRIST_EINHEIT.map(x=>`<option value="${x.val}" ${_vf.einheit===x.val?'selected':''}>${x.label}</option>`).join('')}</select></div></div>
       <div class="f"><label for="vErinnTage">Erinnerung … Tage vorher</label><input type="number" inputmode="numeric" id="vErinnTage" min="0" step="1" value="${escAttr(String(v.erinnerungTage??''))}" placeholder="leer = 1 Monat"></div>
     </div>
@@ -5270,8 +5389,8 @@ async function modalVersorger(objektId, versorgerId){
       <select id="vZaehler">${zOpts}</select>
       ${objZaehler.length?'':'<div style="font-size:11px;color:var(--ink-40);margin-top:4px">Noch keine Zähler in diesem Objekt erfasst – erst unter „Zähler" anlegen.</div>'}</div>
     <div class="f-row">
-      <div class="f"><label for="vGrundpreis">Grundpreis (€/Monat)</label><input type="number" inputmode="decimal" id="vGrundpreis" step="0.01" value="${v.grundpreis||''}"></div>
-      <div class="f"><label for="vArbeitspreis">Arbeitspreis (ct/Einheit)</label><input type="number" inputmode="decimal" id="vArbeitspreis" step="0.001" value="${v.arbeitspreis||''}"></div>
+      <div class="f"><label for="vGrundpreis">Grundpreis (€/Monat)</label><input type="number" inputmode="decimal" id="vGrundpreis" step="0.01" value="${escAttr(v.grundpreis||'')}"></div>
+      <div class="f"><label for="vArbeitspreis">Arbeitspreis (ct/Einheit)</label><input type="number" inputmode="decimal" id="vArbeitspreis" step="0.001" value="${escAttr(v.arbeitspreis||'')}"></div>
     </div>
     <div class="f-row">
       <div class="f"><label for="vAbschlag">Abschlag (€/Monat)</label><input type="number" inputmode="decimal" id="vAbschlag" step="0.01" value="${escAttr(String(v.abschlag||''))}"></div>
@@ -5279,9 +5398,9 @@ async function modalVersorger(objektId, versorgerId){
     </div>
     <div style="font-size:11px;color:var(--ink-40);margin:-4px 0 8px"><i class="ti ti-chart-line"></i> Geänderte Preise kommen mit diesem Datum in den Verlauf. Jahresverbrauch und ältere Preise: Knopf „Verlauf“ an der Karte.</div>
     <div class="f-section-title"><i class="ti ti-lock"></i> Zugangsdaten (nur Admin, verschlüsselt)</div>
-    <div class="f"><label for="vWebsite">Website / Kundenportal</label><input type="url" id="vWebsite" value="${v.website||''}" placeholder="https://..."></div>
+    <div class="f"><label for="vWebsite">Website / Kundenportal</label><input type="url" id="vWebsite" value="${escAttr(v.website||'')}" placeholder="https://..."></div>
     <div class="f-row">
-      <div class="f"><label for="vLogin">Benutzername / Kundennr.</label><input type="text" id="vLogin" value="${v.login||''}"></div>
+      <div class="f"><label for="vLogin">Benutzername / Kundennr.</label><input type="text" id="vLogin" value="${escAttr(v.login||'')}"></div>
       <div class="f"><label>Passwort</label>${pwHinweis}
       <div style="display:flex;gap:6px;align-items:center">
         <input type="password" id="vPasswort" value="" placeholder="${v.passwortEnc?'•••••• (gespeichert)':''}" style="flex:1">
@@ -5398,7 +5517,8 @@ async function saveVersorgerFortsetzen(formData){
     jahresverbrauch: alt?.jahresverbrauch??'', jahresverbrauchVon: alt?.jahresverbrauchVon||'', jahresverbrauchBis: alt?.jahresverbrauchBis||'',
     quelle: alt?.quelle, claudeEingang: alt?.claudeEingang, ersteller: alt?.ersteller, bearbeitetAm: alt?.bearbeitetAm, bearbeitetVon: alt?.bearbeitetVon,
   };
-  for(const k of ['quelle','claudeEingang','ersteller','bearbeitetAm','bearbeitetVon']) if(v[k] === undefined) delete v[k];
+  v.hinweisAus = alt?.hinweisAus;
+  for(const k of ['quelle','claudeEingang','ersteller','bearbeitetAm','bearbeitetVon','hinweisAus']) if(v[k] === undefined) delete v[k];
   if(alt) maskeAngleichen('versorger', v, alt);
   versorgerPreiseInVerlauf(v, alt, fd.preisAb);
   await idbPut('versorger', v, {maske:true});
@@ -5427,8 +5547,9 @@ async function syncVersorgerErinnerung(v){
     mieterId:null, mieterName:'',
     notiz: `Vertrag ${v.anbieter} (${sp.label}) läuft am ${r.ende.toLocaleDateString('de-DE')} aus`+
            `${r.verlaengert?' (stillschweigend verlängert)':''}. `+
+           (r.fristFehlt ? 'Kündigungsfrist nicht eingetragen, bitte in Vertrag oder Rechnung nachsehen. ' :
            `Kündigung spätestens bis ${r.stichtag.toLocaleDateString('de-DE')}`+
-           `${r.fristText?` (Frist ${r.fristText})`:''}. `+
+           `${r.fristText?` (Frist ${r.fristText})`:''}. `)+
            `${v.vertragsnummer?'Vertragsnr.: '+v.vertragsnummer:''}`,
     zugewiesen:'', status:'offen',
     erstellt: now(), ersteller: CU?.name||'', autoVersorger:true,
@@ -5457,7 +5578,7 @@ async function zeigeVersorgerDetail(versorgerId){
   const zaehlerTxt = zaehlerObj ? (zaehlerObj.name + (zaehlerObj.zaehlernummer?' · Nr. '+zaehlerObj.zaehlernummer:'')) : '';
   const zeile=(label,val,opts={})=> val ? `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--ink-10);font-size:13px">
       <span style="color:var(--ink-40)">${label}</span>
-      <span style="font-weight:600;text-align:right;${opts.mono?'font-family:monospace':''}">${opts.link?`<a href="${val}" target="_blank" rel="noopener" style="color:var(--copper)">${val}</a>`:val}</span>
+      <span style="font-weight:600;text-align:right;${opts.mono?'font-family:monospace':''}">${opts.link?(/^https?:\/\//i.test(String(val))?`<a href="${escAttr(val)}" target="_blank" rel="noopener" style="color:var(--copper);overflow-wrap:anywhere">${esc(val)}</a>`:esc(val)):val}</span>
     </div>` : '';
   let pwZeile='';
   if(v.passwortEnc){
@@ -5472,14 +5593,14 @@ async function zeigeVersorgerDetail(versorgerId){
   showModal(`
     <div class="m-title"><i class="ti ${sp.icon}"></i> ${esc(v.anbieter)}</div>
     <div style="font-size:12px;color:var(--ink-40);margin-bottom:10px">${sp.label} · ${obj?.name||''}</div>
-    ${zeile('Vertragsnummer', v.vertragsnummer)}
-    ${zeile('Zugeordneter Zähler', zaehlerTxt)}
+    ${zeile('Vertragsnummer', esc(v.vertragsnummer||''))}
+    ${zeile('Zugeordneter Zähler', esc(zaehlerTxt))}
     ${zeile('Vertragsbeginn', v.vertragsbeginn?new Date(v.vertragsbeginn).toLocaleDateString('de-DE'):'')}
     ${zeile('Vertragsende', v.vertragsende?new Date(v.vertragsende).toLocaleDateString('de-DE'):'')}
     ${zeile('Vertragsart', (VERSORGER_VERTRAGSART.find(a=>a.val===(v.vertragsart||'sonder'))||{}).label||'')}
     ${zeile('Kündigungsfrist', esc(versorgerFristText(versorgerFrist(v))))}
     ${zeile('Verlängerung', parseInt(v.verlaengerungMonate,10)>0?'stillschweigend um '+parseInt(v.verlaengerungMonate,10)+(parseInt(v.verlaengerungMonate,10)===1?' Monat':' Monate'):'')}
-    ${zeile('Kündigen bis', (()=>{ const r=versorgerFristen(v); return r.stichtag?r.stichtag.toLocaleDateString('de-DE')+(r.verlaengert?' (verlängert)':''):(r.jederzeit?'jederzeit':''); })())}
+    ${zeile('Kündigen bis', (()=>{ const r=versorgerFristen(v); return r.fristFehlt?'Kündigungsfrist nicht eingetragen':r.stichtag?r.stichtag.toLocaleDateString('de-DE')+(r.verlaengert?' (verlängert)':''):(r.jederzeit?'jederzeit':versorgerFehlt(v,r)); })())}
     ${zeile('Preisgarantie bis', v.preisgarantieBis?new Date(v.preisgarantieBis+'T00:00:00').toLocaleDateString('de-DE'):'')}
     ${zeile('Abschlag', v.abschlag?fmtEur(v.abschlag)+' / Monat':'')}
     ${zeile('Grundpreis', v.grundpreis?fmtEur(v.grundpreis)+' / Monat':'')}
@@ -5494,7 +5615,7 @@ async function zeigeVersorgerDetail(versorgerId){
     <button class="btn btn-sm" style="width:100%;margin-top:8px" data-action-click="modalVersorgerVerlauf" data-arg="${escAttr(v.id)}"><i class="ti ti-chart-line"></i> Preis- & Verbrauchsverlauf (${versorgerVerlauf(v).length})</button>
     <div class="f-section-title" style="margin-top:14px"><i class="ti ti-lock"></i> Zugangsdaten</div>
     ${zeile('Website', v.website, {link:true})}
-    ${zeile('Benutzer / Kundennr.', v.login, {mono:true})}
+    ${zeile('Benutzer / Kundennr.', esc(v.login||''), {mono:true})}
     ${pwZeile}
     ${v.notiz?`<div style="margin-top:10px;font-size:13px;color:var(--ink-60)"><strong>Notiz:</strong><br>${esc(v.notiz).replace(/\n/g,'<br>')}</div>`:''}
     <div id="versArchivBox" style="margin-top:12px"></div>
@@ -5524,7 +5645,7 @@ async function renderVersorgerArchiv(versorgerId){
         <strong>${esc(h.anbieter||sp.label)}</strong>
         <span style="color:var(--ink-40)">${zeitWert(h.archiviert)?new Date(zeitWert(h.archiviert)).toLocaleDateString('de-DE'):''}</span>
       </div>
-      <div style="font-size:11px;color:var(--ink-40)">${h.grund||'archiviert'}${h.vertragsnummer?' · Vertrag '+esc(h.vertragsnummer):''}${h.login?' · Benutzer '+esc(h.login):''}</div>
+      <div style="font-size:11px;color:var(--ink-40)">${esc(h.grund||'archiviert')}${h.vertragsnummer?' · Vertrag '+esc(h.vertragsnummer):''}${h.login?' · Benutzer '+esc(h.login):''}</div>
       ${pwTxt}
     </div>`;
   }
@@ -13839,7 +13960,7 @@ async function renderLagerArtikelForm(a, artikelId){
     </div>
     <div class="f"><label>Produktlink (Nachbestellung)</label><input type="url" id="laLink" value="${(a.produktlink||'').replace(/"/g,'&quot;')}" placeholder="https://..."></div>
     <div class="f-row">
-      <div class="f"><label for="laKaufdatum">Kaufdatum</label><input type="date" id="laKaufdatum" value="${a.kaufdatum||''}"></div>
+      <div class="f"><label for="laKaufdatum">Kaufdatum</label><input type="date" id="laKaufdatum" value="${escAttr(a.kaufdatum||'')}"></div>
       <div class="f"><label for="laPreis">Preis (€)</label><input type="number" inputmode="decimal" id="laPreis" step="0.01" value="${escAttr(a.preis??'')}"></div>
     </div>
     <div class="f-row">
@@ -14955,18 +15076,18 @@ async function modalGebaeudeStamm(objektId){
     </div>
     <div class="f-row">
       <div class="f"><label for="gsFlaeche">Wohnfläche gesamt (m²)</label>
-        <input type="number" inputmode="decimal" id="gsFlaeche" step="0.01" value="${s.wohnflaeche||''}" placeholder="z. B. 540"></div>
+        <input type="number" inputmode="decimal" id="gsFlaeche" step="0.01" value="${escAttr(s.wohnflaeche||'')}" placeholder="z. B. 540"></div>
       <div class="f"><label for="gsWE">Wohneinheiten</label>
-        <input type="number" inputmode="decimal" id="gsWE" step="1" value="${s.wohneinheiten||''}" placeholder="z. B. 8"></div>
+        <input type="number" inputmode="decimal" id="gsWE" step="1" value="${escAttr(s.wohneinheiten||'')}" placeholder="z. B. 8"></div>
     </div>
     <div class="f-row">
       <div class="f"><label for="gsBaujahr">Baujahr</label>
-        <input type="number" inputmode="decimal" id="gsBaujahr" step="1" value="${s.baujahr||''}" placeholder="z. B. 1965"></div>
+        <input type="number" inputmode="decimal" id="gsBaujahr" step="1" value="${escAttr(s.baujahr||'')}" placeholder="z. B. 1965"></div>
       <div class="f"><label for="gsModern">Letzte Modernisierung</label>
-        <input type="text" id="gsModern" value="${s.modernisiert||''}" placeholder="z. B. 2019"></div>
+        <input type="text" id="gsModern" value="${escAttr(s.modernisiert||'')}" placeholder="z. B. 2019"></div>
     </div>
     <div class="f"><label for="gsMietspiegel">Mietspiegel – ortsübliche Vergleichsmiete (€/m² kalt)</label>
-      <input type="number" inputmode="decimal" id="gsMietspiegel" step="0.01" value="${s.mietspiegel||''}" placeholder="z. B. 7,80">
+      <input type="number" inputmode="decimal" id="gsMietspiegel" step="0.01" value="${escAttr(s.mietspiegel||'')}" placeholder="z. B. 7,80">
       <div style="font-size:10px;color:var(--ink-40);margin-top:2px">Netto-Kaltmiete je m² laut Mietspiegel. Basis für den €/m²-Vergleich in der Wohnungsübersicht.</div></div>
     <div class="f"><label for="gsHeizung">Heizungsart</label>
       <select id="gsHeizung">
@@ -16189,7 +16310,7 @@ async function renderObjMieter(el){
         </div>
         ${badgeHTML(m)}
       </div>
-      <div class="m-we">WE ${m.weNr}</div>
+      <div class="m-we">WE ${esc(String(m.weNr))}</div>
     </div>`;
   });
   try{
@@ -16261,7 +16382,7 @@ async function renderObjMieter(el){
           <div class="m-name">${_zLeer?`<span class="chip chip-err" style="font-size:10px;margin-right:4px"><i class="ti ti-home-off" style="font-size:9px"></i> ${_zLeer.ab?'leer seit '+esc(fmtDate(_zLeer.ab)):'leer'}</span>`:''}<span class="chip chip-warn" style="font-size:10px;margin-right:4px"><i class="ti ti-clock" style="font-size:9px"></i> ab ${esc(m.einzug)}</span> ${esc(m.mieter)}</div>
           <div class="m-sub">${esc(m.etage||'')} · WE ${esc(m.weNr)}</div>
         </div>
-        <div class="m-we">WE ${m.weNr}</div>
+        <div class="m-we">WE ${esc(String(m.weNr))}</div>
       </div>`;
     });
   }
@@ -17137,7 +17258,7 @@ async function modalAddWartung(id){
     <div class="f"><label for="wIntervall">Intervall (Monate)</label>
       <input type="number" inputmode="decimal" id="wIntervall" min="1" max="120" value="${w?.intervall||wartungTyp(selTyp).intervall}"></div>
     <div class="f"><label for="wFaellig">Nächste Fälligkeit</label>
-      <input type="date" id="wFaellig" value="${w?.faellig||''}"></div>
+      <input type="date" id="wFaellig" value="${escAttr(w?.faellig||'')}"></div>
     <div class="f"><label for="wNotiz">Notiz (optional)</label>
       <textarea spellcheck="true" lang="de" id="wNotiz" style="min-height:60px" placeholder="z. B. Firma, Vertragsnummer, Ansprechpartner">${w?esc(w.notiz||''):''}</textarea></div>
     <div id="wHinweis" style="font-size:11px;color:var(--ink-40);line-height:1.5;margin-bottom:12px"></div>
@@ -17844,11 +17965,13 @@ async function modalVersorgerUebersicht(objektId){
     if(p.ok && !beendet){ nPrg++; if(p.differenz > 0) sNach += p.differenz; else sGut -= p.differenz; }
     if(!beendet && a.abschlag > 0) sAbschlag += a.abschlag;
     const lief = versorgerLieferstelleText(v, z);
-    const lauf = (v.vertragsbeginn ? datumAnzeige(String(v.vertragsbeginn).slice(0, 10)) : '?') + ' – '
+    const lauf = !r.ende && !v.vertragsende && r.art === 'sonder' ? '<span class="vu-grau">' + (v.vertragsbeginn ? 'ab ' + datumAnzeige(String(v.vertragsbeginn).slice(0, 10)) + ', Ende nicht eingetragen' : 'Laufzeit nicht eingetragen') + '</span>'
+      : (v.vertragsbeginn ? datumAnzeige(String(v.vertragsbeginn).slice(0, 10)) : '?') + ' – '
       + (r.ende ? r.ende.toLocaleDateString('de-DE') : (v.vertragsende ? datumAnzeige(String(v.vertragsende).slice(0, 10)) : 'unbefristet'))
       + (r.verlaengert ? '<span class="vu-klein">stillschweigend verlängert</span>' : '');
     const tageBis = r.stichtag ? Math.round((r.stichtag - heute) / 86400000) : null;
     const kuend = r.jederzeit ? 'jederzeit<span class="vu-klein">Frist ' + esc(r.fristText) + '</span>'
+      : r.fristFehlt ? '<span class="vu-klein vu-warn">Kündigungsfrist nicht eingetragen</span>'
       : r.stichtag ? '<span class="' + (tageBis >= 0 && tageBis <= VERSORGER_HINWEIS_TAGE ? 'vu-rot' : '') + '">bis ' + r.stichtag.toLocaleDateString('de-DE') + '</span><span class="vu-klein">' + (r.fristText ? 'Frist ' + esc(r.fristText) : '') + (tageBis !== null && tageBis < 0 ? ' · verstrichen' : '') + '</span>'
       : '<span class="vu-grau">' + (r.fristText ? 'Frist ' + esc(r.fristText) : 'keine Angabe') + '</span>';
     const preis = x => x > 0 ? esc(x.toLocaleString('de-DE', { maximumFractionDigits:3 })) : '<span class="vu-grau">–</span>';
@@ -18406,6 +18529,7 @@ async function mwStart(id){
     <button type="button" class="btn btn-copper btn-full" data-action-click="mwStartSpeichern" data-arg="${escAttr(id)}"><i class="ti ti-check"></i> Speichern</button>
     ${mwAus(m) && !m._vormieter ? `<button type="button" class="btn btn-full" style="margin-top:8px" data-action-click="mwZurueckgenommen" data-arg="${escAttr(id)}"><i class="ti ti-arrow-back-up"></i> Kündigung zurückgenommen</button>` : ''}
     <button type="button" class="btn btn-full" style="margin-top:8px" data-action-click="closeModal">Abbrechen</button>`);
+  await kvAnbringen(id);
 }
 async function mwStartSpeichern(id){
   const kuend = document.getElementById('mGekuendigt')?.value || '', aus = document.getElementById('mAuszug')?.value || '';
@@ -18441,7 +18565,7 @@ async function mwBestaetigung(id){
   const D = await mwDaten(), alt = D.briefe.filter(b => b.mieterId === id && (b.mieterwechsel === 'bestaetigung' || b.betreff === 'Bestätigung Ihrer Kündigung')).sort((a, b) => zeitWert(b.geaendert) - zeitWert(a.geaendert))[0];
   if(alt) return modalBrief(alt.mieterId, alt.objektId, alt.id);
   const v = BRIEF_VORLAGEN.kuendigung_bestaetigung, kuend = datumISOAus(m.gekuendigtAm), t = mwTermine(m, D, D.heute)[0];
-  let text = v.text(m);
+  let text = kvBriefText(v.text(m), (await kvLaden(id)).kv, kuend, aus);
   if(kuend) text = text.replace('Ihre Kündigung vom [Datum des Schreibens] ist am [Eingangsdatum] bei uns eingegangen', 'Ihre Kündigung ist am ' + datumDe(kuend) + ' bei uns eingegangen');
   text = t ? text.replace('[Datum und Uhrzeit]', datumDe(t.datum) + (t.uhrzeit ? ', ' + t.uhrzeit + ' Uhr' : ''))
     : text.replace(/Für die Übergabe schlagen wir den \*\*\[Datum und Uhrzeit\]\*\* vor; bitte bestätigen Sie uns den Termin oder nennen Sie uns einen anderen\./, 'Den Termin für die Übergabe stimmen wir rechtzeitig mit Ihnen ab.');
@@ -18682,6 +18806,7 @@ function briefVorlageGewaehlt(){
   const liste = window._briefMieter || [];
   const m = (empf && empf.value !== 'single') ? liste.find(x => x.id === empf.value) : liste[0];
   bt.value = v.betreff(m); tx.value = v.text(m);
+  if(sel.value === 'kuendigung_bestaetigung' && m){ const roh = tx.value; kvLaden(m.id).then(x => { if(tx.isConnected && tx.value === roh) tx.value = kvBriefText(roh, x.kv, datumISOAus(m.gekuendigtAm), mwAus(m)); }).catch(e => console.warn('Kündigungsverzicht:', e)); }
   try{ _modalGeaendert = true; }catch(_){}
 }
 function briefPlatzhalterOk(betreff, text){
@@ -21534,7 +21659,7 @@ async function spiegelBauen(modus){
       return { anbieter:v.anbieter || getSparte(v.sparte).label, sparte:getSparte(v.sparte).label, objekt:name(v.objektId),
                art:(VERSORGER_VERTRAGSART.find(a => a.val === (v.vertragsart || 'sonder')) || {}).label || '',
                ende:r.ende ? ymd(r.ende) : '', kuendigenBis:r.stichtag ? ymd(r.stichtag) : '', frist:r.fristText,
-               hinweis:r.jederzeit ? 'jederzeit kündbar' : (r.verlaengert ? 'stillschweigend verlängert' : ''),
+               hinweis:[r.jederzeit ? 'jederzeit kündbar' : (r.verlaengert ? 'stillschweigend verlängert' : ''), versorgerFehlt(v, r)].filter(Boolean).join(', '),
                ...versorgerSpiegel(v, _zaehlerMap.get(v.zaehlerId), kurz) };
     });
   const maengel = (await idbGetAll('maengel').catch(() => []))
@@ -22685,10 +22810,11 @@ function nkaPruefZeigen(){
   for(const [k, x] of liste){
     const el = nkaPruefFeld(k), d = document.createElement('div');
     d.dataset.nkapruef = k; d.style.cssText = stil;
-    d.innerHTML = '<span style="flex:1;min-width:150px"><i class="ti ti-alert-triangle"></i> ' + esc(nkaPruefText(k, x)) + '</span>'
+    d.innerHTML = '<span style="flex:1;min-width:150px"><i class="ti ti-alert-triangle"></i> ' + esc((x.g === 'vz' ? 'Vorauszahlung: ' : '') + nkaPruefText(k, x)) + '</span>'
       + (x.g === 'vz' ? '<button type="button" class="btn btn-sm" style="min-height:32px" data-action-click="nkaPruefMieterdaten" data-arg="' + escAttr(k) + '">Mieterdaten nehmen</button>' : '')
       + '<button type="button" class="btn btn-sm" style="min-height:32px" data-action-click="nkaPruefOk" data-arg="' + escAttr(k) + '"><i class="ti ti-check"></i> ' + (x.g === 'datum' ? 'Gelesen' : 'Stimmt') + '</button>';
-    const nach = /^(heiz|vz|ein|aus)_/.test(k) ? el.closest('.f-row') : /^wm_/.test(k) ? el.closest('label') : el.closest('.nkaCustomRow') ? el.parentElement : el.closest('.f-row') || el.closest('.f');
+    const karte = el.closest('[data-nkakarte]'); if(karte && /^wm_/.test(k)) nkaKarteSetzen(karte, true);
+    const nach = karte && !/^wm_/.test(k) ? karte.querySelector('[data-nkakopf]') : /^wm_/.test(k) ? el.closest('label') : el.closest('.nkaCustomRow') ? el.parentElement : el.closest('.f-row') || el.closest('.f');
     (nach || el).after(d);
   }
   if(info){
@@ -22699,9 +22825,9 @@ function nkaPruefZeigen(){
       + '<br>' + esc(liste.slice(0, 8).map(([k]) => nkaPruefName(k)).join(', ') + (liste.length > 8 ? ' und ' + (liste.length - 8) + ' weitere' : ''))
       + '<button type="button" class="btn btn-sm btn-full" style="margin-top:8px;min-height:34px" data-action-click="nkaPruefAlle"><i class="ti ti-check"></i> Alle geprüft</button></div>';
   }
-  nkaWmZeigen();
+  nkaWmZeigen(); nkaKurzZeigen(_nkaPruef.p);
 }
-function nkaPruefEingabe(){ if(nkaPruefAbgleichen()) nkaPruefZeigen(); else nkaWmZeigen(); }
+function nkaPruefEingabe(){ if(nkaPruefAbgleichen()) nkaPruefZeigen(); else { nkaWmZeigen(); nkaKurzZeigen(_nkaPruef.p); } }
 function nkaPruefOk(k){ delete _nkaPruef.m[k]; nkaPruefZeigen(); nkaEingabeMelden(_nkaPruef.p); }
 function nkaPruefAlle(){ _nkaPruef.m = {}; nkaPruefZeigen(); nkaEingabeMelden(_nkaPruef.p); }
 function nkaPruefMieterdaten(k){
@@ -23730,10 +23856,10 @@ function mfRender(){
   wrap.innerHTML = rows.length ? rows.map((e,i)=>`
     <div style="border:1px solid var(--ink-10);border-radius:8px;padding:6px;margin-bottom:6px">
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-        <input type="month" value="${e.von||''}" onchange="mfSet(${i},'von',this.value)" title="von (einschl.)"
+        <input type="month" value="${escAttr(e.von||'')}" onchange="mfSet(${i},'von',this.value)" title="von (einschl.)"
           style="flex:1 1 120px;padding:6px 8px;border:1.5px solid var(--ink-10);border-radius:6px;font-size:13px">
         <span style="color:var(--ink-40);font-size:12px">bis</span>
-        <input type="month" value="${e.bis||''}" onchange="mfSet(${i},'bis',this.value)" title="bis (einschl.)"
+        <input type="month" value="${escAttr(e.bis||'')}" onchange="mfSet(${i},'bis',this.value)" title="bis (einschl.)"
           style="flex:1 1 120px;padding:6px 8px;border:1.5px solid var(--ink-10);border-radius:6px;font-size:13px">
         <button type="button" class="btn btn-sm btn-danger" onclick="mfDel(${i})"><i class="ti ti-x"></i></button>
       </div>
@@ -24793,6 +24919,81 @@ function nkaMessBereich(ziel){
     + '<div data-nkamess data-offen="0"></div></div>';
 }
 registerActions({ nkaMessWaehlen, nkaMessDatei, nkaMessZiel, nkaMessVorschau, nkaMessUebernehmen });
+function nkaMieterKarten(p, mieter, heizId, wmName){
+  const lg = p === 'nkaLg', datum = lg ? 'nkaLgDatumChange()' : 'nkaDatumChange()';
+  const feld = (m, k, text, attr) => '<div class="f"><label for="' + p + '_' + k + '_' + m.id + '">' + text + '</label><input id="' + p + '_' + k + '_' + m.id + '" ' + attr + '></div>';
+  return '<div data-nkasumme style="font-size:12px;color:var(--ink-60);margin:4px 0 8px;line-height:1.5"></div>'
+    + '<button type="button" class="btn btn-sm" style="min-height:36px;margin-bottom:8px" data-action-click="nkaKartenAlle"><i class="ti ti-chevron-down"></i> <span>Alle Felder zeigen</span></button>'
+    + mieter.map(m => {
+      const name = (lg ? esc(getObj(m.objektId)?.name || '') + ' · ' : '') + 'WE ' + esc(String(m.weNr || '')) + ' – ' + esc(m.mieter), vz = escAttr(String(m.nk || ''));
+      return '<div data-nkakarte style="background:var(--ink-05);border-radius:8px;padding:8px;margin-bottom:6px" id="' + p + 'Card_' + m.id + '">'
+        + '<div data-nkakopf style="display:flex;align-items:center;gap:8px">'
+        + '<div style="flex:1;min-width:0;overflow-wrap:anywhere"><div style="font-size:12px;font-weight:600;color:var(--ink);line-height:1.35">' + name
+        + (m._vormieter ? ' <span class="chip chip-warn" style="font-size:9px;padding:0 5px">Vormieter</span>' : '')
+        + ' <span id="' + p + 'WohnM_' + m.id + '" style="font-weight:400;color:var(--ink-40)"></span></div>'
+        + '<div data-nkakurz style="font-size:11px;color:var(--ink-60);line-height:1.4;margin-top:2px"></div></div>'
+        + '<div class="f" style="flex:0 0 92px;margin:0"><label for="' + p + '_' + heizId + '_' + m.id + '" style="font-size:10px;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Heizkosten (€)</label>'
+        + '<input type="text" inputmode="decimal" enterkeyhint="next" autocomplete="off" data-nkaheiz id="' + p + '_' + heizId + '_' + m.id + '" placeholder="0,00" style="padding:9px 8px;text-align:right"></div>'
+        + '<button type="button" class="btn btn-sm" style="flex:0 0 40px;width:40px;height:44px;padding:0;justify-content:center" aria-expanded="false" aria-label="Weitere Felder WE ' + escAttr(String(m.weNr || '')) + '" data-action-click="nkaKarteUmschalten"><i class="ti ti-chevron-down"></i></button>'
+        + '</div><div data-nkamehr hidden style="margin-top:8px">'
+        + (lg ? '' : '<div id="nkaHist_' + m.id + '" style="font-size:11px;color:var(--ink-60);margin:2px 0 6px"></div>')
+        + '<div class="f-row">' + feld(m, 'ein', 'Einzug', 'type="date" value="' + escAttr(mieterEinzugISO(m) || '') + '" onchange="' + datum + '"')
+        + feld(m, 'aus', 'Auszug' + (m._vormieter ? ' <span style="color:var(--amber)">(bitte prüfen)</span>' : ''), 'type="date" value="' + escAttr(mieterAuszugISO(m) || '') + '" onchange="' + datum + '"') + '</div>'
+        + '<div class="f-row">' + feld(m, 'vz', 'NK-Vorauszahlung (€/Mon.)', 'type="text" inputmode="decimal" value="' + vz + '" data-def="' + vz + '" onchange="' + datum + '"')
+        + feld(m, 'so', 'Sonstiges (€)', 'type="text" inputmode="decimal" placeholder="0,00"') + '</div>'
+        + (wmName ? '<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-60);margin:2px 0 4px;min-height:32px;cursor:pointer"><input type="checkbox" id="' + p + '_wm_' + m.id + '" checked style="width:18px;height:18px">' + esc(wmName) + '</label>' : '')
+        + '<div class="f" style="margin-top:4px"><textarea spellcheck="true" lang="de" id="' + p + '_bem_' + m.id + '" aria-label="Bemerkung" placeholder="Bemerkung für diesen Mieter (erscheint im Brief)..."'
+        + ' style="width:100%;padding:6px 8px;border:1.5px solid var(--ink-10);border-radius:6px;font-size:12px;font-family:var(--font);resize:vertical;min-height:44px"></textarea></div></div></div>';
+    }).join('');
+}
+function nkaKarteSetzen(karte, auf){
+  const mehr = karte && karte.querySelector('[data-nkamehr]'), kn = karte && karte.querySelector('[aria-expanded]'); if(!mehr || !kn) return;
+  mehr.hidden = !auf; kn.setAttribute('aria-expanded', auf ? 'true' : 'false'); kn.firstElementChild.className = 'ti ti-chevron-' + (auf ? 'up' : 'down');
+}
+function nkaKarteUmschalten(){ const k = this.closest('[data-nkakarte]'); nkaKarteSetzen(k, k.querySelector('[data-nkamehr]').hidden); }
+function nkaKartenAlle(){
+  const l = [...this.parentElement.querySelectorAll('[data-nkakarte]')], auf = l.some(k => k.querySelector('[data-nkamehr]').hidden);
+  l.forEach(k => nkaKarteSetzen(k, auf));
+  this.lastElementChild.textContent = auf ? 'Nur Heizkosten zeigen' : 'Alle Felder zeigen'; this.firstElementChild.className = 'ti ti-chevron-' + (auf ? 'up' : 'down');
+}
+function nkaHeizWeiter(ev){
+  if(ev.key !== 'Enter' || !ev.target.hasAttribute('data-nkaheiz')) return;
+  ev.preventDefault();
+  const l = [...ev.currentTarget.querySelectorAll('[data-nkaheiz]')], n = l[l.indexOf(ev.target) + 1];
+  if(n){ n.focus(); n.select(); n.scrollIntoView({ block:'center' }); } else ev.target.blur();
+}
+function nkaVzWechsel(m, von, bis){ return new Set(monatsErste(von, bis).filter(mo => mieterAktivImMonat(m, mo)).map(mo => vzImMonat(m, mo).betrag)).size > 1; }
+function nkaKurzZeigen(p){
+  const wert = id => { const e = document.getElementById(id); return e ? e.value : ''; }, von = wert(p + 'Von'), bis = wert(p + 'Bis'); if(!von || !bis) return;
+  const gelb = t => '<span style="color:var(--amber)">' + esc(t) + '</span>', rot = t => '<span style="color:var(--red)">' + esc(t) + '</span>';
+  let da = 0, mit = 0, summe = 0; const leer = [];
+  for(const m of (p === 'nkaLg' ? window._nkaLgMieter : window._nkaAlleMieter) || []){
+    const karte = document.getElementById(p + 'Card_' + m.id), kurz = karte && karte.querySelector('[data-nkakurz]'); if(!kurz) continue;
+    const f = k => document.getElementById(p + '_' + k + '_' + m.id), heiz = karte.querySelector('[data-nkaheiz]');
+    const ein = f('ein').value || null, aus = f('aus').value || null, x = Object.assign({}, m, { einzugISO:ein, einzug:ein, auszugISO:aus, auszug:aus }), dabei = wohnMonate(x, von, bis) > 0, t = [];
+    for(const [k, w, wann] of [['ein', ein, 'Einzug'], ['aus', aus, 'Auszug']]){
+      if((w || '') !== f(k).defaultValue) t.push(gelb(w ? wann + ' geändert: ' + datumAnzeige(w) : wann + ' gelöscht'));
+      else if(dabei && w && w > von && w <= bis) t.push(m._vormieter && k === 'aus' ? gelb(wann + ' ' + datumAnzeige(w) + ' prüfen') : wann + ' ' + datumAnzeige(w));
+    }
+    const vzF = f('vz').value.trim(), hand = vzF !== '' && Math.abs(parseBetrag(vzF) - (parseFloat(m.nk) || 0)) > 0.004, luecke = hand ? '' : vzLuecke(x, von, bis);
+    if(dabei){
+      const vz = nkaVzSumme(x, von, bis, vzF);
+      if(vz) t.push('Vorauszahlung ' + esc(fmtEur(vz)) + (hand ? ' ' + gelb('von Hand: ' + fmtEur(parseBetrag(vzF)) + ' im Monat') : nkaVzWechsel(x, von, bis) ? ', unterjährig geändert' : ''));
+      else t.push(gelb('keine Vorauszahlung'));
+      if(luecke) t.push(rot('Betrag vor ' + vzMonatText(luecke) + ' fehlt'));
+    } else if(hand) t.push(gelb('Vorauszahlung von Hand: ' + fmtEur(parseBetrag(vzF)) + ' im Monat'));
+    const so = parseBetrag(f('so').value); if(so) t.push('Sonstiges ' + esc(fmtEur(so)));
+    if(f('bem').value.trim()) t.push('mit Bemerkung');
+    if(f('wm') && !f('wm').checked) t.push('ohne ' + esc(f('wm').parentElement.textContent.replace(/\(.*$/, '').trim()));
+    const html = t.join(' · '); if(kurz._html !== html) kurz.innerHTML = kurz._html = html;
+    if(dabei){ da++; if(heiz.value.trim()){ mit++; summe += parseBetrag(heiz.value); } else leer.push(heiz); }
+    heiz.style.borderColor = '';
+  }
+  if(mit) leer.forEach(e => { e.style.borderColor = 'var(--amber)'; });
+  const s = document.querySelector('#' + p + 'FormWrap [data-nkasumme]');
+  if(s) s.textContent = da ? 'Heizkosten: ' + mit + ' von ' + da + ' eingetragen, zusammen ' + fmtEur(summe) : '';
+}
+registerActions({ nkaKarteUmschalten, nkaKartenAlle });
 async function modalNKA(objektId) {
   if (!istVerwalter()) { toast('Nur für Verwalter'); return; }
   const obj      = getObj(objektId);
@@ -24810,42 +25011,7 @@ async function modalNKA(objektId) {
       return `<div class="f-section-title" style="margin-top:10px"><i class="ti ti-flame"></i> ${esc(k.name)} – je Mieter</div>
         ${nkaMessBereich(objektId)}
         ${wmItem ? '<div id="nkaWmInfo" style="font-size:12px;color:var(--ink-60);margin:4px 0 8px"></div>' : ''}
-        ${mieter.map(m=>{
-          const eISO = mieterEinzugISO(m) || '';
-          const aISO = mieterAuszugISO(m) || '';
-          return `<div style="background:var(--ink-05);border-radius:8px;padding:8px;margin-bottom:6px" id="nkaCard_${m.id}">
-          <div style="font-size:12px;font-weight:600;color:var(--ink);margin-bottom:6px">WE ${esc(m.weNr)} – ${esc(m.mieter)}
-            ${m._vormieter?'<span class="chip chip-warn" style="font-size:9px;padding:0 5px">Vormieter</span>':''}
-            <span id="nkaWohnM_${m.id}" style="font-weight:400;color:var(--ink-40)"></span></div>
-          <!-- v359: Personenmonate und Vorauszahlung des Zeitraums sichtbar.
-               Bearbeitet wird im Mieterdatensatz - die Historie an zwei Stellen
-               pflegbar zu machen waere genau der Fehler, den v359 behebt. -->
-          <div id="nkaHist_${m.id}" style="font-size:11px;color:var(--ink-60);margin:2px 0 6px"></div>
-          <div class="f-row">
-            <div class="f"><label>Einzug</label>
-              <input type="date" id="nka_ein_${m.id}" value="${eISO}" onchange="nkaDatumChange()"></div>
-            <div class="f"><label for="nka_aus_${m.id}">Auszug ${m._vormieter?'<span style="color:var(--amber)">(bitte prüfen)</span>':''}</label>
-              <input type="date" id="nka_aus_${m.id}" value="${aISO}" onchange="nkaDatumChange()"></div>
-          </div>
-          <div class="f-row">
-            <div class="f"><label for="nka_heiz_${m.id}">Heizung (€)</label>
-              <input type="text" inputmode="decimal" id="nka_heiz_${m.id}" placeholder="0,00"></div>
-            <div class="f"><label for="nka_vz_${m.id}">NK-Vorauszahlung (€/Mon.)</label>
-              <input type="text" inputmode="decimal" id="nka_vz_${m.id}" value="${m.nk||''}" data-def="${m.nk||''}" onchange="if(window.nkaDatumChange)nkaDatumChange()"></div>
-          </div>
-          <div class="f-row">
-            <div class="f"><label for="nka_so_${m.id}">Sonstiges (€)</label>
-              <input type="text" inputmode="decimal" id="nka_so_${m.id}" placeholder="0,00"></div>
-          </div>
-          ${wmItem ? `<label style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink-60);margin:2px 0 4px;cursor:pointer">
-            <input type="checkbox" id="nka_wm_${m.id}" checked style="width:14px;height:14px">
-            ${esc(wmItem.name)}
-          </label>` : ''}
-          <div class="f" style="margin-top:4px">
-            <textarea spellcheck="true" lang="de" id="nka_bem_${m.id}" placeholder="Bemerkung für diesen Mieter (erscheint im Brief)..."
-              style="width:100%;padding:6px 8px;border:1.5px solid var(--ink-10);border-radius:6px;font-size:12px;font-family:var(--font);resize:vertical;min-height:44px"></textarea>
-          </div>
-        </div>`;}).join('')}`;
+        ${nkaMieterKarten('nka', mieter, 'heiz', wmItem ? wmItem.name : '')}`;
     }
     if (k.perMieterOptIn) return '';
     if (k.schluessel==='personen_fest' || k.schluessel==='we_fest') {
@@ -24938,7 +25104,8 @@ async function modalNKA(objektId) {
         const pm = personenMonate(mTmp,von,bis);
         const vz = nkaVzSumme(mTmp,von,bis,document.getElementById('nka_vz_'+m.id)?.value);
         const pWechsel = (m.personen_liste||[]).some(p=>p && (p.ab||p.bis));
-        const vWechsel = !!(m.vzHistorie && m.vzHistorie.length);
+        const vzF = parseBetrag(document.getElementById('nka_vz_'+m.id)?.value);
+        const vWechsel = !(vzF && Math.abs(vzF-(parseFloat(m.nk)||0))>0.004) && nkaVzWechsel(mTmp,von,bis);
         const stueck = [];
         stueck.push('<b>'+pm+'</b> Personenmonate'
           + (pWechsel?' <span style="color:var(--copper)">· unterjährig geändert</span>':''));
@@ -24953,6 +25120,7 @@ async function modalNKA(objektId) {
       if(card && wm===0) card.style.opacity='0.45';
       else if(card) card.style.opacity='';
     });
+    nkaKurzZeigen('nka');
   }
   window.nkaDatumChange = ()=>{ nkaDivisorenSetzen(mieter,
       document.getElementById('nkaVon')?.value, document.getElementById('nkaBis')?.value);
@@ -24970,6 +25138,7 @@ async function modalNKA(objektId) {
   document.getElementById('nkaVon').addEventListener('change', periodeWechsel);
   document.getElementById('nkaBis').addEventListener('change', periodeWechsel);
   const wrap = document.getElementById('nkaFormWrap');
+  if (wrap) wrap.addEventListener('keydown', nkaHeizWeiter);
   if (wrap) wrap.addEventListener('input', () => {
     nkaPruefEingabe();
     clearTimeout(window._nkaSaveTimer);
@@ -25710,30 +25879,7 @@ async function modalNKALiegenschaft(lgId, jahr){
   const heizBlock = vorlage.kosten.filter(k=>k.schluessel==='einzeln').map(k=>`
     <div class="f-section-title" style="margin-top:10px"><i class="ti ti-flame"></i> ${esc(k.name)} – je Mieter</div>
     ${nkaMessBereich(lgId)}
-    ${mieter.map(m=>{
-      const eISO = mieterEinzugISO(m) || '';
-      const aISO = mieterAuszugISO(m) || '';
-      const objN = getObj(m.objektId)?.name||'';
-      return `<div style="background:var(--ink-05);border-radius:8px;padding:8px;margin-bottom:6px" id="nkaLgCard_${m.id}">
-        <div style="font-size:12px;font-weight:600;margin-bottom:6px">${objN} · WE ${esc(String(m.weNr||''))} – ${esc(m.mieter)}
-          ${m._vormieter?'<span class="chip chip-warn" style="font-size:9px;padding:0 5px">Vormieter</span>':''}
-          <span id="nkaLgWohnM_${m.id}" style="font-weight:400;color:var(--ink-40)"></span></div>
-        <div class="f-row">
-          <div class="f"><label>Einzug</label><input type="date" id="nkaLg_ein_${m.id}" value="${eISO}" onchange="nkaLgDatumChange()"></div>
-          <div class="f"><label for="nkaLg_aus_${m.id}">Auszug</label><input type="date" id="nkaLg_aus_${m.id}" value="${aISO}" onchange="nkaLgDatumChange()"></div>
-        </div>
-        <div class="f-row">
-          <div class="f"><label for="nkaLg_${k.id}_${m.id}">${esc(k.name)} (€)</label><input type="text" inputmode="decimal" id="nkaLg_${k.id}_${m.id}" placeholder="0,00"></div>
-          <div class="f"><label for="nkaLg_vz_${m.id}">NK-Vorauszahlung (€/Mon.)</label><input type="text" inputmode="decimal" id="nkaLg_vz_${m.id}" value="${m.nk||''}"></div>
-        </div>
-        <div class="f-row">
-          <div class="f"><label for="nkaLg_so_${m.id}">Sonstiges (€)</label><input type="text" inputmode="decimal" id="nkaLg_so_${m.id}" placeholder="0,00"></div>
-        </div>
-        <div class="f" style="margin-top:4px">
-          <textarea spellcheck="true" lang="de" id="nkaLg_bem_${m.id}" placeholder="Bemerkung für diesen Mieter (erscheint im Brief)..."
-            style="width:100%;padding:6px 8px;border:1.5px solid var(--ink-10);border-radius:6px;font-size:12px;font-family:var(--font);resize:vertical;min-height:44px"></textarea>
-        </div>
-      </div>`;}).join('')}`).join('');
+    ${nkaMieterKarten('nkaLg', mieter, k.id, '')}`).join('');
   const gesamtFelder = vorlage.kosten.filter(k=>k.schluessel!=='einzeln').map(k=>{
     let hint='';
     if(k.schluessel==='wfl_gruppe'){
@@ -25799,6 +25945,7 @@ async function modalNKALiegenschaft(lgId, jahr){
   await nkaLgLoadPositionen(lgId, von0, bis0);
   nkaRechnKnopf(lgId);
   const lgWrap=document.getElementById('nkaLgFormWrap');
+  if(lgWrap) lgWrap.addEventListener('keydown', nkaHeizWeiter);
   if(lgWrap) lgWrap.addEventListener('input', ()=>{
     nkaPruefEingabe();
     clearTimeout(window._nkaLgSaveTimer);
@@ -25834,6 +25981,7 @@ function nkaLgUpdateWohnmonate(){
     if(card && wm===0) card.style.opacity='0.45';
     else if(card) card.style.opacity='';
   });
+  nkaKurzZeigen('nkaLg');
 }
 window._nkaLgSigIds=[];
 async function populateNkaLgSigPick(){
@@ -28872,7 +29020,7 @@ async function modalMietbescheinigung(mieterId){
     <div class="f-section-title"><i class="ti ti-home"></i> Wohnung (wird dauerhaft gespeichert)</div>
     <div class="f-row">
       <div class="f"><label>Anzahl Zimmer (ohne Küche/Bad/Diele)</label>
-        <input type="number" inputmode="decimal" id="mbZimmer" step="0.5" value="${w.zimmer||''}" placeholder="z. B. 3"></div>
+        <input type="number" inputmode="decimal" id="mbZimmer" step="0.5" value="${escAttr(w.zimmer||'')}" placeholder="z. B. 3"></div>
       <div class="f"><label for="mbBaujahr">Baujahr des Hauses</label>
         <input type="number" inputmode="decimal" id="mbBaujahr" value="${w.baujahr||gs.baujahr||''}" placeholder="z. B. 1965"></div>
     </div>
@@ -28914,7 +29062,7 @@ async function modalMietbescheinigung(mieterId){
     <div class="f-section-title" style="margin-top:10px"><i class="ti ti-cash"></i> Miete (aus den Stammdaten)</div>
     <div class="f-row">
       <div class="f"><label>Kaltmiete (€)</label>
-        <input type="text" inputmode="decimal" id="mbKalt" value="${kalt||''}" data-action-input="mbRechneNK"></div>
+        <input type="text" inputmode="decimal" id="mbKalt" value="${escAttr(kalt||'')}" data-action-input="mbRechneNK"></div>
       <div class="f"><label for="mbHeiz">Heizkosten (€) – Anteil aus NK</label>
         <input type="text" inputmode="decimal" id="mbHeiz" value="${escAttr(String(_vor.heiz))}" placeholder="0,00" data-action-input="mbRechneNK">${mbHinweis(esc(_vor.heizText))}</div>
     </div>
@@ -28922,7 +29070,7 @@ async function modalMietbescheinigung(mieterId){
       <div class="f"><label for="mbNkRest">Betriebs-/Nebenkosten ohne Heizung (€)</label>
         <input type="text" inputmode="decimal" id="mbNkRest" value="" placeholder="wird berechnet" readonly style="background:var(--ink-05)"></div>
       <div class="f"><label for="mbNkGes">NK-Vorauszahlung gesamt (€)</label>
-        <input type="text" inputmode="decimal" id="mbNkGes" value="${nkGes||''}" data-action-input="mbRechneNK"></div>
+        <input type="text" inputmode="decimal" id="mbNkGes" value="${escAttr(nkGes||'')}" data-action-input="mbRechneNK"></div>
     </div>
     <div class="f"><label for="mbMieteSeit">Gesamtmiete seit/ab (Datum)</label>
       <input type="date" id="mbMieteSeit" value="${escAttr(_vor.seit.ab)}">
@@ -28944,7 +29092,7 @@ async function modalMietbescheinigung(mieterId){
           <option value="voll" ${w.moeblierung==='voll'?'selected':''}>Vollmöbliert</option>
         </select></div>
       <div class="f"><label for="mbKaution">Kaution (€)</label>
-        <input type="text" inputmode="decimal" id="mbKaution" value="${m.kaution||''}"></div>
+        <input type="text" inputmode="decimal" id="mbKaution" value="${escAttr(m.kaution||'')}"></div>
     </div>
     <div class="f-row">
       <label style="display:flex;align-items:center;gap:8px;font-size:12px;flex:1">${cb('mbStaffel',!!m.staffelmiete)} Staffelmiete</label>
@@ -29543,7 +29691,7 @@ function kaAbzugRender(){
       <div class="f"><label style="font-size:10px" for="kaAbzGrund_${i}">Grund</label>
         <input type="text" id="kaAbzGrund_${i}" value="${esc(a.grund||'')}" placeholder="z. B. offene Miete, NK-Nachzahlung, Schaden"></div>
       <div class="f" style="flex:0 0 30%"><label style="font-size:10px" for="kaAbzBet_${i}">Betrag (€)</label>
-        <input type="number" inputmode="decimal" id="kaAbzBet_${i}" value="${a.betrag||''}" step="0.01" data-action-input="kaAuszahlungAktualisieren"></div>
+        <input type="number" inputmode="decimal" id="kaAbzBet_${i}" value="${escAttr(a.betrag||'')}" step="0.01" data-action-input="kaAuszahlungAktualisieren"></div>
       <button type="button" class="btn btn-sm btn-danger" onclick="kaAbzugDel(${i})" style="margin-bottom:2px"><i class="ti ti-trash"></i></button>
     </div>`).join('') : '<div style="font-size:11px;color:var(--ink-40);font-style:italic">Keine Abzüge – die Kaution wird vollständig ausgezahlt.</div>';
   kaAuszahlungAktualisieren();
@@ -30245,7 +30393,7 @@ async function renderNKAArchiv(el, objektId) {
       +'<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">'
       +'<div><div style="font-size:14px;font-weight:600;color:var(--ink)">NKA '+nka.jahr+'</div>'
       +'<div style="font-size:11px;color:var(--ink-40)">'+fmtD(nka.von)+' – '+fmtD(nka.bis)+'</div>'
-      +'<div style="font-size:11px;color:var(--ink-40)">'+nka.erstellt+' · '+(nka.ersteller||'')+'</div></div>'
+      +'<div style="font-size:11px;color:var(--ink-40)">'+esc(nka.erstellt||'')+' · '+esc(nka.ersteller||'')+'</div></div>'
       +'<div style="text-align:right">'
       +'<div style="font-size:12px;color:var(--red);font-weight:600">Nachz.: '+fmtEur(nka.gesamtNachzahlung||0)+'</div>'
       +'<div style="font-size:12px;color:var(--green);font-weight:600">Gutschr.: '+fmtEur(nka.gesamtGuthaben||0)+'</div>'
@@ -31197,7 +31345,7 @@ async function modalBrief(mieterId, objektId, entwurfId) {
     <div class="f"><label for="briefEmpf">An</label>
       <select id="briefEmpf" data-action-change="updateBriefAnrede">
         ${mieterId
-          ? `<option value="single">${mieter[0]?.mieter||'Mieter'} (WE ${mieter[0]?.weNr||'?'})</option>`
+          ? `<option value="single">${esc(mieter[0]?.mieter||'Mieter')} (WE ${esc(String(mieter[0]?.weNr||'?'))})</option>`
           : `<option value="all">Alle Mieter (${mieter.length})</option>
              ${mieter.map(m=>`<option value="${esc(m.id)}">${esc(m.mieter)} · WE ${esc(m.weNr)}</option>`).join('')}`}
       </select>
@@ -33699,6 +33847,7 @@ function mvPruefenA564(D){
   if(D.signaturWeg === 'pdf' && (D.kuendigungsverzicht || D.mietanpassung === 'staffel' || D.mietanpassung === 'index')){
     alert('Mit Staffelmiete, Indexmiete oder Kündigungsverzicht braucht der Vertrag die Unterschriften im Original auf Papier (§§ 550, 557a, 557b BGB).\n\nBitte unter „Unterschrift“ auf „Unterschrift auf Papier“ stellen.'); return false;
   }
+  if(!mvVerzichtPruefen(D)) return false;
   if(mvIstRenoModus(D)){
     const n = parseInt(D.mietfreiMonate, 10) || 0;
     if(n < 0 || n > 12){ toast('Mietfreie Monate: bitte 1 bis 12 eintragen'); return false; }
@@ -36250,7 +36399,7 @@ async function modalAushang(objektId) {
   showModal(`
     <div class="m-title"><i class="ti ti-news"></i> Hausaushang erstellen</div>
     <div class="f"><label>Objekt</label>
-      <input type="text" value="${obj?.name||''}" readonly style="background:var(--ink-05)"></div>
+      <input type="text" value="${escAttr(obj?.name||'')}" readonly style="background:var(--ink-05)"></div>
     <div class="f"><label for="aushAbsender">Absender</label>
       <select id="aushAbsender">
         <option value="hausverwaltung">Nadig Pfau Immobilienverwaltung</option>
@@ -36564,7 +36713,7 @@ async function ausstattungFormular(r){
     <div class="f"><label for="ausDatum">Datum</label>
       <input type="date" id="ausDatum" value="${esc(r.datum||today())}"></div>
     <div class="f"><label for="ausKosten">Kosten (€)</label>
-      <input type="number" step="0.01" id="ausKosten" value="${r.kosten||''}"></div>
+      <input type="number" step="0.01" id="ausKosten" value="${escAttr(r.kosten||'')}"></div>
     <div class="f"><label for="ausHandwerker">Handwerker / ausgeführt von</label>
       <input id="ausHandwerker" value="${esc(r.handwerker||'')}" placeholder="z. B. Name oder Firma"></div>
     <div class="f"><label for="ausGewaehr">Gewährleistung bis</label>
@@ -37275,7 +37424,7 @@ async function modalEditEinkauf(id) {
       <input type="text" id="ekArtikel" value="${escAttr(e.artikel)}"></div>
     <div class="f-row">
       <div class="f"><label for="ekMenge">Menge</label>
-        <input type="number" inputmode="decimal" id="ekMenge" value="${e.menge||''}" step="0.5"></div>
+        <input type="number" inputmode="decimal" id="ekMenge" value="${escAttr(e.menge||'')}" step="0.5"></div>
       <div class="f"><label for="ekEinheit">Einheit</label>
         <select id="ekEinheit">
           ${['Stk.','m','m²','kg','Liter','Packung','Set'].map(u=>`<option ${e.einheit===u?'selected':''}>${u}</option>`).join('')}
@@ -37283,7 +37432,7 @@ async function modalEditEinkauf(id) {
       </div>
     </div>
     ${e.status==='gekauft'?`<div class="f"><label for="ekPreis">Preis (€)</label>
-      <input type="number" inputmode="decimal" id="ekPreis" value="${e.preis||''}" step="0.01" placeholder="Tatsächlicher Kaufpreis"></div>`:''}
+      <input type="number" inputmode="decimal" id="ekPreis" value="${escAttr(e.preis||'')}" step="0.01" placeholder="Tatsächlicher Kaufpreis"></div>`:''}
     <div class="f"><label for="ekNotiz">Notiz</label>
       <textarea spellcheck="true" lang="de" id="ekNotiz" style="min-height:60px">${esc(e.notiz||'')}</textarea></div>
     <div class="f-row" style="margin-top:12px">
@@ -37496,7 +37645,7 @@ async function modalMieterhoehung(mieterId) {
   const obj = getObj(m.objektId);
   const history = m.miete_history || [];
   showModal(`
-    <div class="m-title"><i class="ti ti-trending-up"></i> Mieterhöhung – WE ${m.weNr}</div>
+    <div class="m-title"><i class="ti ti-trending-up"></i> Mieterhöhung – WE ${esc(String(m.weNr))}</div>
     <div style="font-size:13px;color:var(--ink-40);margin-bottom:10px">
       Aktuelle Miete: <strong>${fmtEur(m.miete)}</strong> · NK: <strong>${fmtEur(m.nk)}</strong>
     </div>
@@ -37533,7 +37682,7 @@ async function modalMieterhoehung(mieterId) {
     ${history.length ? `<div class="card-hdr" style="margin-top:10px;margin-bottom:6px"><i class="ti ti-history"></i> Miethistorie</div>
       <div style="font-size:12px;color:var(--ink-40)">
         ${history.slice(-3).reverse().map(h=>`<div style="padding:3px 0;border-bottom:1px solid var(--ink-10)">
-          ${fmtDate(h.datum)}: ${fmtEur(h.alteMiete)} → ${fmtEur(h.neueMiete)} (${h.grund||'–'})</div>`).join('')}
+          ${fmtDate(h.datum)}: ${fmtEur(h.alteMiete)} → ${fmtEur(h.neueMiete)} (${esc(h.grund||'–')})</div>`).join('')}
       </div>` : ''}
     <div class="f-row" style="margin-top:12px">
       <button class="btn btn-copper btn-full" data-action-click="saveMieterhoehung" data-arg="${escAttr(String(mieterId))}">
@@ -38570,7 +38719,7 @@ function personenZeileHTML(p, i){
       </div>
       <div class="f-row" style="margin-bottom:6px">
         <div class="f"><label style="font-size:10px" for="pGeb_${i}">Geburtsdatum</label>
-          <input type="date" id="pGeb_${i}" value="${p.geburtsdatum||''}" style="font-size:12px"></div>
+          <input type="date" id="pGeb_${i}" value="${escAttr(p.geburtsdatum||'')}" style="font-size:12px"></div>
         <div class="f"><label style="font-size:10px" for="pTel_${i}">Telefon</label>
           <input type="tel" id="pTel_${i}" value="${esc(p.telefon||'')}" style="font-size:12px" placeholder="optional"></div>
       </div>
@@ -38578,9 +38727,9 @@ function personenZeileHTML(p, i){
         <input type="email" id="pMail_${i}" value="${esc(p.email||'')}" style="font-size:12px" placeholder="optional"></div>
       <div class="f-row" style="margin-bottom:6px">
         <div class="f"><label style="font-size:10px" for="pAb_${i}">Dabei ab (NK-Wirkung)</label>
-          <input type="date" id="pAb_${i}" value="${p.ab||''}" style="font-size:12px" title="Ab diesem Monat zählt die Person in der NK-Abrechnung" data-action-change="mPersonenAuto"></div>
+          <input type="date" id="pAb_${i}" value="${escAttr(p.ab||'')}" style="font-size:12px" title="Ab diesem Monat zählt die Person in der NK-Abrechnung" data-action-change="mPersonenAuto"></div>
         <div class="f"><label style="font-size:10px" for="pBis_${i}">Dabei bis</label>
-          <input type="date" id="pBis_${i}" value="${p.bis||''}" style="font-size:12px" title="Letzter Monat, in dem die Person zählt (leer = unbefristet)" data-action-change="mPersonenAuto"></div>
+          <input type="date" id="pBis_${i}" value="${escAttr(p.bis||'')}" style="font-size:12px" title="Letzter Monat, in dem die Person zählt (leer = unbefristet)" data-action-change="mPersonenAuto"></div>
       </div>
       <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
         <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;color:${vp?'var(--copper)':'var(--ink-40)'};font-weight:${vp?'600':'400'}" title="Im Mietvertrag als Mietpartei genannt – erhält NKA und Mieterhöhung">
@@ -38726,9 +38875,9 @@ function mieterFormHTML(obj, m={}) {
     ${istVerwalter()?`
     <div class="f-row">
       <div class="f"><label for="mMiete">Miete (€)</label>
-        <input type="number" inputmode="decimal" id="mMiete" value="${m.miete||''}" step="0.01" data-action-input="mNkGeaendert"></div>
+        <input type="number" inputmode="decimal" id="mMiete" value="${escAttr(m.miete||'')}" step="0.01" data-action-input="mNkGeaendert"></div>
       <div class="f"><label for="mNk">NK-Vorauszahlung (€/Monat)</label>
-        <input type="number" inputmode="decimal" id="mNk" value="${m.nk||''}" step="0.01" data-action-input="mNkGeaendert"></div>
+        <input type="number" inputmode="decimal" id="mNk" value="${escAttr(m.nk||'')}" step="0.01" data-action-input="mNkGeaendert"></div>
     </div>
     <div id="mNkAbBox" style="display:none;background:var(--ink-05);border-radius:8px;padding:8px 10px;margin-bottom:8px">
       <div class="f" style="margin-bottom:6px"><label for="mNkAb">Neuer Betrag gilt ab Monat</label>
@@ -38752,11 +38901,11 @@ function mieterFormHTML(obj, m={}) {
       <div class="f"><label>Einzug</label>
         <input type="date" id="mEinzug" value="${mieterEinzugISO(m)}"></div>
       ${istVerwalter()?`<div class="f"><label for="mKaution">Kaution (€)</label>
-        <input type="number" inputmode="decimal" id="mKaution" value="${m.kaution||''}" step="0.01"></div>`:''}
+        <input type="number" inputmode="decimal" id="mKaution" value="${escAttr(m.kaution||'')}" step="0.01"></div>`:''}
     </div>
     <div class="f-row">
       ${istVerwalter()?`<div class="f"><label for="mGekuendigt">Gekündigt am</label>
-        <input type="date" id="mGekuendigt" value="${m.gekuendigtAm||''}" data-action-change="mEditKuendigungChange">
+        <input type="date" id="mGekuendigt" value="${escAttr(m.gekuendigtAm||'')}" data-action-change="mEditKuendigungChange">
         <div style="font-size:10px;color:var(--ink-40);margin-top:2px">Eingang der Mieter-Kündigung. Berechnet das Auszugsdatum automatisch (§ 573c Abs. 1 BGB, 3 Monate).</div></div>`:''}
       <div class="f"><label for="mAuszug">Auszug</label>
         <input type="date" id="mAuszug" value="${mieterAuszugISO(m)}">
@@ -38771,13 +38920,13 @@ function mieterFormHTML(obj, m={}) {
     </div>
     ${istVerwalter()?`<div class="f-row">
       <div class="f"><label>Vertragsmodell / Vertragswerk</label>
-        <input type="text" id="mVertragsmodell" value="${m.vertragsmodell||''}" placeholder="z. B. Nadig Neu, Patrizia, Allianz">
+        <input type="text" id="mVertragsmodell" value="${escAttr(m.vertragsmodell||'')}" placeholder="z. B. Nadig Neu, Patrizia, Allianz">
         <div style="font-size:10px;color:var(--ink-40);margin-top:2px">Vertragswerk des Mietvertrags (bei Bestandsübernahme: Voreigentümer).</div></div>
     </div>`:''}
     ${krFormHTML(m)}
     ${istVerwalter()?`<div class="f-row">
       <div class="f"><label for="mMieteSeit">Aktuelle Miete gezahlt seit</label>
-        <input type="date" id="mMieteSeit" value="${m.mieteSeitISO||''}">
+        <input type="date" id="mMieteSeit" value="${escAttr(m.mieteSeitISO||'')}">
         <div style="font-size:10px;color:var(--ink-40);margin-top:2px">Datum, seit dem die aktuelle Gesamtmiete gezahlt wird (z. B. nach Mieterhöhung). Wird für die Mietbescheinigung übernommen. Leer = Einzugsdatum.</div></div>
     </div>`:''}
     <div class="f-row">
@@ -38891,7 +39040,7 @@ async function modalAddMieter(objektId) {
     <div class="f"><label for="mWeSelect">Wohneinheit *</label>
       <select id="mWeSelect" data-action-change="onAddMieterWeChange">
         <option value="">– Wohnung wählen –</option>
-        ${weNrs.map(w=>`<option value="${w}">WE ${w}${weMap[w].etage?' · '+weMap[w].etage:''}${weMap[w].mieter&&!weMap[w].leerstand?' · derzeit: '+weMap[w].mieter:' · Leerstand'}</option>`).join('')}
+        ${weNrs.map(w=>`<option value="${escAttr(w)}">WE ${esc(w)}${weMap[w].etage?' · '+esc(weMap[w].etage):''}${weMap[w].mieter&&!weMap[w].leerstand?' · derzeit: '+esc(weMap[w].mieter):' · Leerstand'}</option>`).join('')}
         <option value="__neu">+ Neue Wohneinheit anlegen</option>
       </select>
       <div style="font-size:11px;color:var(--ink-40);margin-top:4px">
@@ -39457,6 +39606,7 @@ async function modalEditMieter(id) {
       </button>
       <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>
     </div>`);
+  await kvAnbringen(id);
   vzHistInit(m); vzHistRender();
   mfInit(m); mfRender();
   _vorschlagStart = _vorschlag ? { id, maske: vorschlagMaske() } : null;
@@ -39750,6 +39900,61 @@ function kuendigungGrenzfall(eingangISO){
   const ziel=new Date(jy, (jm-1)+3, 0);
   return `${ziel.getFullYear()}-${String(ziel.getMonth()+1).padStart(2,'0')}-${String(ziel.getDate()).padStart(2,'0')}`;
 }
+const KV_ZAHL = { ein:1, eines:1, einem:1, zwei:2, drei:3, vier:4, 'fünf':5 }, KV_MAX_MONATE = 48;
+function kvTagNach(iso, n){ return ymd(plusTage(new Date(iso + 'T12:00:00'), n)); }
+function kvLesen(d, abschluss){
+  if(!d || !d.kuendigungsverzicht) return null;
+  const text = String(d.kuendigungsverzichtText || '').replace(/\s+/g, ' ').trim(), r = { text, monate:0, bis:'', abschluss:abschluss || '', zumAblauf:/(?:erstmals|frühestens)[^.]*zum Ablauf|zum Ablauf (?:dieses|dieser|des|der) /i.test(text) };
+  const t = /bis (?:zum |einschließlich |einschl\. )*(\d{1,2})\. ?(\d{1,2})\. ?(\d{4})/i.exec(text), m = /(\d{1,3}|eine[ms]|ein|zwei|drei|vier|fünf)(?: \([^)]{1,20}\))? ?(Monat|Jahr)/i.exec(text);
+  if(t) r.bis = _isoDatum(t[3] + '-' + t[2].padStart(2, '0') + '-' + t[1].padStart(2, '0'));
+  else if(m){
+    r.monate = (KV_ZAHL[m[1].toLowerCase()] || parseInt(m[1], 10) || 0) * (/jahr/i.test(m[2]) ? 12 : 1);
+    const ab = /ab (?:Vertragss|Abschluss|Unterzeichnung|Unterschrift)/i.test(text) ? r.abschluss : _isoDatum(d.mietbeginn);
+    if(ab && r.monate) r.bis = kvTagNach(fristPlusMonate(ab, r.monate), -1);
+  }
+  return r;
+}
+function kvEnde(kv, eingang){
+  const normal = berechneAuszugNachKuendigung(eingang);
+  if(!kv) return normal; if(!kv.bis) return '';
+  if(kv.zumAblauf) return normal > kv.bis ? normal : kv.bis;
+  return eingang > kv.bis ? normal : berechneAuszugNachKuendigung(kvTagNach(kv.bis, 1));
+}
+function kvZuLang(kv){ return !!(kv && kv.bis && kv.abschluss && kvEnde(kv, kv.abschluss) > fristPlusMonate(kv.abschluss, KV_MAX_MONATE)); }
+async function kvLaden(mieterId){
+  const l = (await idbGetAll('mv_entwuerfe', 'mieterId', mieterId).catch(() => [])).sort((a, b) => zeitWert(b.erstelltAm) - zeitWert(a.erstelltAm)), e = l[0];
+  return { vertrag:!!e, kv:e ? kvLesen(e.entwurf, String(e.erstelltAm || '').slice(0, 10)) : null };
+}
+async function kvAnbringen(mieterId){
+  const el = document.getElementById('mGekuendigt'); if(!el || !mieterId) return;
+  const x = await kvLaden(mieterId); if(el.isConnected) el.dataset.kv = JSON.stringify(x);
+}
+function kvHinweisHTML(kv, eingang){
+  const normal = berechneAuszugNachKuendigung(eingang), ende = kvEnde(kv, eingang), knopf = (iso, text) => '<button type="button" class="btn btn-sm" style="width:100%;min-height:38px;margin-top:6px;justify-content:center;white-space:normal" data-action-click="kvUebernehmen" data-arg="' + iso + '">' + text + '</button>';
+  return '<div style="border:1px solid var(--amber);border-radius:8px;padding:10px;margin-top:6px;font-size:12px;line-height:1.5;color:var(--ink)"><i class="ti ti-alert-triangle" style="color:var(--amber)"></i> '
+    + (ende ? '<b>Kündigungsverzicht bis ' + datumDe(kv.bis) + '.</b> Nach dem Vertragstext endet die Miete frühestens zum ' + datumDe(ende) + '. Bitte den Termin wählen.'
+      : '<b>Im Vertrag steht ein Kündigungsverzicht.</b> Seine Dauer ist nicht lesbar. Bitte im Vertrag prüfen.')
+    + '<div class="ab-klein" style="margin-top:4px;overflow-wrap:anywhere">Vertragstext: „' + esc((kv.text || 'leer').replace(/\.$/, '')) + '“. Für eine außerordentliche Kündigung gilt der Verzicht nicht.</div>'
+    + (kvZuLang(kv) ? '<div class="ab-klein" style="margin-top:4px">Bindung über vier Jahre ab Vertragsschluss: Als vorformulierte Klausel ist sie in der Regel unwirksam (BGH, 08.12.2010 – VIII ZR 86/10), dann gilt die normale Frist. Anwalt prüfen.</div>' : '')
+    + (ende ? knopf(ende, datumDe(ende) + ' übernehmen') : '') + knopf(normal, ende ? datumDe(normal) + ', wenn Sie früher zustimmen' : datumDe(normal) + ' (ohne Verzicht)') + '</div>';
+}
+function kvUebernehmen(iso){ const a = document.getElementById('mAuszug'); if(a){ a.value = iso; toast('Mietende ' + datumDe(iso) + ' eingetragen, bitte speichern'); } }
+function kvBriefText(text, kv, eingang, aus){
+  if(!kv || !eingang || !aus) return text;
+  const ende = kvEnde(kv, eingang); if(ende && ende === berechneAuszugNachKuendigung(eingang)) return text;
+  const satz = ende && aus >= ende ? ' Wegen des vereinbarten Kündigungsverzichts wirkt Ihre Kündigung erst zu diesem Termin.' : ' Mit diesem Termin sind wir trotz des vereinbarten Kündigungsverzichts einverstanden.';
+  return text.replace('** endet (§ 573c Abs. 1 BGB).', '** endet.' + satz);
+}
+function mvVerzichtPruefen(D){
+  if(!D.kuendigungsverzicht) return true;
+  const kv = kvLesen(D, today());
+  if(!kv.bis){ toast('Kündigungsverzicht: Bitte die Dauer eintragen, zum Beispiel „24 Monaten“.', 6000); return false; }
+  if(!kvZuLang(kv)) return true;
+  let max = KV_MAX_MONATE; const b = _isoDatum(D.mietbeginn), grenze = fristPlusMonate(today(), KV_MAX_MONATE);
+  while(b && max > 0 && kvEnde({ bis:kvTagNach(fristPlusMonate(b, max), -1), zumAblauf:kv.zumAblauf }, today()) > grenze) max--;
+  return confirm('Kündigungsverzicht über vier Jahre\n\nAls vorformulierte Klausel ist er in der Regel unwirksam, wenn der Mieter nicht spätestens vier Jahre nach Vertragsschluss ausziehen kann (BGH, 08.12.2010 – VIII ZR 86/10).\n\nMit diesem Mietbeginn sind höchstens ' + max + ' Monate möglich.\n\nTrotzdem erzeugen?');
+}
+registerActions({ kvUebernehmen });
 function mEditKuendigungChange(){
   const kEl=document.getElementById('mGekuendigt');
   const aEl=document.getElementById('mAuszug');
@@ -39759,9 +39964,16 @@ function mEditKuendigungChange(){
   if(!iso){ if(hint) hint.textContent=''; return; }
   const aus=berechneAuszugNachKuendigung(iso);
   if(aus){
-    aEl.value=aus;
+    let kv=null; try{ kv=JSON.parse(kEl.dataset.kv||'null'); }catch(_){}
+    if(kv && kv.kv && kvEnde(kv.kv, iso)!==aus){
+      if(aEl.value && aEl.value===aEl.dataset.auto) aEl.value='';
+      if(hint) hint.innerHTML=kvHinweisHTML(kv.kv, iso);
+      return;
+    }
+    aEl.value=aEl.dataset.auto=aus;
     const d=new Date(aus);
-    if(hint) hint.innerHTML='<i class="ti ti-calculator"></i> Auszug nach § 573c Abs. 1 BGB berechnet ('+d.toLocaleDateString('de-DE')+'). Vorschlag – bei Kündigung um den Monatsanfang (3-Werktage-Karenz) und bei Nachmieter prüfen/änderbar.';
+    if(hint) hint.innerHTML='<i class="ti ti-calculator"></i> Auszug nach § 573c Abs. 1 BGB berechnet ('+d.toLocaleDateString('de-DE')+'). Vorschlag – bei Kündigung um den Monatsanfang (3-Werktage-Karenz) und bei Nachmieter prüfen/änderbar.'
+      + (kv && !kv.vertrag ? ' Kein Vertrag in der App: Bitte nachsehen, ob ein Kündigungsverzicht vereinbart ist.' : '');
     const _gf = kuendigungGrenzfall(iso);
     if(hint && _gf) hint.innerHTML += '<div style="margin-top:4px;color:#9E5E24"><i class="ti ti-alert-triangle"></i> Grenzfall § 193 BGB: '
       + 'Der dritte Werktag ist ein Samstag. Ob diese Kündigung noch zum '+new Date(_gf).toLocaleDateString('de-DE')
@@ -40741,7 +40953,7 @@ async function modalKaution(mieterId, entwurf){
   const ueber = max3>0 && betr>max3+0.005;
   showModal(`
     <div class="m-title"><i class="ti ti-lock-dollar"></i> Kaution – ${esc(m.mieter)}</div>
-    <div style="font-size:11px;color:var(--ink-40);margin-bottom:10px">${esc(obj?.name||'')} · WE ${m.weNr}</div>
+    <div style="font-size:11px;color:var(--ink-40);margin-bottom:10px">${esc(obj?.name||'')} · WE ${esc(String(m.weNr))}</div>
 
     ${kalt>0?`<div style="font-size:11px;background:var(--ink-05);border-radius:8px;padding:8px 10px;margin-bottom:10px;color:var(--ink-60)">
       <i class="ti ti-scale"></i> Höchstbetrag nach § 551 Abs. 1 BGB (3 Nettokaltmieten): <strong>${fmtEur(max3)}</strong>
@@ -40760,9 +40972,9 @@ async function modalKaution(mieterId, entwurf){
     </div>
     <div class="f-row">
       <div class="f"><label for="kdBetrag">Vereinbarter Betrag (€)</label>
-        <input type="number" inputmode="decimal" id="kdBetrag" value="${betr||''}" step="0.01" data-action-input="kautionSaldoRender"></div>
+        <input type="number" inputmode="decimal" id="kdBetrag" value="${escAttr(betr||'')}" step="0.01" data-action-input="kautionSaldoRender"></div>
       <div class="f"><label for="kdEingang">Eingang / Beginn</label>
-        <input type="date" id="kdEingang" value="${kd.eingang||''}"></div>
+        <input type="date" id="kdEingang" value="${escAttr(kd.eingang||'')}"></div>
     </div>
 
     <!-- Anlage-Block: Konto / Verzinsung -->
@@ -40772,7 +40984,7 @@ async function modalKaution(mieterId, entwurf){
         <div class="f"><label for="kdBank">Kreditinstitut / Anlage</label>
           <input type="text" id="kdBank" value="${esc(kd.kontoBank||'')}" placeholder="z. B. Sparkasse Krefeld"></div>
         <div class="f"><label for="kdZins">Verzinsung (% p.a.)</label>
-          <input type="number" inputmode="decimal" id="kdZins" value="${kd.verzinsung||''}" step="0.01" placeholder="marktüblich"></div>
+          <input type="number" inputmode="decimal" id="kdZins" value="${escAttr(kd.verzinsung||'')}" step="0.01" placeholder="marktüblich"></div>
       </div>
       <div class="f"><label for="kdIban">IBAN Kautionskonto</label>
         <input type="text" id="kdIban" value="${esc(kd.kontoIban||'')}" placeholder="getrennt vom Vermögen des Vermieters" autocomplete="off" data-iban></div>
@@ -40875,7 +41087,7 @@ async function modalKautionZins(mieterId){
 
     <div class="f-row">
       <div class="f"><label for="kzBetrag">Kautionsbetrag (€)</label>
-        <input type="number" inputmode="decimal" id="kzBetrag" value="${kautBetrag||''}" step="0.01"></div>
+        <input type="number" inputmode="decimal" id="kzBetrag" value="${escAttr(kautBetrag||'')}" step="0.01"></div>
       <div class="f"><label for="kzNkEinbehalt">NK-Sicherheitseinbehalt (€)</label>
         <input type="number" inputmode="decimal" id="kzNkEinbehalt" value="" step="0.01" placeholder="optional"></div>
     </div>
@@ -40926,9 +41138,9 @@ function kzAbzugRender(){
   wrap.innerHTML=list.map((a,i)=>`
     <div class="f-row" style="align-items:flex-end;margin-bottom:4px">
       <div class="f" style="flex:0 0 36%"><label style="font-size:10px" for="kzAbzDat_${i}">Datum</label>
-        <input type="date" id="kzAbzDat_${i}" value="${a.datum||''}"></div>
+        <input type="date" id="kzAbzDat_${i}" value="${escAttr(a.datum||'')}"></div>
       <div class="f" style="flex:0 0 28%"><label style="font-size:10px" for="kzAbzBet_${i}">Betrag (€)</label>
-        <input type="number" inputmode="decimal" id="kzAbzBet_${i}" value="${a.betrag||''}" step="0.01"></div>
+        <input type="number" inputmode="decimal" id="kzAbzBet_${i}" value="${escAttr(a.betrag||'')}" step="0.01"></div>
       <div class="f"><label style="font-size:10px" for="kzAbzGrund_${i}">Grund</label>
         <input type="text" id="kzAbzGrund_${i}" value="${esc(a.grund||'')}" placeholder="z. B. Schadenersatz"></div>
       <button type="button" class="btn btn-sm btn-danger" onclick="kzAbzugDel(${i})" style="margin-bottom:2px"><i class="ti ti-trash"></i></button>
@@ -41111,9 +41323,9 @@ function kautionRatenRender(){
     <div style="border:1px solid var(--ink-10);border-radius:8px;padding:8px;margin-bottom:6px;${erhalten?'background:var(--green-l,rgba(46,160,67,.07))':''}">
       <div class="f-row" style="align-items:flex-end;margin-bottom:5px">
         <div class="f" style="max-width:130px"><label style="font-size:9px" for="kdRatenDat_${i}">Fällig am</label>
-          <input type="date" id="kdRatenDat_${i}" value="${r.datum||''}" style="font-size:12px"></div>
+          <input type="date" id="kdRatenDat_${i}" value="${escAttr(r.datum||'')}" style="font-size:12px"></div>
         <div class="f"><label style="font-size:9px" for="kdRatenBet_${i}">Betrag (€)</label>
-          <input type="number" inputmode="decimal" id="kdRatenBet_${i}" value="${r.betrag||''}" step="0.01" style="font-size:12px" data-action-input="kautionSaldoRender"></div>
+          <input type="number" inputmode="decimal" id="kdRatenBet_${i}" value="${escAttr(r.betrag||'')}" step="0.01" style="font-size:12px" data-action-input="kautionSaldoRender"></div>
         <button type="button" class="btn btn-sm btn-danger" onclick="kautionRatenRemove(${i})" style="flex-shrink:0"><i class="ti ti-trash"></i></button>
       </div>
       <div class="f-row" style="align-items:flex-end">
@@ -41121,7 +41333,7 @@ function kautionRatenRender(){
           <input type="checkbox" id="kdRatenErh_${i}" ${erhalten?'checked':''} onchange="kautionRatenToggleErhalten(${i})" style="width:16px;height:16px"> erhalten
         </label>
         <div class="f" style="max-width:130px"><label style="font-size:9px">erhalten am</label>
-          <input type="date" id="kdRatenErhAm_${i}" value="${r.erhaltenAm||''}" style="font-size:12px"></div>
+          <input type="date" id="kdRatenErhAm_${i}" value="${escAttr(r.erhaltenAm||'')}" style="font-size:12px"></div>
         <div class="f"><label style="font-size:9px" for="kdRatenNot_${i}">Notiz</label>
           <input type="text" id="kdRatenNot_${i}" value="${esc(r.notiz||'')}" style="font-size:12px"></div>
       </div>
@@ -41163,11 +41375,11 @@ function kautionBewRender(){
             ${KAUTION_BEW_ARTEN.map(x=>`<option value="${x.val}" ${b.art===x.val?'selected':''}>${x.label}</option>`).join('')}
           </select></div>
         <div class="f" style="max-width:120px"><label style="font-size:9px" for="kdBewDat_${i}">Datum</label>
-          <input type="date" id="kdBewDat_${i}" value="${b.datum||''}" style="font-size:12px"></div>
+          <input type="date" id="kdBewDat_${i}" value="${escAttr(b.datum||'')}" style="font-size:12px"></div>
       </div>
       <div class="f-row" style="align-items:flex-end">
         <div class="f" style="max-width:120px"><label style="font-size:9px" for="kdBewBet_${i}">Betrag (€)</label>
-          <input type="number" inputmode="decimal" id="kdBewBet_${i}" value="${b.betrag||''}" step="0.01" style="font-size:12px" data-action-input="kautionSaldoRender"></div>
+          <input type="number" inputmode="decimal" id="kdBewBet_${i}" value="${escAttr(b.betrag||'')}" step="0.01" style="font-size:12px" data-action-input="kautionSaldoRender"></div>
         <div class="f"><label style="font-size:9px" for="kdBewNot_${i}">Notiz</label>
           <input type="text" id="kdBewNot_${i}" value="${esc(b.notiz||'')}" style="font-size:12px"></div>
         <button class="btn btn-sm btn-danger" onclick="kautionBewRemove(${i})" style="flex-shrink:0"><i class="ti ti-trash"></i></button>
@@ -44901,7 +45113,7 @@ async function modalEditUser(id){
     <div class="f"><label for="euWochenSoll">Wochensoll (Stunden) – für Stundenkonto</label>
       <input type="number" id="euWochenSoll" value="${u.wochenSoll!=null?u.wochenSoll:40}" min="0" max="60" step="0.5" inputmode="decimal"></div>
     <div class="f"><label for="euEintritt">Eintrittsdatum – Soll zählt erst ab hier</label>
-      <input type="date" id="euEintritt" value="${u.eintritt||''}"></div>
+      <input type="date" id="euEintritt" value="${escAttr(u.eintritt||'')}"></div>
     <div class="f"><label for="euUrlaub">Urlaubsanspruch (Tage/Jahr)</label>
       <input type="number" id="euUrlaub" value="${u.urlaubProJahr!=null?u.urlaubProJahr:30}" min="0" max="40" step="1" inputmode="numeric"></div>
     <div class="f"><label for="euFarbe">Farbe für „Wer bearbeitet das gerade?“</label>
@@ -54330,7 +54542,7 @@ async function modalRechnungErfassen(rechnung){
       <div class="f" style="flex:1"><label for="rBetrag">Betrag (brutto) € *</label>
         <input type="number" inputmode="decimal" step="0.01" id="rBetrag" value="${r.betrag!=null?r.betrag:''}" placeholder="0,00" data-action-input="rechnPosSummePruefen"></div>
       <div class="f" style="flex:1"><label for="rFaellig">Fällig bis</label>
-        <input type="date" id="rFaellig" value="${r.faellig||''}"></div>
+        <input type="date" id="rFaellig" value="${escAttr(r.faellig||'')}"></div>
     </div>
 
     <!-- v276: Endabrechnungen weisen oft ein Guthaben aus. Der Betrag oben ist
@@ -54341,7 +54553,7 @@ async function modalRechnungErfassen(rechnung){
       <div class="f" style="flex:1"><label for="rGuthaben">Guthaben / Erstattung €</label>
         <input type="number" inputmode="decimal" step="0.01" id="rGuthaben" value="${r.guthaben!=null?r.guthaben:''}" placeholder="nur bei Erstattung"></div>
       <div class="f" style="flex:1"><label for="rGuthabenDatum">Erstattung am</label>
-        <input type="date" id="rGuthabenDatum" value="${r.guthabenDatum||''}"></div>
+        <input type="date" id="rGuthabenDatum" value="${escAttr(r.guthabenDatum||'')}"></div>
     </div>
     <div id="rGuthabenHinweis" style="display:none;font-size:11px;color:var(--copper,#b87333);margin:-4px 0 8px">
       <i class="ti ti-info-circle"></i> Der Betrag oben bleibt der Aufwand für die Abrechnung.
@@ -54397,9 +54609,9 @@ async function modalRechnungErfassen(rechnung){
     <div id="rLeistungWrap" style="display:none">
       <div class="f-row">
         <div class="f" style="flex:1"><label for="rLeistungVon">Leistung von</label>
-          <input type="date" id="rLeistungVon" value="${r.leistungVonISO||''}"></div>
+          <input type="date" id="rLeistungVon" value="${escAttr(r.leistungVonISO||'')}"></div>
         <div class="f" style="flex:1"><label for="rLeistungBis">Leistung bis</label>
-          <input type="date" id="rLeistungBis" value="${r.leistungBisISO||''}"></div>
+          <input type="date" id="rLeistungBis" value="${escAttr(r.leistungBisISO||'')}"></div>
       </div>
       <div id="rLeistungInfo" style="font-size:11px;color:var(--ink-40);margin:-4px 0 10px">Ohne Angabe zählt in der Nebenkostenabrechnung das Rechnungsdatum.</div>
     </div>

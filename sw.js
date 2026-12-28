@@ -1,6 +1,6 @@
 
 'use strict';
-const CACHE = 'nadigpfau-A616';
+const CACHE = 'nadigpfau-A620';
 const NAV_WARTEZEIT_MS = 3000;
 const CORE = [
   './',
