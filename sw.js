@@ -1,11 +1,11 @@
 
 'use strict';
-const CACHE = 'nadigpfau-A621';
+const CACHE = 'nadigpfau-A627';
 const NAV_WARTEZEIT_MS = 3000;
 const CORE = [
   './',
   './index.html',
-  './app.css?v=c4',
+  './app.css?v=c7',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
@@ -64,5 +64,18 @@ self.addEventListener('fetch', event => {
     }).catch(() => null);
     event.waitUntil(netzP);
     return treffer || (await netzP) || Response.error();
+  })());
+});
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const seite = event.notification.data && event.notification.data.seite || '';
+  event.waitUntil((async () => {
+    const offen = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter(c => c.url.startsWith(self.registration.scope) && !/auth\.html/.test(c.url));
+    if (offen.length) {
+      const c = offen.find(x => x.visibilityState === 'visible') || offen[0];
+      c.postMessage({ typ: 'meldung', seite });
+      return c.focus().catch(() => null);
+    }
+    return self.clients.openWindow('./');
   })());
 });

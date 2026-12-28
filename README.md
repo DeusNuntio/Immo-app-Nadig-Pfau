@@ -30,6 +30,10 @@ anderes Gerät etwas geändert hat (seit A594). Über Mobilfunk lädt sie große
 Ändern zwei Geräte dieselben Sammlungen (Wohnungsdaten eines Hauses, Finanzposten, regelmäßige Punkte, Textvorlagen,
 Gebäudedaten), gilt je Eintrag die spätere Änderung (seit A595). Vollen Schutz gibt es erst, wenn alle Geräte A595 oder neuer haben.
 
+Beim Erfassen einer Rechnung steht der Beleg seit A623 oben, weil er die Felder darunter füllt. Eine schon erfasste Rechnung
+(gleiche Nummer beim gleichen Lieferanten) meldet die Maske und fragt beim Speichern nach; Import, Mail und Papierbelege prüfen das
+schon länger.
+
 Entwürfe der Nebenkostenabrechnung merken sich seit A598, aus welchen Rechnungen ein Betrag stammt. Speichert ein Gerät mit
 älterer Fassung denselben Entwurf, bleibt der Betrag erhalten, die Herkunft geht verloren.
 
@@ -55,6 +59,29 @@ prüft die App seit A615 den frühesten Termin nach dem Zugang des Schreibens; d
 Eine neue Stellplatzmiete gilt seit A616 nur mit vertraglicher Grundlage oder Zustimmung des Mieters (`naechsteMiete.grundlage`, `mieteOffen`).
 Vormerkungen aus älteren Fassungen warten am Stellplatz auf eine Bestätigung.
 
+Die Nebenkostenmasken zeigen seit A617 je Mieter nur das Heizkostenfeld; Einzug, Auszug, Vorauszahlung, Sonstiges und Bemerkung
+klappen auf. Abweichende Werte nennt die Zeile auch zugeklappt.
+
+Die Startseite der Verwaltung ist seit A621 aufgeräumt: Beim Start ist jede Karte zugeklappt, alles Übrige steht unter
+„Weitere Bereiche“, weitere Schnellknöpfe unter „Mehr“. Unter „Startseite anpassen“ schaltet der Haken „Aufgeräumt“ zur früheren
+Ansicht zurück (`kompakt` in `settings/dash_konfig_<Benutzer>`, gilt auf allen Geräten). Der Aufbau für Hausmeister bleibt gleich.
+
+Seit A624 zeigt die App Meldungen zu fälligen Aufgaben, Terminen und neuen Mängeln über den Service Worker; Android lässt es anders nicht zu.
+Sie erscheinen nur, solange die App offen ist oder im Hintergrund läuft. Die rote Zahl in der Leiste zählt bei der Verwaltung nur
+Überfälliges, heute Fälliges und die Tagesliste.
+
+Listen und Seiten der Verwaltung sind seit A625–A627 gruppiert: To Dos nach Frist, Mängel nach Schwere, die Mieterseite mit Kontakt oben und
+Bereichen zum Aufklappen, die Hausseite mit den Mietern zuerst, Finanzen mit drei zugeklappten Bereichen (die wichtigste Zahl steht in der
+Zeile), Rechnungen nach Überfällig, Offen und Bezahlt. Was aufgeklappt ist, merkt sich die App bis zum Schließen (`_aufGrStand`).
+Für Hausmeister ist der Aufbau unverändert.
+
+Versorgerverträge für Strom, Gas, Wärme und Internet ohne Laufzeit oder Kündigungsfrist meldet seit A618 die Startseite, ebenso beendete
+Verträge ohne Folgevertrag, auslaufende Preisgarantien und angekündigte Preiserhöhungen. Ausgeblendete Hinweise (`hinweisAus`) kommen
+nach einem Jahr wieder.
+
+Beim Eintragen einer Mieterkündigung beachtet die App seit A619 einen Kündigungsverzicht aus dem zuletzt in der App erzeugten
+Mietvertrag. Verträge, die nicht in der App erzeugt wurden, kennt sie nicht und weist darauf hin.
+
 Die Größe der Abgleichdatei zeigt die App unter Einstellungen → Sync & Geräte → Datenspeicher je Bereich und Dokumentart (seit A604).
 Neue Schreiben und Abrechnungen legt sie kleiner ab: Unterschriften der Verwaltung in Druckgröße, gleiche Bilder in der
 Gesamtaufstellung nur einmal. Vorhandene lassen sich dort auf Knopfdruck verkleinern. Ältere Fassungen lesen die kleinen Dokumente
@@ -75,6 +102,11 @@ von Mietern geprüft (seit A581).
 
 Das Fehlerprotokoll (Einstellungen → Sync & Geräte, seit A586) bleibt auf dem Gerät. Mailadressen, IBAN, Nummern und
 Schlüssel werden darin unkenntlich gemacht.
+
+Texte aus Datenfeldern werden vor der Anzeige maskiert (seit A620 auch in den Masken für Bewerber, Briefe, neue Mieter,
+Zähler und Versorger). Links sind nur mit `http` oder `https` anklickbar, seit A622 auch bei Anhängen, Fotos aus dem
+Mieterportal und Vertragsdokumenten (`netzAdresse`).
+Seit A627 sind auch Datums-, Zahlen- und Artfelder sowie Belegbilder maskiert.
 
 Heizkostenabrechnungen des Messdienstes (PDF, seit A603) liest die App auf dem Gerät, übertragen wird nichts. Den PDF-Leser
 lädt sie bei Bedarf von `cdn.jsdelivr.net` und prüft ihn gegen eine hinterlegte Prüfsumme.
