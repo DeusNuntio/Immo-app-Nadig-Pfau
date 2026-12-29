@@ -19,23 +19,39 @@ die Daten liegen auf dem Gerät und werden über das eigene Cloud-Konto abgeglic
    sonst erreicht die neue Fassung die Geräte nicht.
 2. Alle Dateien gemeinsam hochladen. Bei langsamer Verbindung kann einmal noch die
    vorige Fassung erscheinen; der zweite Start zählt.
-3. Alle Geräte aktualisieren. Das feldweise Zusammenführen beim Abgleich (seit A576) schützt
+3. Ist die App auf einem Gerät zweimal offen und ändert sich die Datenbankversion (`DB_VER`), bittet das alte Fenster seit A642 um
+   Neuladen. Fassungen davor blockieren den Start der neuen; die App sagt dann, dass das andere Fenster zu schließen ist.
+4. Alle Geräte aktualisieren. Das feldweise Zusammenführen beim Abgleich (seit A576) schützt
    erst vollständig, wenn kein Gerät mehr mit einer älteren Fassung arbeitet.
 
 ## Rechnungen und Konten (seit A639)
 
 - Offene Rechnungen werden mit Kontoauszügen, den Kontenlisten (Excel) und den Bankexporten (CSV im Unterordner `Bankdaten`) abgeglichen.
   Voraussetzung ist der OneDrive-Ordner unter Einstellungen → Fibu. Listen und Exporte werden nur gelesen, auf Geräten der Verwaltung
-  alle sechs Stunden geprüft und nur bei einer Änderung geladen (nicht im Datensparmodus).
+  alle sechs Stunden geprüft und nur bei einer Änderung geladen (nicht im Datensparmodus). Wird das Lesen
+  unterbrochen (App geschlossen, Netz weg), folgt der nächste Versuch nach 10, 20, 40 … Minuten (seit A641).
 - Als bezahlt gilt: Betrag und Rechnungsnummer, oder Betrag und Lieferant (5 Tage vor bis 120 Tage nach dem Rechnungsdatum), oder bis zu 4 % Skonto
   mit Nummer und Lieferant. Von Hand auf „offen“ gestellte Rechnungen bleiben offen.
 - Steht in der Notiz einer offenen Rechnung eine gültige IBAN, zeigt die Rechnung die Überweisungsdaten zum Kopieren und als QR-Code.
 - Belege aus übernommenen E-Mails liegen als Datei in `NadigPfau/Buchhaltung/Rechnungen/<Jahr>`; ohne Anmeldung bei OneDrive bleiben sie in der App.
 
+## Neue Miete und Grundriss (seit A643/A644)
+
+- In den Wohnungsinfos rechnen sich Kaltmiete und € je m² gegenseitig aus. Vorgeschlagen werden die bisherige Miete, der Mietspiegel
+  und die Obergrenze der Mietpreisbremse (§ 556d BGB, nur in Gemeinden der Mieterschutzverordnung NRW), auf volle Euro abgerundet.
+  Der Mietspiegelwert steht in den Gebäudedaten des Hauses. Gespeichert wird nur die Monatsmiete.
+- Grundrisse als PDF zeigt die App als Bild (bis sechs Seiten). Antippen öffnet sie groß; zwei Finger, Mausrad oder Doppeltipp zoomen.
+  Für die Vorschau lädt die App den PDF-Leser; ohne Netz bleibt der Weg über das Herunterladen.
+
 ## Abgleich
 
 Eine offene App fragt beim Zurückkehren und alle drei Minuten die Kennung der Abgleichdatei ab und lädt sie nur, wenn ein
 anderes Gerät etwas geändert hat (seit A594). Über Mobilfunk lädt sie große Dateien erst nach dem Antippen von „Neue Änderungen“.
+
+Änderungen, die noch nicht hochgeladen sind, merkt sich das Gerät (seit A642). Scheitert das Hochladen, bleibt der Punkt an der
+Wolke rot, auch wenn das Laden danach klappt. Die App versucht es nach 1, 5, 15 und dann alle 30 Minuten erneut (große Datei über
+Mobilfunk: 15, dann 60), außerdem bei Rückkehr in die App und sobald wieder Netz da ist. Nach zehn Minuten steht es bei der
+Verwaltung oben auf der Startseite.
 
 Ändern zwei Geräte dieselben Sammlungen (Wohnungsdaten eines Hauses, Finanzposten, regelmäßige Punkte, Textvorlagen,
 Gebäudedaten), gilt je Eintrag die spätere Änderung (seit A595). Vollen Schutz gibt es erst, wenn alle Geräte A595 oder neuer haben.
