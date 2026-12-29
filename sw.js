@@ -1,11 +1,11 @@
 
 'use strict';
-const CACHE = 'nadigpfau-A637';
+const CACHE = 'nadigpfau-A640';
 const NAV_WARTEZEIT_MS = 3000;
 const CORE = [
   './',
   './index.html',
-  './app.css?v=c8',
+  './app.css?v=c10',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',

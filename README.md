@@ -22,6 +22,16 @@ die Daten liegen auf dem Gerät und werden über das eigene Cloud-Konto abgeglic
 3. Alle Geräte aktualisieren. Das feldweise Zusammenführen beim Abgleich (seit A576) schützt
    erst vollständig, wenn kein Gerät mehr mit einer älteren Fassung arbeitet.
 
+## Rechnungen und Konten (seit A639)
+
+- Offene Rechnungen werden mit Kontoauszügen, den Kontenlisten (Excel) und den Bankexporten (CSV im Unterordner `Bankdaten`) abgeglichen.
+  Voraussetzung ist der OneDrive-Ordner unter Einstellungen → Fibu. Listen und Exporte werden nur gelesen, auf Geräten der Verwaltung
+  alle sechs Stunden geprüft und nur bei einer Änderung geladen (nicht im Datensparmodus).
+- Als bezahlt gilt: Betrag und Rechnungsnummer, oder Betrag und Lieferant (5 Tage vor bis 120 Tage nach dem Rechnungsdatum), oder bis zu 4 % Skonto
+  mit Nummer und Lieferant. Von Hand auf „offen“ gestellte Rechnungen bleiben offen.
+- Steht in der Notiz einer offenen Rechnung eine gültige IBAN, zeigt die Rechnung die Überweisungsdaten zum Kopieren und als QR-Code.
+- Belege aus übernommenen E-Mails liegen als Datei in `NadigPfau/Buchhaltung/Rechnungen/<Jahr>`; ohne Anmeldung bei OneDrive bleiben sie in der App.
+
 ## Abgleich
 
 Eine offene App fragt beim Zurückkehren und alle drei Minuten die Kennung der Abgleichdatei ab und lädt sie nur, wenn ein
@@ -79,6 +89,13 @@ Selbstauskünfte, Vormerkungen der Website und übernommene Interessenten stehen
 eine Zeile. Angehakte Bewerber vergleicht die App nebeneinander mit allen Angaben der Selbstauskunft, auch über mehrere Wohnungen; die
 Mietbelastung rechnet sie mit der Miete der jeweiligen Wohnung. Angaben zur Person (Staatsangehörigkeit, Familienstand, Geburtsdaten)
 erscheinen erst auf Knopfdruck und nie im Ausdruck. Auswahl und Vergleich werden nicht gespeichert.
+
+Angehakte Bewerber lassen sich seit A640 gemeinsam zur Besichtigung einladen, ebenso der Absender einer E-Mail. Jeder bekommt eine eigene
+Nachricht. Name und Nummer des jetzigen Mieters stehen nur im Text, wenn dessen Zustimmung vermerkt ist; sonst nennt der Text den Hausmeister
+oder bittet um Terminvorschläge. Eine Bewertung oder Auswahl durch die App findet nicht statt.
+
+Im Posteingang schaltet „Nur ungelesene“ seit A638 E-Mails (über alle Ordner) und Bewerber auf Ungelesenes um. Gelesenes bleibt stehen, bis die
+Liste neu geladen oder der Reiter gewechselt wird; ein Ordner zeigt wieder alles.
 
 Eine Selbstauskunft kann mehrere Personen enthalten (`personen`; ältere: `person1`, `person2`). Seit A629 zeigt und rechnet die App alle:
 Netto Haushalt ist die Summe aller Personen. Nennt die Auskunft weniger Personen als Erwachsene, markiert der Vergleich das.

@@ -30,7 +30,7 @@
 <link rel="manifest" href="manifest.json">
 
 
-<link rel="stylesheet" href="app.css?v=c8">
+<link rel="stylesheet" href="app.css?v=c10">
 <meta name="apple-mobile-web-app-title" content="Nadig Pfau Immobilienverwaltung">
 <link rel="apple-touch-icon" href="icon-192.png">
 </head>
@@ -332,7 +332,7 @@ const STORES_ALLE  = Object.keys(STORE_DEFS);
 const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);
 const DB_NAME='immo_v2', DB_VER=42;
-const APP_VERSION = '2026-12-29-A637';
+const APP_VERSION = '2026-12-29-A640';
 document.addEventListener('wheel', function(e){
   var a=document.activeElement;
   if(a && a.tagName==='INPUT' && a.type==='number' && a===e.target) a.blur();
@@ -7572,10 +7572,11 @@ async function renderMail(){
       <button class="tab-btn ${tab==='papierkorb'?'active':''}" data-action-click="setMailTab" data-arg="papierkorb"><i class="ti ti-archive"></i> Ablage</button>
     </div>
     <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin:-4px 0 8px;font-size:11px;color:var(--ink-40)">
-      <span>Listen bleiben 2 Minuten zwischengespeichert</span>
-      <button class="btn btn-sm" data-action-click="mailNeuLaden" title="Alle Listen sofort neu vom Server laden"><i class="ti ti-refresh"></i> Liste neu laden</button>
+      <span id="peNurNeuPlatz" style="margin-right:auto"></span>
+      <button class="btn btn-sm" data-action-click="mailNeuLaden" title="Alle Listen sofort neu vom Server laden. Listen bleiben 2 Minuten zwischengespeichert."><i class="ti ti-refresh"></i> Liste neu laden</button>
     </div>
     <div id="mailBody"><p style="font-size:13px;color:var(--ink-40)">Lade …</p></div>`;
+  peNurNeuKnopf();
   const body = document.getElementById('mailBody');
   postfachZaehlerNachtragen(tab);
   if(tab==='sa')               await mailRenderSA(body);
@@ -7613,7 +7614,22 @@ async function renderMail(){
   else                         await mailRenderToken(body);
   if(tab !== 'entwuerfe') tmEntwurfZaehler().catch(() => {});
 }
-function setMailTab(t){ window._mailTab = t; renderMail(); }
+function setMailTab(t){ window._mailTab = t; _peNurNeuGesehen.clear(); renderMail(); }
+let _peNurNeu = false;
+const _peNurNeuGesehen = new Set();
+function peNurNeuPasst(schluessel, neu){
+  if(neu) _peNurNeuGesehen.add(schluessel);
+  return neu || _peNurNeuGesehen.has(schluessel);
+}
+function peNurNeuKnopf(){
+  const platz = document.getElementById('peNurNeuPlatz'); if(!platz) return;
+  const tab = window._mailTab || 'postfach', arten = tab === 'postfach' ? ['mail', 'web'] : tab === 'sa' ? ['sa', 'vm'] : null;
+  if(!arten){ platz.innerHTML = ''; return; }
+  const L = peListen(), n = arten.reduce((s, a) => s + peNeuAnzahl(a, L[a]), 0);
+  platz.innerHTML = `<button class="btn btn-sm${_peNurNeu ? ' btn-primary' : ''}" style="min-height:40px" aria-pressed="${_peNurNeu}" data-action-click="peNurNeuUmschalten"><i class="ti ti-filter"></i> Nur ungelesene${n ? ' (' + n + ')' : ''}</button>`;
+}
+function peNurNeuUmschalten(){ _peNurNeu = !_peNurNeu; _peNurNeuGesehen.clear(); renderMail(); }
+registerActions({ peNurNeuUmschalten });
 const PE_GELESEN = 'posteingang_gelesen', PE_WICHTIG = 'posteingang_wichtig';
 const PE_HALTEN_TAGE = 180;
 let _peGelesen = {}, _peWichtig = {}, _peGeladen = false;
@@ -7691,6 +7707,7 @@ function peZahlHTML(art, ids){
   return (n ? '(' + n + ')' : '') + (neu ? '<span class="pe-neu">' + neu + ' neu</span>' : '');
 }
 function peBadgeAktualisieren(){
+  peNurNeuKnopf();
   const badge = document.getElementById('mailBadge'); if(!badge) return;
   const L = peListen();
   const n = ['mail','web','vm','sa'].reduce((s, a) => s + peNeuAnzahl(a, L[a]), 0);
@@ -7814,7 +7831,7 @@ async function peAbruf(key, pfad, opts){
 function peAbrufVerwerfen(anfang){
   for(const k of [..._peAbrufSpeicher.keys()]) if(!anfang || k.startsWith(anfang)) _peAbrufSpeicher.delete(k);
 }
-function mailNeuLaden(){ peAbrufVerwerfen(); _postfachAnhangUrls.clear(); renderMail(); }
+function mailNeuLaden(){ _peNurNeuGesehen.clear(); peAbrufVerwerfen(); _postfachAnhangUrls.clear(); renderMail(); }
 registerActions({ mailNeuLaden });
 async function postfachZaehlerNachtragen(aktiverTab){
   const key=(await idbGet('settings','backendKey').catch(()=>null))?.value;
@@ -7915,9 +7932,11 @@ async function bwbSammeln(liste, vm, notizen){
     return bwbEintrag('vm', k, { gr, name:v.name || [v.vorname, v.nachname].filter(Boolean).join(' ') || '(ohne Namen)', email:pfAdresse(v.email), objektId:v.objektId || '', objektName:v.objektName || '',
       zeitstempel:v.zeitstempel, einzug:v.mietbeginn, personen:(parseInt(v.erwachsene, 10) || 0) + (parseInt(v.kinder, 10) || 0), wert, mitSa:mitSa.has(pfAdresse(v.email)), erledigt:!!gr.erledigt,
       neu:!gr.erledigt && gr.ids.some(id => peIstNeu('vm', id)) }); });
+  const bs = await beStandLaden(); for(const x of [...saE, ...vmE, ...intE]) x.eingeladen = (bs.get(x.email) || {}).gesendet || '';
   return { sa:saE, vm:vmE.filter(x => !x.erledigt), int:intE, erledigt:vmE.filter(x => x.erledigt) };
 }
 function bwbPasst(x){
+  if(_peNurNeu && !peNurNeuPasst(x.key, !!x.neu)) return false;
   if(!_bwbFilter) return true;
   if(_bwbFilter === '__gut') return x.wert === 'ja' || x.ampel === 'gruen';
   return x.wohnung === _bwbFilter;
@@ -7936,7 +7955,7 @@ function bwbZeileHTML(x, inhalt){
   const an = _bwbWahl.has(x.key);
   return `<div class="bwb${an ? ' bwb-an' : ''}${x.wert === 'nein' || x.erledigt ? ' bwb-blass' : ''}" data-bwb="${escAttr(x.key)}">
     <label class="bwb-wahl"><input type="checkbox" ${an ? 'checked' : ''} data-action-change="bwbWaehlen" data-arg="${escAttr(x.key)}" aria-label="${escAttr(x.name)} für den Vergleich anhaken"></label>
-    <details class="bwb-det"${_bwbAuf.has(x.key) ? ' open' : ''}><summary><span class="bwb-text">${bwbPunktHTML(x.ampel)}<b>${esc(x.name)}</b>${x.neu ? '<span class="pe-neu">NEU</span>' : ''}${pillen}<small>${esc(klein)}</small></span><i class="ti ti-chevron-down"></i></summary>
+    <details class="bwb-det"${_bwbAuf.has(x.key) ? ' open' : ''}><summary><span class="bwb-text">${bwbPunktHTML(x.ampel)}<b>${esc(x.name)}</b>${x.neu ? '<span class="pe-neu">NEU</span>' : ''}${pillen}${x.eingeladen ? pille('eingeladen ' + esc(a472Datum(x.eingeladen)), 'var(--green)') : ''}<small>${esc(klein)}</small></span><i class="ti ti-chevron-down"></i></summary>
       <div class="bwb-inhalt">${inhalt}</div></details></div>`;
 }
 function bwbInteressentHTML(k){
@@ -7958,7 +7977,7 @@ function bwbZeilenHTML(liste, notizen){
 }
 function bwbGruppeHTML(id, name, symbol, liste, notizen, vorgabe, leer){
   const l = liste.filter(bwbPasst);
-  if(!l.length && (!leer || _bwbFilter)) return '';
+  if(!l.length && (!leer || _bwbFilter || _peNurNeu)) return '';
   const neu = l.filter(x => x.neu).length, auf = _aufGrStand.has(id) ? _aufGrStand.get(id) : vorgabe;
   return '<details class="auf-gr" data-gr="' + id + '"' + (auf ? ' open' : '') + '><summary><i class="ti ti-' + symbol + '"></i> ' + name + ' <span class="auf-zahl">' + l.length + '</span>' + (neu ? '<span class="pe-neu">' + neu + ' neu</span>' : '')
     + '<i class="ti ti-chevron-down"></i></summary><div class="auf-liste">' + (l.length ? bwbZeilenHTML(l, notizen) : leer) + '</div></details>';
@@ -7970,15 +7989,16 @@ function bwbKopfHTML(alle){
   return `<div class="bwb-kopf">
     <select id="bwbFilter" aria-label="Bewerber nach Wohnung filtern" data-action-change="bwbFilterSetzen">${opt('', 'Alle Wohnungen')}${opt('__gut', 'Nur interessant oder grün')}${wohnungen.map(w => opt(w, w + ' (' + alle.filter(x => x.wohnung === w).length + ')')).join('')}</select>
     <select id="saSortWahl" aria-label="Sortieren" data-action-change="saSortSetzen">${Object.entries(SA_SORTIERUNGEN).map(([k, t]) => `<option value="${k}"${k === sort ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
-  <div class="bwb-hinweis"><span>Links anhaken, dann vergleichen.</span>${_bwbFilter && alle.some(bwbPasst) ? '<button class="btn btn-sm" data-action-click="bwbAlleWaehlen"><i class="ti ti-checks"></i> Alle ' + alle.filter(bwbPasst).length + ' anhaken</button>' : ''}</div>`;
+  <div class="bwb-hinweis"><span>Links anhaken, dann vergleichen oder einladen.</span>${(_bwbFilter || _peNurNeu) && alle.some(bwbPasst) ? '<button class="btn btn-sm" data-action-click="bwbAlleWaehlen"><i class="ti ti-checks"></i> Alle ' + alle.filter(bwbPasst).length + ' anhaken</button>' : ''}</div>`;
 }
 function bwbLeisteZeichnen(){
   const el = document.getElementById('bwbLeiste'); if(!el) return;
   const n = _bwbWahl.size;
   el.className = n ? 'bwb-leiste' : '';
-  el.innerHTML = n ? `<span><b>${n}</b> ausgewählt${n < 2 ? ' – noch einen anhaken' : ''}</span>
+  el.innerHTML = n ? `<span><b>${n}</b> ausgewählt</span>
     <button class="btn btn-sm" data-action-click="bwbWahlLeeren" aria-label="Auswahl aufheben"><i class="ti ti-x"></i></button>
-    <button class="btn btn-sm btn-copper" data-action-click="bwbVergleichen"${n < 2 ? ' disabled' : ''}><i class="ti ti-arrows-left-right"></i> Vergleichen</button>` : '';
+    <button class="btn btn-sm btn-copper" data-action-click="bwbVergleichen"${n < 2 ? ' disabled' : ''}><i class="ti ti-arrows-left-right"></i> Vergleichen</button>
+    <button class="btn btn-sm btn-copper" data-action-click="bwbEinladen"><i class="ti ti-send"></i> Einladen</button>` : '';
 }
 function bwbWahlZeigen(){
   document.querySelectorAll('.bwb').forEach(z => { const an = _bwbWahl.has(z.dataset.bwb), c = z.querySelector('.bwb-wahl input'); z.classList.toggle('bwb-an', an); if(c) c.checked = an; });
@@ -7994,9 +8014,165 @@ async function bwbVergleichen(){
   await bewerberVergleichModal();
   for(const k of _bwbWahl) if(!k.startsWith('int:')) bwbGelesen(k);
 }
+const BE_ZWECK = 'besichtigung';
+const BE_VIELE = 5;
+let _be = null;
+async function beStandLaden(){
+  const st = new Map();
+  for(const v of await idbGetAll('tenant_mails').catch(() => [])){
+    if(!v || v.zweck !== BE_ZWECK || v.status !== 'gesendet' || v._papierkorb) continue;
+    const k = pfAdresse(v.email);
+    if(!st.has(k) || String(v.gesendet) > String(st.get(k).gesendet)) st.set(k, v);
+  }
+  return st;
+}
+function beSchluessel(w, name){ return w && w.objektId ? w.objektId + '|' + weSchluessel(w.weNr || '') : 'n|' + String(name || ''); }
+function bePersonen(eintraege, stand){
+  const rang = { sa:0, int:1, vm:2, mail:3 }, je = new Map(), ohne = [];
+  for(const x of [...eintraege].sort((a, b) => rang[a.art] - rang[b.art])){
+    const o = x.daten || {}, b = o.basis || {}, p1 = (o.selbstauskunft || {}).person1 || {}, v = x.art === 'int' ? x.k : x.art === 'vm' ? x.gr.neu : b;
+    const p = { key:x.key, art:x.art, id:x.id, name:x.name || '', email:x.email || '', w:x.w || null, objektName:x.objektName || '', tel:String(v.telefon || p1.telefon || '').trim(),
+      anrede:p1.anrede || v.anrede || '', vorname:v.vorname || vornameAus(x.name), nachname:v.nachname || nachnameAus(x.name), interessentId:x.art === 'int' ? x.id : '', saId:x.art === 'sa' ? x.id : (x.k && x.k.quelleId) || '', an:true, stand:'' };
+    if(!p.email){ ohne.push(p); continue; }
+    const da = je.get(p.email);
+    if(da){ da.interessentId = da.interessentId || p.interessentId; da.saId = da.saId || p.saId; if(!da.w && p.w){ da.w = p.w; da.objektName = p.objektName; } continue; }
+    const alt = stand.get(p.email);
+    if(alt){ p.schon = alt.gesendet; p.andere = !!alt.besichtigungWohnung && alt.besichtigungWohnung !== beSchluessel(p.w, p.objektName); p.an = p.andere; }
+    je.set(p.email, p);
+  }
+  return { leute:[...je.values()], ohne };
+}
+async function beOeffnen(eintraege){
+  if(!istVerwalter() || !eintraege.length) return;
+  const { leute, ohne } = bePersonen(eintraege, await beStandLaden());
+  _be = { leute, ohne, gruppen:new Map(), wohnungen:(await leereWohnungen(await getMyObjekte(), await idbGetAll('mieter')).catch(() => [])).map(i => ({ objektId:i.objektId, weNr:String(i.we) })), laeuft:false };
+  await beZeichnen();
+}
+async function bwbEinladen(){ await beOeffnen([..._bwbWahl].map(k => _bwbListe.get(k)).filter(Boolean)); }
+async function postfachEinladen(id){
+  const m = (window._postfachMails || {})[id];
+  if(!m || !m.vonAdresse){ toast('Zu dieser Nachricht ist keine Absenderadresse bekannt.'); return; }
+  const ab = postfachEchterAbsender(m), email = pfAdresse(ab.email);
+  if(!email || postfachEigeneAdresse(email)){ toast('Die Nachricht kommt von der eigenen Adresse; im Text steht keine E-Mail des Bewerbers.', 6000); return; }
+  const name = String(ab.name || '').replace(/["']/g, '').trim();
+  await beOeffnen([{ key:'mail:' + id, art:'mail', id, name:name.includes('@') ? '' : name, email, objektName:'', w:saWohnungAufloesen('', m.betreff) }]);
+}
+async function beGruppe(p){
+  const key = beSchluessel(p.w, p.objektName);
+  let g = _be.gruppen.get(key);
+  if(!g){
+    const w = p.w && getObj(p.w.objektId) ? p.w : null, k = w ? await besichtigungKontakte(w.objektId, w.weNr) : { hm:[], mieter:null, mieterRec:null };
+    g = { key, w, objektName:p.objektName, k, ohne:new Set(), text:null };
+    g.wt = w ? await wohnungText(w.objektId, w.weNr) : g.objektName;
+    g.betreff = 'Besichtigung' + (g.wt ? ' – ' + g.wt : '');
+    _be.gruppen.set(key, g);
+  }
+  return g;
+}
+async function beText(g){
+  if(g.text != null) return g.text;
+  const bt = await besichtigungsText({ objektId:g.w && g.w.objektId, weNr:g.w && g.w.weNr, objektName:g.objektName, ohne:g.ohne });
+  return bt.text.split('\n').slice(2).join('\n');
+}
+function beMerken(){
+  for(const g of _be.gruppen.values()){
+    const t = document.getElementById('beText_' + g.nr), b = document.getElementById('beBetreff_' + g.nr);
+    if(t && t.value !== g.vorgabe) g.text = t.value;
+    if(b) g.betreff = b.value;
+  }
+}
+async function beZeichnen(){
+  if(!_be) return;
+  const je = new Map();
+  for(const p of _be.leute){ const g = await beGruppe(p); if(!je.has(g)) je.set(g, []); je.get(g).push(p); }
+  let nr = 0, html = '';
+  for(const [g, leute] of je){
+    g.nr = nr++; g.vorgabe = await beText(g);
+    const hier = beSchluessel(g.w, g.objektName), wahl = _be.wohnungen.filter(w => beSchluessel(w) !== hier), m = g.k.mieterRec, tel = m ? a472Telefon(m) : '', an = leute.filter(p => p.an && p.stand !== 'ok').length;
+    const haken = (id, text, aktiv) => `<label class="be-haken"><input type="checkbox" ${aktiv ? 'checked' : ''} data-action-change="beKontakt" data-arg="${g.nr}" data-arg2="${id}"><span>${text}</span></label>`;
+    html += `<section class="be-gruppe">
+      <div class="f"><label for="beWhg_${g.nr}">Wohnung</label><select id="beWhg_${g.nr}" data-action-change="beWohnung" data-arg="${g.nr}">
+        <option value="">${esc(g.wt || 'Bitte wählen')}</option>${wahl.map(w => `<option value="${escAttr(w.objektId + '|' + w.weNr)}">${esc((getObj(w.objektId) || {}).name || '')} WE ${esc(w.weNr)}</option>`).join('')}</select></div>
+      ${leute.map(p => `<label class="be-haken${p.stand === 'ok' ? ' be-fertig' : ''}"><input type="checkbox" ${p.an && p.stand !== 'ok' ? 'checked' : ''} ${p.stand === 'ok' ? 'disabled' : ''} data-action-change="bePerson" data-arg="${escAttr(p.email)}">
+        <span><b>${esc(bewerberAnrede(p.anrede, p.vorname, p.nachname))}</b><small>${esc(p.email)}${p.stand === 'ok' ? ' · <span class="be-gut">gesendet ✓</span>' : p.stand ? ' · <span class="fin-minus">' + esc(p.stand) + '</span>' : p.schon ? ' · ' + (p.andere ? 'für eine andere Wohnung' : 'schon') + ' eingeladen am ' + esc(a472Datum(p.schon)) : ''}</small></span></label>`).join('')}
+      <div class="be-titel">Termin vereinbaren mit</div>
+      ${g.k.mieter ? haken('mieter', 'jetziger Mieter: ' + esc(g.k.mieter.name) + ', ' + esc(g.k.mieter.tel), !g.ohne.has('mieter')) : ''}
+      ${m && !g.k.mieter ? (tel ? `<label class="be-haken"><input type="checkbox" data-action-change="beEinwilligung" data-arg="${escAttr(m.id)}"><span>Der jetzige Mieter hat zugestimmt, dass Bewerber ihn anrufen<small>Erst dann stehen Name und Nummer im Text. Wird in der Mieterakte vermerkt.</small></span></label>`
+        : '<div class="be-info">Beim jetzigen Mieter ist keine Telefonnummer hinterlegt.</div>') : ''}
+      ${g.k.hm.map((h, i) => haken('hm' + i, 'Hausmeister: ' + esc(h.name) + ', ' + esc(h.tel), !g.ohne.has('hm' + i))).join('')}
+      ${(g.k.mieter && !g.ohne.has('mieter')) || g.k.hm.some((h, i) => !g.ohne.has('hm' + i)) ? '' : '<div class="be-info">Kein Kontakt gewählt: Der Text bittet um Terminvorschläge.</div>'}
+      ${g.k.mieter && !g.ohne.has('mieter') && an > BE_VIELE ? `<div class="be-info be-achtung">Der Mieter bekommt dann bis zu ${an} Anrufe. Besser in Gruppen einladen.</div>` : ''}
+      <details class="be-text"${g.text != null ? ' open' : ''}><summary>Text ansehen oder ändern</summary>
+        <div class="f"><label for="beBetreff_${g.nr}">Betreff</label><input type="text" id="beBetreff_${g.nr}" value="${escAttr(g.betreff)}"></div>
+        <div class="f"><label for="beText_${g.nr}">Text (Anrede und Signatur setzt die App)</label><textarea id="beText_${g.nr}" lang="de" spellcheck="true" style="min-height:180px">${esc(g.vorgabe)}</textarea></div></details></section>`;
+  }
+  const n = _be.leute.filter(p => p.an && p.stand !== 'ok').length, box = document.getElementById('modalBox'), oben = document.getElementById('beSendenKnopf') && box ? box.scrollTop : 0;
+  showModal(`<div class="m-title"><i class="ti ti-eye"></i> Zur Besichtigung einladen</div>
+    ${html || '<div class="empty"><p>Keine E-Mail-Adresse vorhanden.</p></div>'}
+    ${_be.ohne.length ? `<div class="be-info be-achtung">Ohne E-Mail-Adresse, bitte anrufen: ${_be.ohne.map(p => esc(p.name || '(ohne Namen)') + (p.tel ? ' (' + esc(p.tel) + ')' : '')).join(', ')}</div>` : ''}
+    <div class="be-info">Jeder bekommt eine eigene E-Mail und sieht die anderen nicht.</div>
+    <div class="f-row" style="margin-top:10px"><button class="btn btn-copper btn-full" id="beSendenKnopf" data-action-click="beSenden"${n ? '' : ' disabled'}><i class="ti ti-send"></i> ${beKnopfText(n)}</button>
+      <button class="btn btn-full" data-action-click="closeModal">Schließen</button></div>`);
+  if(oben) box.scrollTop = oben;
+}
+function beKnopfText(n){ return n ? 'An ' + n + (n === 1 ? ' Person' : ' Personen') + ' senden' : 'Niemand ausgewählt'; }
+function beGruppeNr(nr){ return _be && [..._be.gruppen.values()].find(g => g.nr === Number(nr)); }
+async function bePerson(email){ const p = _be && _be.leute.find(x => x.email === email); if(!p) return; p.an = !!(this && this.checked); beMerken(); await beZeichnen(); }
+async function beWohnung(nr){
+  const g = beGruppeNr(nr), wert = this && this.value; if(!g || !wert) return;
+  beMerken();
+  const [objektId, weNr] = wert.split('|'), hier = beSchluessel(g.w, g.objektName);
+  for(const p of _be.leute) if(p.stand !== 'ok' && beSchluessel(p.w, p.objektName) === hier) p.w = { objektId, weNr };
+  await beZeichnen();
+}
+async function beKontakt(nr, id){
+  const g = beGruppeNr(nr); if(!g) return;
+  beMerken();
+  if(this && this.checked) g.ohne.delete(id); else g.ohne.add(id);
+  if(g.text != null){ g.text = null; toast('Text neu erstellt – Ihre Änderung daran wurde verworfen.', 4000); }
+  await beZeichnen();
+}
+async function beEinwilligung(mieterId){
+  await besichtigungZustimmungSetzen.call(this, mieterId);
+  beMerken();
+  for(const g of _be.gruppen.values()) if(g.w && g.k.mieterRec && g.k.mieterRec.id === mieterId){ g.k = await besichtigungKontakte(g.w.objektId, g.w.weNr); g.text = null; }
+  await beZeichnen();
+}
+async function beSenden(){
+  if(!_be || _be.laeuft) return;
+  beMerken();
+  const lauf = _be, liste = lauf.leute.filter(p => p.an && p.stand !== 'ok');
+  if(!liste.length) return;
+  for(const p of liste){ const g = await beGruppe(p); if(!g.betreff.trim() || !(await beText(g)).trim()){ toast('Bitte Betreff und Text angeben'); return; } }
+  lauf.laeuft = true;
+  const knopf = () => document.getElementById('beSendenKnopf'); let ok = 0, i = 0;
+  try{
+    for(const p of liste){
+      if(knopf()){ knopf().disabled = true; knopf().textContent = 'Wird gesendet … ' + (++i) + ' von ' + liste.length; }
+      const g = await beGruppe(p), oid = g.w ? g.w.objektId : '';
+      const r = await mailEinfachSenden({ email:p.email, betreff:g.betreff.trim(), text:bewerberAnrede(p.anrede, p.vorname, p.nachname) + '\n\n' + (await beText(g)).trim(), objektId:oid,
+        empfaengerName:p.name || p.email, interessentId:p.interessentId, saId:p.saId, zweck:BE_ZWECK, besichtigungWohnung:g.key });
+      p.stand = r.ok ? 'ok' : 'nicht gesendet' + (r.grund ? ' (' + r.grund + ')' : '');
+      if(!r.ok) continue;
+      ok++;
+      if(p.art === 'sa') await saNotizAendern(p.id, n => { n.email = n.email || today(); });
+      const k = p.interessentId ? await idbGet('interessenten', p.interessentId).catch(() => null) : null;
+      if(k && ['neu', 'warteliste', 'vorgemerkt', '', undefined].includes(k.status)){ k.status = 'eingeladen'; k.geaendert = nowIso(); await idbPut('interessenten', k).catch(() => {}); }
+      if(p.art !== 'int' && p.art !== 'mail') bwbGelesen(p.key);
+    }
+  } finally { lauf.laeuft = false; }
+  syncSoon();
+  const fehler = liste.length - ok;
+  if(fehler){ toast(ok + ' gesendet, ' + fehler + ' nicht. Bitte erneut versuchen.', 7000); if(_be === lauf) await beZeichnen(); return; }
+  toast(ok === 1 ? 'Einladung gesendet ✓' : ok + ' Einladungen gesendet ✓', 4000);
+  if(_be === lauf){ _be = null; closeModal(); }
+  _bwbWahl.clear();
+  await bwbAuffrischen();
+}
+registerActions({ bwbEinladen, postfachEinladen, bePerson, beWohnung, beKontakt, beEinwilligung, beSenden });
 async function bwbOeffnen(key){
   if(key.startsWith('int:')) return modalInteressentDetail(key.slice(4));
-  closeModal(); _bwbAuf.add(key); if(_bwbFilter && _bwbListe.has(key) && !bwbPasst(_bwbListe.get(key))) _bwbFilter = '';
+  closeModal(); _bwbAuf.add(key); if(_bwbListe.has(key) && !bwbPasst(_bwbListe.get(key))){ _bwbFilter = ''; _peNurNeu = false; peNurNeuKnopf(); }
   _aufGrStand.set(key.startsWith('sa:') ? 'bwb_sa' : (_bwbListe.get(key) || {}).erledigt ? 'bwb_vmerl' : 'bwb_vm', true);
   await bwbAuffrischen();
   const z = [...document.querySelectorAll('.bwb')].find(e => e.dataset.bwb === key); if(z) z.scrollIntoView({ block:'start' });
@@ -8038,9 +8214,9 @@ async function mailRenderSA(body){
     + bwbGruppeHTML('bwb_vm', 'Vormerkungen', 'user-search', g.vm, notizen, true, vm ? '<p class="bwb-leer">Keine offenen Vormerkungen.</p>' : '')
     + bwbGruppeHTML('bwb_int', 'Interessenten (übernommen)', 'users', g.int, notizen, false, '')
     + bwbGruppeHTML('bwb_vmerl', 'Erledigte Vormerkungen', 'check', g.erledigt, notizen, false, '')
-    + (_bwbFilter && !alle.some(bwbPasst) ? '<p class="bwb-leer">Kein Bewerber passt zum Filter.</p>' : '')
+    + ((_bwbFilter || (_peNurNeu && geladen)) && !alle.some(bwbPasst) ? '<p class="bwb-leer">' + (_peNurNeu ? 'Nichts Ungelesenes' + (_bwbFilter ? ' zu diesem Filter.' : '.') : 'Kein Bewerber passt zum Filter.') + '</p>' : '')
     + (geladen ? '' : '<div style="font-size:12px;color:var(--ink-60);margin:14px 0 0">Auf diesem Gerät gespeichert (auch ohne Verbindung):</div>')
-    + saPapierkorbHTML(_papier) + bwAblageHTML(_bw) + archiv + '</div><div id="bwbLeiste"></div>';
+    + (_peNurNeu && geladen ? '' : saPapierkorbHTML(_papier) + bwAblageHTML(_bw) + archiv) + '</div><div id="bwbLeiste"></div>';
   bwbLeisteZeichnen();
   if(typeof saKartenErgaenzen === 'function') saKartenErgaenzen(liste).catch(err => console.warn('Selbstauskunft-Kontakt:', err));
 }
@@ -8107,7 +8283,7 @@ function saSortieren(liste, art){
 registerActions({ saSortSetzen });
 window._postfachOrdner = window._postfachOrdner || 'offen';
 window._postfachMails = {};
-function setPostfachOrdner(o){ window._postfachOrdner = o; renderMail(); }
+function setPostfachOrdner(o){ _peNurNeu = false; window._postfachOrdner = o; renderMail(); }
 async function postfachAbrufen(){
   const key=(await idbGet('settings','backendKey').catch(()=>null))?.value;
   if(!key){ toast('Kein Backend-Schlüssel hinterlegt.'); return; }
@@ -8434,7 +8610,8 @@ function postfachDetailZeigen(id){
         ${m.vonAdresse?`<button class="btn btn-sm btn-primary" data-action-click="postfachAntworten" data-arg="${escAttr(m.id)}"><i class="ti ti-arrow-back-up"></i> Antworten</button>`:''}
         <button class="btn btn-sm btn-copper" data-action-click="postfachWeiterleiten" data-arg="${escAttr(m.id)}"><i class="ti ti-mail-forward"></i> Weiterleiten</button>
         ${(m.anhaenge||[]).length>1?`<button class="btn btn-sm" data-action-click="postfachAlleAnhaenge" data-arg="${escAttr(m.id)}"><i class="ti ti-download"></i> Alle Anhänge speichern</button>`:''}
-        ${m.vonAdresse?`<button class="btn btn-sm" data-action-click="postfachSaLink" data-arg="${escAttr(m.id)}"><i class="ti ti-send"></i> Selbstauskunft-Link</button>`:''}
+        ${m.vonAdresse?`<button class="btn btn-sm" data-action-click="postfachSaLink" data-arg="${escAttr(m.id)}"><i class="ti ti-send"></i> Selbstauskunft-Link</button>
+        <button class="btn btn-sm" data-action-click="postfachEinladen" data-arg="${escAttr(m.id)}"><i class="ti ti-eye"></i> Zur Besichtigung einladen</button>`:''}
         <button class="btn btn-sm" data-action-click="postfachMailInsArchiv" data-arg="${escAttr(m.id)}"><i class="ti ti-folder-plus"></i> In die Akte</button>
         <button class="btn btn-sm" data-action-click="postfachDrucken" data-arg="${escAttr(m.id)}"><i class="ti ti-printer"></i> Drucken</button>
       </div>
@@ -9079,6 +9256,7 @@ function bewerberAnrede(anrede, vorname, nachname){
 async function besichtigungsText(p){
   const wt = p.objektId ? await wohnungText(p.objektId, p.weNr) : String(p.objektName || '');
   const k = p.objektId ? await besichtigungKontakte(p.objektId, p.weNr) : { hm:[] };
+  if(p.ohne){ if(p.ohne.has('mieter')) k.mieter = null; k.hm = k.hm.filter((h, i) => !p.ohne.has('hm' + i)); }
   const z = [];
   if(k.mieter) z.push('– ' + k.mieter.name + ' (wohnt derzeit in der Wohnung), Telefon ' + k.mieter.tel);
   k.hm.forEach(h => z.push('– unseren Hausmeister ' + h.name + ', Telefon ' + h.tel));
@@ -9924,6 +10102,7 @@ async function mailEinfachSenden(p){
   const rec = { id:'tm_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), mieterId:p.mieterId || '', objektId:p.objektId || '',
     empfaengerName:p.empfaengerName || p.email, email:p.email, betreff:p.betreff, text, cc:[], bcc:[], anhaenge:[],
     interessentId:p.interessentId || '', saId:p.saId || '', gesendet:new Date().toISOString(), status:'offen', geaendert:now() };
+  if(p.zweck) Object.assign(rec, { zweck:p.zweck, besichtigungWohnung:p.besichtigungWohnung || '' });
   try{
     const nutzlast = { to:p.email, subject:p.betreff, text, absenderName:mailAbsenderAnzeige(rec.objektId) };
     const eigene = mailAbsenderAdresse(); if(eigene) nutzlast.absenderAdresse = eigene;
@@ -18151,7 +18330,7 @@ async function eingangRechnung(e, tomb, absender, key){
   }
   if(zuordnung === 'reparatur') hinweise.push('Reparatur/Mangel bitte wählen');
   const d = claudeDateiListe(e)[0];
-  let beleg = null, belegMime = null, belegName = null;
+  let beleg = null, belegMime = null, belegName = null, abl = null;
   if(d && key){
     const roh = await claudeDateiHolen(key, e, d.n);
     if(!roh) hinweise.push('Beleg nicht mehr im Eingang – bitte aus GMX nachreichen');
@@ -18159,7 +18338,9 @@ async function eingangRechnung(e, tomb, absender, key){
     else {
       const name = String(d.name || 'Rechnung').slice(0, 120);
       const mime = /xml/i.test(String(d.mime || '')) || /\.xml$/i.test(name) ? 'text/xml' : String(d.mime || 'application/pdf');
-      beleg = await blobZuDataUrl(new Blob([roh], { type:mime })); belegMime = mime; belegName = name;
+      belegMime = mime; belegName = name;
+      abl = await rechnBelegAblegen(new Uint8Array(roh), { datum, lieferant, rechnungsnr:nr }, name, mime);
+      if(!abl || mime === 'text/xml') beleg = await blobZuDataUrl(new Blob([roh], { type:mime }));
     }
   } else hinweise.push('ohne Beleg');
   const zeit = e.erstellt && !isNaN(zeitDatum(e.erstellt)) ? zeitDatum(e.erstellt).toISOString() : nowIso();
@@ -18173,8 +18354,12 @@ async function eingangRechnung(e, tomb, absender, key){
     bezahlt:false, notiz, beleg, belegMime, belegName,
     erstelltIso:zeit, ersteller:claudeErsteller(absender), geaendert:nowIso(), quelle:'claude', claudeEingang:e.id
   };
+  if(abl) Object.assign(rec, { belegOdId:abl.id, belegOdName:abl.name, belegOdMime:belegMime });
+  const pp = /^Bezahlt per PayPal am (\d{4}-\d{2}-\d{2})\b/.exec(rec.notiz);
+  if(pp) Object.assign(rec, { bezahlt:true, bezahltAm:pp[1], bezahltVia:'paypal' });
   await idbPut('rechnungen', rec);
-  return { ok:true, text:'angelegt: Rechnung ' + nr + ' (' + lieferant + ', ' + fmtEur(betrag) + (obj ? ', ' + obj.name : '') + ')'
+  _rbNoetig = true;
+  return { ok:true, text:'angelegt: Rechnung ' + nr + ' (' + lieferant + ', ' + fmtEur(betrag) + (obj ? ', ' + obj.name : '') + ')' + (abl ? ', Beleg in ' + abl.pfad : '')
     + (hinweise.length ? ' – bitte prüfen: ' + hinweise.join('; ') : '') };
 }
 const RANG_SCHRITT = 1000;
@@ -19763,7 +19948,7 @@ async function mailRenderPostfach(body){
   if(cnt) cnt.innerHTML = peZahlHTML('mail', peListen().mail);
   peBadgeAktualisieren();
   const ohneOrdner = window._pfDaten.offen.filter(m => !m.ordner).length;
-  const knopf = (wert, text, zahl) => `<button class="btn btn-sm ${ordner === wert ? 'btn-primary' : ''}" data-action-click="setPostfachOrdner" data-arg="${escAttr(wert)}">${text}${Number(zahl) ? ' (' + Number(zahl) + ')' : ''}</button>`;
+  const knopf = (wert, text, zahl) => `<button class="btn btn-sm ${ordner === wert && !_peNurNeu ? 'btn-primary' : ''}" data-action-click="setPostfachOrdner" data-arg="${escAttr(wert)}">${text}${Number(zahl) ? ' (' + Number(zahl) + ')' : ''}</button>`;
   const sort = window._postfachSort || 'datum';
   const aktEigen = pfEigenerName(ordner);
   body.innerHTML = `
@@ -19779,15 +19964,15 @@ async function mailRenderPostfach(body){
       <div class="f" style="flex:1 1 200px;min-width:0;margin:0">
         <input type="search" id="pfSuche" enterkeyhint="search" autocomplete="off" placeholder="Suchen: Absender, Betreff, Text, Anhang" value="${escAttr(window._postfachSuche || '')}" data-action-input="pfSucheGeaendert" aria-label="E-Mails in allen Ordnern durchsuchen">
       </div>
-      <div class="f" style="flex:0 0 auto;margin:0">
-      <select id="pfSort" data-action-change="pfSortGeaendert" aria-label="Sortierung">
+      <div class="f" style="flex:1 1 130px;min-width:0;margin:0">
+      <select id="pfSort" style="width:100%" data-action-change="pfSortGeaendert" aria-label="Sortierung">
         <option value="datum" ${sort === 'datum' ? 'selected' : ''}>Neueste zuerst</option>
         <option value="datum_alt" ${sort === 'datum_alt' ? 'selected' : ''}>Älteste zuerst</option>
         <option value="absender" ${sort === 'absender' ? 'selected' : ''}>Absender A–Z</option>
         <option value="groesse" ${sort === 'groesse' ? 'selected' : ''}>Größte zuerst</option>
       </select></div>
-      <div class="f" style="flex:0 0 auto;margin:0">
-      <select id="pfArt" data-action-change="pfArtGeaendert" aria-label="Art der Einträge">
+      <div class="f" style="flex:1 1 130px;min-width:0;margin:0">
+      <select id="pfArt" style="width:100%" data-action-change="pfArtGeaendert" aria-label="Art der Einträge">
         <option value="alle" ${(window._postfachArt || 'alle') === 'alle' ? 'selected' : ''}>Alles</option>
         <option value="mail" ${window._postfachArt === 'mail' ? 'selected' : ''}>Nur E-Mails</option>
         <option value="web" ${window._postfachArt === 'web' ? 'selected' : ''}>Nur Website-Nachrichten</option>
@@ -19795,14 +19980,15 @@ async function mailRenderPostfach(body){
       </select></div>
       ${aktEigen ? `<button class="btn btn-sm" data-action-click="pfOrdnerEntfernen" data-arg="${escAttr(aktEigen)}" title="Diesen Ordner entfernen"><i class="ti ti-x"></i> Ordner entfernen</button>` : ''}
     </div>
-    <div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12px;color:var(--ink-60)">
-      <i class="ti ti-info-circle"></i> Nachrichten aus <b>info@nadigpfau.de</b> sowie <b style="color:#6D28D9">Website-Nachrichten</b> (violett). Vormerkungen stehen unter „Bewerber“. Das Postfach wird nur gelesen –
+    <details style="margin-bottom:8px;font-size:12px;color:var(--ink-60)"><summary style="cursor:pointer;padding:6px 0;list-style:revert">So funktioniert der Posteingang</summary>
+    <div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+      Nachrichten aus <b>info@nadigpfau.de</b> sowie <b style="color:#6D28D9">Website-Nachrichten</b> (violett). Vormerkungen stehen unter „Bewerber“. Das Postfach wird nur gelesen –
       „erledigt“ und die Ordner wirken nur hier, im IONOS-Postfach ändert sich nichts.<br>
       <span style="color:var(--ink-40)">Der Server ruft alle 10 Minuten selbstständig ab.${
         window._postfachZuletzt ? ' Zuletzt in dieser Sitzung: ' + esc(window._postfachZuletzt) + '.' : ''
       }${info.verfuegbar ? '' : ' Eigene Ordner gibt es ab Backend B26.'}${
         _pfAusgeblendet ? '<br>' + _pfAusgeblendet + ' Benachrichtigungs-Mail(s) zu Vormerkungen/Website-Nachrichten ausgeblendet – der Inhalt steht als violette Karte hier bzw. unter „Bewerber“.' : ''}</span>
-    </div>
+    </div></details>
     <div id="pfAuswahlLeiste"></div>
     <div id="pfListe"></div>`;
   pfListeZeichnen();
@@ -20273,10 +20459,11 @@ function pfListeZeichnen(){
   const ziel = document.getElementById('pfListe'); const D = window._pfDaten;
   if(!ziel || !D) return;
   const ordner = window._postfachOrdner || 'offen', eigen = pfEigenerName(ordner);
-  const suche = String(window._postfachSuche || '').trim();
+  const suche = String(window._postfachSuche || '').trim(), nurNeu = _peNurNeu && !suche;
   const art = window._postfachArt || 'alle';
   let mails;
   if(suche) mails = [...D.offen, ...(D.erledigt || [])].filter(m => pfTrifft(m, suche));
+  else if(nurNeu) mails = D.offen.filter(m => peNurNeuPasst('mail:' + m.id, peIstNeu('mail', m.id)));
   else if(ordner === 'erledigt') mails = [...(D.erledigt || [])];
   else if(ordner === 'papierkorb') mails = [...(D.papierkorb || [])];
   else if(eigen) mails = D.offen.filter(m => String(m.ordner || '').toLowerCase() === eigen.toLowerCase());
@@ -20286,10 +20473,11 @@ function pfListeZeichnen(){
   for(const id of [...window._pfAuswahl]) if(!window._postfachMails[id]) window._pfAuswahl.delete(id);
   let liste = art === 'web' ? [] : mails.slice();
   const z = window._pfZusatz;
-  if(z && !eigen && ordner !== 'papierkorb' && art !== 'mail'){
+  if(z && (nurNeu || (!eigen && ordner !== 'papierkorb')) && art !== 'mail'){
     const passt = (felder) => !suche || pfNorm(suche).split(/\s+/).filter(Boolean).every(w => pfNorm(felder.join(' ')).includes(w));
-    if(ordner === 'offen' || suche){
+    if(ordner === 'offen' || suche || nurNeu){
       for(const n of z.web){
+        if(nurNeu && !peNurNeuPasst('web:' + n.id, peIstNeu('web', n.id))) continue;
         const name = n.name || [n.vorname, n.nachname].filter(Boolean).join(' ');
         if(passt([name, n.email, n.betreff, n.nachricht, n.text, n.objektName, n.objekt]))
           liste.push({ _typ:'web', id:'web:' + n.id, datum:pfIsoZeit(n.zeitstempel || n.erstellt), vonName:name, vonAdresse:n.email || '', _n:n });
@@ -20309,7 +20497,7 @@ function pfListeZeichnen(){
     nWeb ? ' (davon <span style="color:' + PF_WEB_FARBE + '">' + nWeb + ' Website/Vormerkung</span>)' : ''}${suche ? ' zu „' + esc(suche) + '“ in allen Ordnern (ohne Papierkorb)' : ''}</div>`;
   pfAuswahlLeisteZeichnen();
   if(!liste.length){
-    ziel.innerHTML = zahl + `<div class="empty"><i class="ti ti-mail-off"></i><p>${suche ? 'Keine Treffer.' : 'Keine Nachrichten in diesem Ordner.'}</p></div>`;
+    ziel.innerHTML = zahl + `<div class="empty"><i class="ti ti-mail-off"></i><p>${suche ? 'Keine Treffer.' : nurNeu ? 'Nichts Ungelesenes.' : 'Keine Nachrichten in diesem Ordner.'}</p></div>`;
     return;
   }
   ziel.innerHTML = zahl + liste.map(x => x._typ === 'web' ? webKarteHTML(x._n)
@@ -22124,8 +22312,9 @@ async function spiegelSchieben(key, erzwingen, ohneZahlungen){
     }
     _spiegelAusErledigt = false;
     const sp = await spiegelBauen(modus);
-    const summe = spiegelPruefsumme(JSON.stringify(Object.assign({}, sp, { stand:'' })));
-    const _zahlNeu = sp.zahlungen ? spiegelPruefsumme(JSON.stringify(sp.zahlungen)) : '';
+    const _ohneStand = z => Object.assign({}, z, { stand:'' });
+    const summe = spiegelPruefsumme(JSON.stringify(Object.assign(_ohneStand(sp), sp.zahlungen ? { zahlungen:_ohneStand(sp.zahlungen) } : {})));
+    const _zahlNeu = sp.zahlungen ? spiegelPruefsumme(JSON.stringify(_ohneStand(sp.zahlungen))) : '';
     if(ohneZahlungen && sp.zahlungen && _zahlNeu === _spiegelLetzt.zahl) delete sp.zahlungen;
     if(!erzwingen && summe === _spiegelLetzt.summe && Date.now() - _spiegelLetzt.zeit < SPIEGEL_MAX_ALTER_MS) return { status:'unveraendert' };
     const r = await fetchMitTimeout(BACKEND_AZURE + '/api/spiegel', { method:'POST',
@@ -22133,6 +22322,7 @@ async function spiegelSchieben(key, erzwingen, ohneZahlungen){
     if(r && r.ok){
       _spiegelLetzt = { summe, zeit:Date.now(), zahl:_zahlNeu };
       try{ localStorage.setItem(SPIEGEL_STAND_KEY, sp.stand); }catch(_){}
+      if(sp.zahlungen || sp.zahlungenAus) await zahlungenStandMerken(sp.zahlungen).catch(() => {});
       return { status:'geschoben' };
     }
     let grund = r ? 'HTTP ' + r.status : 'keine Antwort';
@@ -22234,7 +22424,7 @@ async function updateMailBadge(){
   _mailBadgeLetzter = Date.now();
   const key=(await idbGet('settings','backendKey').catch(()=>null))?.value;
   if(!key){ badge.style.display='none'; return; }
-  eingangAbholen(key).then(() => spiegelSchieben(key))
+  eingangAbholen(key).then(() => spiegelSchieben(key)).then(() => kontenAutoLesen()).then(neu => neu ? spiegelSchieben(key) : null)
     .catch(e => console.warn('Claude-Eingang/Spiegel:', e));
   await peLaden(true);
   const holen = async (pfad) => {
@@ -24907,6 +25097,7 @@ function nkaRechnZeilen(ctx, rechnungen, stand){
     const nr = rechnungNorm(r.rechnungsnr), schluessel = nr && rechnungNorm(r.lieferant) + '|' + nr + '|' + Number(r.betrag);
     if(schluessel && gesehen.has(schluessel)){ hinweise.push('dieselbe Rechnungsnummer steht zweimal in der Liste'); haken = false; }
     if(schluessel) gesehen.set(schluessel, r.id);
+    if(Number(r.bezahltBetrag) > 0 && Number(r.bezahltBetrag) < Number(r.betrag)) hinweise.push('nach Skonto bezahlt: ' + fmtEur(r.bezahltBetrag));
     if(r.bezahltBuchungId && stand.bids.has(r.bezahltBuchungId)){ hinweise.push('schon über die Buchhaltung übernommen'); haken = false; }
     if(Array.isArray(r.positionen) && r.positionen.some(p => p && p.umlagefaehig === true) && r.positionen.some(p => p && p.umlagefaehig !== true)) hinweise.push('nur ein Teil der Positionen ist als umlagefähig markiert');
     aus.zeilen.push({ r, ziel, betrag, anteil:anteil || 1, haken, spaet, hinweise });
@@ -45915,7 +46106,7 @@ const FELD_GRUPPEN = {
   interessenten: [_FG_ORT, ['mietbeginn','mietbeginnISO']],
   versorger: [['kuendigungsfristWert','kuendigungsfristEinheit','kuendigungsfristMonate']],
   objekt_stamm: [['eigentuemerId','eigentuemerName','eigentuemerAnschrift'], ['ktoInhaber','ktoIban','ktoBic','ktoBank'], ['sepaGlaeubigerId','sepaGlaeubigerAnschrift']],
-  rechnungen: [['bezahlt','bezahltAm','bezahltBuchungId','bezahltKonto','bezahltVia'], ['zuordnung','objektId','kostenartId','kostenartName','mieterId','mieterName','reparaturId','reparaturTitel'],
+  rechnungen: [['bezahlt','bezahltAm','bezahltBuchungId','bezahltKonto','bezahltVia','bezahltBetrag'], ['zuordnung','objektId','kostenartId','kostenartName','mieterId','mieterName','reparaturId','reparaturTitel'],
                ['beleg','belegMime','belegName','belegOdId','belegOdName','belegOdMime']],
   lager: [['bestand','mengenstufe','entnahmen'], ['objektId','standort','lagerort','lagerorte'], ['kategorie','unterkategorie'], ['inventurAm','inventurVon']],
   zaehler: [['objektId','weNr']],
@@ -50611,8 +50802,10 @@ async function excelOrdnerSpeichern(){
   toast('Ordner gespeichert ✓');
   await excelKartenAktualisieren();
 }
-async function excelEinlesen(){
-  if(_excelLaeuft) return;
+let _excelStill = false;
+async function excelEinlesen(still){
+  if(_excelLaeuft){ if(still !== true) _excelStill = false; return; }
+  _excelStill = still === true;
   const ordner = await excelOrdnerLaden();
   if(!ordner){ toast('Zuerst den OneDrive-Ordner eintragen und speichern.', 4000); return; }
   if(typeof odTokens !== 'undefined' && !odTokens){ toast('Nicht mit OneDrive verbunden (Einstellungen → Daten).', 4000); return; }
@@ -50646,14 +50839,15 @@ async function excelEinlesen(){
     if(mehrdeutig.length) ergebnis.push('übergangen (Name passt zu zwei Standorten): ' + mehrdeutig.join(', '));
     ergebnis.push(...await bankEinlesen(ordner, melde));
     _excelLetztesErgebnis = 'Zuletzt eingelesen ' + new Date().toLocaleTimeString('de-DE', { hour:'2-digit', minute:'2-digit' }) + ': ' + ergebnis.join(' · ');
-    toast(ergebnis.some(x => /Fehler|zu groß/.test(x)) ? 'Excel eingelesen – mit Fehlern' : 'Excel eingelesen ✓', 3500);
+    if(!_excelStill) toast(ergebnis.some(x => /Fehler|zu groß/.test(x)) ? 'Excel eingelesen – mit Fehlern' : 'Excel eingelesen ✓', 3500);
   }catch(e){
-    console.error('Excel einlesen:', e);
-    toast('Einlesen fehlgeschlagen: ' + ((e && e.message) || e), 6000);
+    if(_excelStill) console.warn('Excel einlesen:', e && e.message);
+    else { console.error('Excel einlesen:', e); toast('Einlesen fehlgeschlagen: ' + ((e && e.message) || e), 6000); }
   }finally{
     _excelLaeuft = false; melde('');
     await excelKartenAktualisieren();
   }
+  return ergebnis.some(x => x.endsWith('✓'));
 }
 async function excelFehlerMerken(p, it, text){
   const alt = await excelCacheLaden(p.k);
@@ -50799,7 +50993,7 @@ function excelMietBuchungen(p, cache, alle, spIdx, zuord){
   return { buch, ohne };
 }
 const BANK_ORDNER = 'Bankdaten';
-const BANK_VERSION = 1;
+const BANK_VERSION = 2;
 const BANK_RUECK_GEBUEHR_MAX = 15;
 const BANK_MIETE_RE = /\bmiet|nebenkosten|\bnkv?\b|\bkm\b|\bwe\s*\d|\bwhg\b|wohnung|stellplatz|garage|kaution/i;
 const BANK_KEINE_MIETE_RE = /erstattung|r(ü|ue)ckzahlung|r(ü|ue)ckerstattung|schaden|schl(ü|ue)ssel|versicherung|(ü|ue)bertrag|gutschrift aus/i;
@@ -50825,7 +51019,7 @@ function bankDateiLesen(buf){
   const iD = sp('buchung', 'buchungstag'), iB = sp('betrag'), iN = sp('empfänger/absender', 'begünstigter/absender - name'), iS = sp('textschlüssel');
   const iZ = kopf.map((h, i) => /^verwendungszweck(zeile\s*\d+)?$/.test(h) ? i : -1).filter(i => i >= 0);
   if(iD < 0 || iB < 0 || iN < 0 || !iZ.length) throw new Error('kein bekanntes Exportformat (Spalten Buchung, Absender, Verwendungszweck, Betrag fehlen)');
-  let von = '', bis = ''; const zeilen = [];
+  let von = '', bis = ''; const zeilen = [], ausg = [];
   for(let i = 1; i < saetze.length; i++){
     const c = zaParseCSVLine(saetze[i]), m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(String(c[iD] || '').trim());
     if(!m) continue;
@@ -50836,13 +51030,14 @@ function bankDateiLesen(buf){
     const teile = iZ.map(x => String(c[x] || '')).join('<BR>').split(/<br\s*\/?>/i).map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
     const t = teile.join(' ');
     const rueck = b < 0 && (/r(ü|ue)ck\s*-?\s*lastschr/i.test(t) || (iS >= 0 && String(c[iS]).trim() === '109'));
-    if(b <= 0 && !rueck) continue;
+    if(!b) continue;
     const r = { d, b, n:String(c[iN] || '').replace(/\s+/g, ' ').trim().slice(0, 120), t:t.slice(0, 400) };
+    if(b < 0 && !rueck){ ausg.push(r); continue; }
     if(teile.length > 1 && !rueck) r.t1 = teile[0].slice(0, 200);
     zeilen.push(r);
   }
   if(!von) throw new Error('keine Buchungen enthalten');
-  return { von, bis, zeilen };
+  return { von, bis, zeilen, aus:ausg };
 }
 function bankDateienWaehlen(liste){
   const konten = {}; let ohneNr = 0, unklar = 0;
@@ -50869,11 +51064,11 @@ function bankDateienWaehlen(liste){
   for(const k in best){ if(best[k].doppelt) unklar++; else wahl[k] = best[k].dateien; }
   return { wahl, ohneNr, unklar };
 }
-function bankZusammenfuehren(dateien){
+function bankZusammenfuehren(dateien, feld){
   const max = new Map();
   for(const f of dateien){
     const hier = new Map();
-    for(const r of f.zeilen){
+    for(const r of f[feld || 'zeilen']){
       const key = r.d + '|' + Math.round(r.b * 100) + '|' + bankName(r.n);
       (hier.get(key) || hier.set(key, []).get(key)).push(r);
     }
@@ -50913,7 +51108,7 @@ async function bankEinlesen(ordner, melde){
       await idbPut('excel_cache', Object.assign({ id:'bank_' + p.k, version:BANK_VERSION, ab, bis:'', dateien:[], zeilen:[] }, alt || {}, { fehler }));
     } else {
       await idbPut('excel_cache', { id:'bank_' + p.k, version:BANK_VERSION, marke, ab, bis, gelesenAm:nowIso(),
-        dateien:gelesen.map(f => ({ von:f.von, bis:f.bis })), zeilen:bankZusammenfuehren(gelesen).filter(r => r.d >= ab), fehler });
+        dateien:gelesen.map(f => ({ von:f.von, bis:f.bis })), zeilen:bankZusammenfuehren(gelesen).filter(r => r.d >= ab), aus:bankZusammenfuehren(gelesen, 'aus').filter(r => r.d >= ab), fehler });
     }
     erg.push(p.k + '-Bank: ' + (fehler ? 'Fehler' : '✓'));
   }
@@ -51035,7 +51230,7 @@ function bankMietBuchungen(p, cache, rec, bis, excel, alle, spIdx, zu){
 async function bankErgaenzung(p, cache, excel, alle, spIdx){
   const leer = { stand:cache.letzteBuchungISO || cache.geaendert, bis:'', luecke:null, fehler:null, buch:[], ohne:[], uebrig:[] };
   const rec = await bankCacheLaden(p.k), letzte = cache.letzteBuchungISO;
-  if(!rec || !letzte || rec.version !== BANK_VERSION) return leer;
+  if(!rec || !letzte || ![1, BANK_VERSION].includes(rec.version)) return leer;
   leer.fehler = rec.fehler || null;
   if(!(rec.bis > letzte) || rec.ab > letzte) return leer;
   const kette = bankKette(rec, letzte);
@@ -54729,8 +54924,8 @@ function rbLieferantTokens(lieferant){
     .split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !RB_LIEF_STOP.has(w));
 }
 function rbLieferantInBuchung(lieferant, b){
-  const hay = rechnungNorm(`${b.name||''} ${b.zweck||''}`);
-  return rbLieferantTokens(lieferant).some(w => hay.includes(w));
+  const hay = rechnungNorm(`${b.name||''} ${b.zweck||''}`), hayO = rbOhneUmlaut(hay);
+  return rbLieferantTokens(lieferant).some(w => hay.includes(w) || hayO.includes(rbOhneUmlaut(w)));
 }
 function rbKontoLabel(kontoId){
   try{ const k = (typeof ZA_KONTEN!=='undefined' ? ZA_KONTEN : []).find(x => x.id===kontoId); return k ? (k.label||k.id) : (kontoId||''); }
@@ -54749,6 +54944,14 @@ function rbAbgleichBerechnen(rechnungen, buchungen){
   const benutzt = new Set(aus.filter(b => b.rechnungId).map(b => b.id));
   (rechnungen||[]).forEach(r => { if(r && r.bezahltBuchungId) benutzt.add(r.bezahltBuchungId); });
   const bezahlt = [], verknuepft = [];
+  for(const r of (rechnungen||[])){
+    const m = r && !r._deleted && /^kl\|(.*)\|(\d{4}-\d{2}-\d{2})\|(\d+)\|\d+$/.exec(r.bezahltBuchungId || ''); if(!m) continue;
+    const nah = aus.filter(b => !benutzt.has(b.id) && b.kontoId === m[1] && rbCent(b.betrag) === Number(m[3]) && Math.abs(rbTage(m[2], b.datumISO)) <= 4)
+      .sort((x, y) => Math.abs(rbTage(m[2], x.datumISO)) - Math.abs(rbTage(m[2], y.datumISO)));
+    const echt = nah.find(b => !b.fremd);
+    if(echt){ benutzt.add(echt.id); verknuepft.push({ r, b:echt, via:'nachtrag' }); }
+    else if(nah.length && !aus.some(b => b.id === r.bezahltBuchungId)) benutzt.add(nah[0].id);
+  }
   const kandidaten = (r, mitNummer) => aus.filter(b => !benutzt.has(b.id) && rbBetragGleich(b.betrag, r.betrag) &&
       (mitNummer ? rbNummerImZweck(r.rechnungsnr, b) : (() => {
         if(!rbLieferantInBuchung(r.lieferant, b)) return false;
@@ -54767,9 +54970,17 @@ function rbAbgleichBerechnen(rechnungen, buchungen){
       (r.bezahlt ? verknuepft : bezahlt).push({ r, b, via: pass ? 'nummer' : 'lieferant' });
     }
   }
+  for(const r of offen){
+    if(r._rbErledigt || r.bezahlt || rechnungNorm(r.rechnungsnr).length < 5) continue;
+    const k = aus.filter(b => { const x = Math.abs(Number(b.betrag)), t = rbTage(r.datum, b.datumISO);
+      return !benutzt.has(b.id) && x < Number(r.betrag) - 0.005 && x >= Number(r.betrag) * (1 - RB_SKONTO_MAX) - 0.01 && t !== null && t >= -5 && t <= 120
+        && rbNummerImZweck(r.rechnungsnr, b) && rbLieferantInBuchung(r.lieferant, b); });
+    if(k.length !== 1) continue;
+    benutzt.add(k[0].id); r._rbErledigt = true; bezahlt.push({ r, b:k[0], via:'skonto' });
+  }
   offen.forEach(r => { delete r._rbErledigt; });
   const tokens = [...new Set((rechnungen||[]).flatMap(r => rbLieferantTokens(r && r.lieferant)))];
-  const fehlt = aus.filter(b => !benutzt.has(b.id) && !b.belegNichtNoetig && String(b.datumISO||'') >= RB_AB_DATUM &&
+  const fehlt = aus.filter(b => !b.fremd && !benutzt.has(b.id) && !b.belegNichtNoetig && String(b.datumISO||'') >= RB_AB_DATUM &&
       rbSiehtNachRechnungAus(b, tokens))
     .sort((x,y) => String(y.datumISO).localeCompare(String(x.datumISO)));
   return { bezahlt, verknuepft, fehlt };
@@ -54780,7 +54991,9 @@ async function rbAbgleichAusfuehren(opt){
   let rechnungen=[], buchungen=[];
   try{ rechnungen = await idbGetAll('rechnungen'); }catch(_){}
   try{ buchungen = await idbGetAll('buchungen'); }catch(_){}
+  try{ buchungen = buchungen.concat(rbFremdBuchungen(buchungen, await zahlungenCaches())); }catch(e){ console.warn('A639 Kontenlisten:', e && e.message); }
   const erg = rbAbgleichBerechnen(rechnungen, buchungen);
+  erg.verknuepft = erg.verknuepft.filter(x => !x.b.fremd);
   const jetzt = nowIso();
   for(const {r, b, via} of [...erg.bezahlt, ...erg.verknuepft]){
     const neuBezahlt = !r.bezahlt;
@@ -54789,8 +55002,10 @@ async function rbAbgleichAusfuehren(opt){
     r.bezahltBuchungId = b.id;
     r.bezahltKonto = rbKontoLabel(b.kontoId);
     if(neuBezahlt) r.bezahltVia = 'bankabgleich-' + via;
+    if(via === 'skonto') r.bezahltBetrag = rbCent(b.betrag) / 100;
     r.geaendert = jetzt;
     await idbPut('rechnungen', r);
+    if(b.fremd) continue;
     b.rechnungId = r.id; b.updatedAt = jetzt;
     await idbPut('buchungen', b);
   }
@@ -54800,6 +55015,145 @@ async function rbAbgleichAusfuehren(opt){
     toast(`${erg.bezahlt.length} Rechnung${erg.bezahlt.length===1?'':'en'} per Kontoabgleich als bezahlt markiert ✓`, 5000);
   }
   return { bezahlt: erg.bezahlt.length, fehlt: erg.fehlt.length };
+}
+const RB_SKONTO_MAX = 0.04;
+const KONTEN_LESEN_MS = 6 * 3600000;
+const ZAHLUNGEN_STAND_TAGE = 30;
+let _rbNoetig = false;
+function rbOhneUmlaut(s){ return String(s).replace(/([aou])e/g, '$1'); }
+function rbCent(b){ return Math.round(Math.abs(Number(b) || 0) * 100); }
+function zahlungenExcelBetrag(p, r){
+  let aus = 0, pm = 0, miete = false;
+  for(const sp in p.spalten){
+    const n = Number((r.w || {})[sp]) || 0, art = p.spalten[sp].art;
+    if(art === 'aus') aus += n; else if(art === 'pm') pm += n; else if(art === 'ein' && n) miete = true;
+  }
+  return { betrag:Math.round((pm - aus) * 100) / 100, miete };
+}
+async function zahlungenCaches(){
+  const caches = [];
+  for(const p of EXCEL_PROFILE){
+    const c = await excelCacheLaden(p.k);
+    if(c && !c.fehler) caches.push({ p, c, bank:await bankCacheLaden(p.k) });
+  }
+  return caches;
+}
+function rbFremdBuchungen(buchungen, caches){
+  const liste = [], ende = {}, da = {};
+  for(const b of (buchungen || [])){
+    if(!b || b._deleted || !b.datumISO) continue;
+    if(!ende[b.kontoId] || b.datumISO > ende[b.kontoId]) ende[b.kontoId] = b.datumISO;
+    if(Number(b.betrag) < 0){ const k = b.kontoId + '|' + b.datumISO + '|' + rbCent(b.betrag); da[k] = (da[k] || 0) + 1; }
+  }
+  for(const { p, c, bank } of (caches || [])){
+    if(!p || !c || !Array.isArray(c.zeilen)) continue;
+    const ab = ende[p.kontoId] || '', letzte = c.letzteBuchungISO || '', zahl = {};
+    const quelle = (zeilen, vorhanden) => {
+      const hier = {};
+      for(const [d, betrag, name, zweck] of zeilen){
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(d) || d < ab || !(betrag < 0)) continue;
+        const k = p.kontoId + '|' + d + '|' + rbCent(betrag);
+        hier[k] = (hier[k] || 0) + 1;
+        if(hier[k] <= (vorhanden[k] || 0)) continue;
+        zahl[k] = (zahl[k] || 0) + 1;
+        liste.push({ id:'kl|' + k + '|' + zahl[k], typ:'ausgang', fremd:true, betrag, datumISO:d, kontoId:p.kontoId, name:String(name || ''), zweck:String(zweck || '') });
+      }
+    };
+    quelle(c.zeilen.map(r => [String(r.d || ''), zahlungenExcelBetrag(p, r).betrag, r.n, r.t]), da);
+    const bisher = Object.assign({}, zahl);
+    for(const k in da) if(k.startsWith(p.kontoId + '|' + ab + '|')) bisher[k] = (bisher[k] || 0) + da[k];
+    if(bank && Array.isArray(bank.aus)) quelle(bank.aus.filter(r => r.d >= letzte).map(r => [r.d, r.b, r.n, r.t]), bisher);
+  }
+  return liste;
+}
+async function kontenAutoLesen(){
+  if(!istVerwalter() || hmFreigabeAktiv()) return false;
+  let neu = false, letzt = 0;
+  try{ letzt = Number(localStorage.getItem('konten_gelesen')) || 0; }catch(_){}
+  const sparen = !!(navigator.connection && navigator.connection.saveData);
+  if(odTokens && navigator.onLine !== false && !sparen && !_excelLaeuft && Math.abs(Date.now() - letzt) > KONTEN_LESEN_MS && await excelOrdnerLaden()){
+    try{ localStorage.setItem('konten_gelesen', String(Date.now())); }catch(_){}
+    neu = await excelEinlesen(true) === true;
+    if(neu && curPage === 'dash'){ await offeneMietenRendern(); await heuteDranRendern(); }
+  }
+  if(neu || _rbNoetig){ _rbNoetig = false; await rbAbgleichAusfuehren(); }
+  return neu;
+}
+function zahlungenGeraet(){
+  try{
+    let g = localStorage.getItem('zahlungen_geraet');
+    if(!g){ g = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); localStorage.setItem('zahlungen_geraet', g); }
+    return g;
+  }catch(_){ return ''; }
+}
+async function zahlungenStandLesen(){
+  const v = ((await idbGet('settings', 'zahlungen_stand').catch(() => null)) || {}).value;
+  return v && typeof v === 'object' && v.bis ? v : { bis:{}, von:'', am:'' };
+}
+async function zahlungenRueckschritt(z){
+  const st = await zahlungenStandLesen();
+  if(st.von === zahlungenGeraet() || !(Date.now() - Date.parse(st.am) < ZAHLUNGEN_STAND_TAGE * 86400000)) return false;
+  const bis = Object.fromEntries(z.konten.map(k => [k.konto, k.bis]));
+  return Object.keys(st.bis).some(k => String(st.bis[k]) > String(bis[k] || ''));
+}
+async function zahlungenStandMerken(z){
+  const st = await zahlungenStandLesen(), bis = z ? Object.fromEntries(z.konten.map(k => [k.konto, k.bis])) : {};
+  const text = o => JSON.stringify(Object.entries(o).sort());
+  if(text(bis) === text(st.bis) && (!z || Date.now() - Date.parse(st.am) < ZAHLUNGEN_STAND_TAGE * 43200000)) return;
+  await idbPut('settings', { id:'zahlungen_stand', value:{ bis, von:zahlungenGeraet(), am:nowIso() }, geaendert:nowIso() });
+  syncSoon();
+}
+function rechnIban(r){
+  const t = String((r && r.notiz) || '').toUpperCase();
+  for(const m of t.matchAll(/(?<![A-Z0-9])([A-Z]{2})\d{2}/g)){
+    const soll = IBAN_LAENGEN[m[1]]; if(!soll) continue;
+    const iban = t.slice(m.index, m.index + soll * 2).replace(/[^A-Z0-9]/g, '').slice(0, soll);
+    const p = ibanPruefen(iban);
+    if(p.ok && p.art === 'gueltig') return iban;
+  }
+  return '';
+}
+function rechnZahlKarte(r){
+  const iban = r.bezahlt ? '' : rechnIban(r);
+  if(!iban || !(Number(r.betrag) > 0)) return '';
+  const zweck = String(r.rechnungsnr || '').trim(), betrag = zahlDe(r.betrag);
+  const zeile = (name, text, wert) => !wert ? '' : `<div class="rechn-zahl"><span><small>${name}</small><b>${esc(text)}</b></span>
+      <button class="btn btn-sm" data-action-click="rechnKopieren" data-arg="${escAttr(wert)}" aria-label="${name} kopieren"><i class="ti ti-copy"></i></button></div>`;
+  const qr = qrDataUrl(epcNutzlast({ empfaenger:r.lieferant, iban, betrag:r.betrag, zweck }), 220);
+  return `<div class="card" id="rechnZahlKarte" style="margin-bottom:10px;border-left:4px solid var(--copper)">
+    <div style="font-weight:700;margin-bottom:4px"><i class="ti ti-cash"></i> Zum Bezahlen</div>
+    ${zeile('Empfänger', r.lieferant || '', r.lieferant || '')}${zeile('IBAN', iban.replace(/(.{4})(?=.)/g, '$1 '), iban)}${zeile('Betrag', betrag + ' €', betrag)}${zeile('Verwendungszweck', zweck, zweck)}
+    ${qr ? `<details${window.innerWidth >= 700 ? ' open' : ''}><summary style="cursor:pointer;padding:10px 0 4px;font-size:13px">QR-Code für die Banking-App</summary><img src="${qr}" alt="QR-Code mit den Überweisungsdaten" style="width:200px;height:200px;background:#fff;padding:8px;border-radius:8px"></details>` : ''}
+    <div id="rechnZahlWarnung"></div>
+    <div style="font-size:12px;color:var(--ink-60);margin-top:6px">IBAN vor dem Überweisen mit dem Beleg vergleichen. Die Zahlung geben Sie selbst bei der Bank frei.</div></div>`;
+}
+async function rechnIbanWarnen(r){
+  const iban = r.bezahlt ? '' : rechnIban(r); if(!iban) return;
+  const andere = (await idbGetAll('rechnungen').catch(() => [])).some(x => x && !x._deleted && x.id !== r.id && rechnungLieferantGleich(x.lieferant, r.lieferant) && rechnIban(x) && rechnIban(x) !== iban);
+  const el = document.getElementById('rechnZahlWarnung');
+  if(el && andere) el.innerHTML = '<div class="rechn-iban-neu"><i class="ti ti-alert-triangle"></i> Andere IBAN als auf früheren Rechnungen dieses Lieferanten. Vor dem Bezahlen dort anrufen, mit einer Nummer, die Sie schon kennen.</div>';
+}
+async function rechnKopieren(text){
+  try{ await navigator.clipboard.writeText(text); toast('Kopiert ✓'); }catch(_){ toast('Kopieren ist hier nicht erlaubt'); }
+}
+function rechnBezahltText(r){
+  if(!r.bezahlt || !r.bezahltAm || r.zahlkonto) return '';
+  const skonto = Number(r.bezahltBetrag) > 0 && Number(r.bezahltBetrag) < Number(r.betrag);
+  return '<div>Bezahlt: ' + [fmtDatumKurz(r.bezahltAm), esc(r.bezahltKonto || ''), skonto ? fmtEur(r.bezahltBetrag) + ' nach Skonto' : '', /^bankabgleich/.test(r.bezahltVia || '') ? 'laut Konto' : r.bezahltVia === 'paypal' ? 'per PayPal' : ''].filter(Boolean).join(' · ') + '</div>';
+}
+registerActions({ rechnKopieren });
+const RECHN_BELEG_ORDNER = 'NadigPfau/Buchhaltung/Rechnungen';
+async function rechnBelegAblegen(bytes, rec, dateiname, mime){
+  if(hmFreigabeAktiv()) return null;
+  try{
+    const token = await odGetToken(); if(!token) return null;
+    const ordner = RECHN_BELEG_ORDNER + '/' + rec.datum.slice(0, 4), endung = (/\.[a-z0-9]{2,4}$/i.exec(dateiname) || ['.pdf'])[0].toLowerCase();
+    await odEnsureFolder(ordner);
+    const abl = await odOhneUeberschreiben(token, ordner, odDateiName([rec.datum, rec.lieferant.slice(0, 50), rec.rechnungsnr].join(' ')) + endung, bytes, mime);
+    const meta = await odGraph(odPfadAdresse(abl.ziel));
+    if(!meta || meta.__notfound || !meta.id || meta.size !== bytes.length) return null;
+    return { id:meta.id, name:meta.name || abl.ziel.split('/').pop(), pfad:abl.ziel };
+  }catch(e){ console.warn('Beleg-Ablage:', e && e.message); return null; }
 }
 function rbBannerHtml(){
   if(!_rbFehlt.length) return '';
@@ -55809,6 +56163,7 @@ async function modalRechnungDetail(id){
         ${rechnPapierDetailHTML(r)}
         <div>Datum: ${r.datum?fmtDatumKurz(r.datum):'–'}</div>
         ${r.faellig?`<div>Fällig bis: ${fmtDatumKurz(r.faellig)}</div>`:''}
+        ${rechnBezahltText(r)}
         ${r.objektId?`<div>Objekt: ${esc(zielName(r.objektId))}</div>`:''}
         <div>Art: ${esc(z?.name||r.zuordnung||'ohne Zuordnung')}${z?.umlage?' (umlagefähig)':''}</div>
         <div>${esc(bezug)}</div>
@@ -55817,12 +56172,14 @@ async function modalRechnungDetail(id){
       </div>
     </div>
     ${rechnUnklarHTML(r)}
+    ${rechnZahlKarte(r)}
     ${belegHtml}
     <button class="btn btn-full" style="margin-bottom:6px" data-action-click="rechnBezahltUmschalten" data-arg="${escAttr(String(r.id))}"><i class="ti ti-cash"></i> Als ${r.bezahlt?'offen':'bezahlt'} markieren</button>
     ${r.bezahlt?'':`<button class="btn btn-full" style="margin-bottom:6px" data-action-click="aufgabeAusRechnung" data-arg="${escAttr(r.id)}"><i class="ti ti-checklist"></i> To Do: überweisen</button>`}
     <button class="btn btn-full" style="margin-bottom:6px" onclick="closeModal();modalRechnungBearbeiten('${r.id}')"><i class="ti ti-pencil"></i> Bearbeiten</button>
     <button class="btn btn-full btn-danger" style="margin-bottom:6px" data-action-click="rechnungLoeschen" data-arg="${escAttr(String(r.id))}"><i class="ti ti-trash"></i> Löschen</button>
     <button class="btn btn-full" data-action-click="closeModal">Schließen</button>`);
+  rechnIbanWarnen(r);
 }
 async function modalRechnungBearbeiten(id){
   const r=await idbGet('rechnungen', id);
@@ -55833,7 +56190,7 @@ async function modalRechnungBearbeiten(id){
 async function rechnBezahltUmschalten(id){
   const r=await idbGet('rechnungen', id); if(!r) return;
   r.bezahlt=!r.bezahlt; r.geaendert=nowIso();
-  if(r.bezahlt) r.bezahltAm=r.bezahltAm||today(); else delete r.bezahltAm;
+  if(r.bezahlt) r.bezahltAm=r.bezahltAm||today(); else { delete r.bezahltAm; delete r.bezahltBetrag; }
   await idbPut('rechnungen', r);
   syncSoon();
   closeModal();
@@ -55991,18 +56348,13 @@ function zahlungenAuszugBerechnen(buchungen, caches, heuteISO){
     liste.push({ d, konto:label, betrag, name:kurz(b.name, 80), zweck:kurz(b.zweck || b.buchungstext, 160), quelle:'import' });
     k.anzahl++; if(!k.von || d < k.von) k.von = d;
   }
-  for(const { p, c } of (caches || [])){
+  for(const { p, c, bank } of (caches || [])){
     if(!p || !c || !Array.isArray(c.zeilen) || zahlungenKontoPrivat(p.kontoId)) continue;
     const label = zahlungenKontoLabel(p.kontoId), k = konto(label, 'excel', c.letzteBuchungISO || '');
     for(const r of c.zeilen){
       const d = String(r.d || '');
       if(!/^\d{4}-\d{2}-\d{2}$/.test(d) || d < grenze || d > heuteISO) continue;
-      let aus = 0, pm = 0, miete = false;
-      for(const sp in p.spalten){
-        const n = Number((r.w || {})[sp]) || 0, art = p.spalten[sp].art;
-        if(art === 'aus') aus += n; else if(art === 'pm') pm += n; else if(art === 'ein' && n) miete = true;
-      }
-      const betrag = Math.round((pm - aus) * 100) / 100;
+      const { betrag, miete } = zahlungenExcelBetrag(p, r);
       if(!betrag || (betrag > 0 && miete)) continue;
       const key = label + '|' + d + '|' + cent(betrag);
       zahlExcel[key] = (zahlExcel[key] || 0) + 1;
@@ -56010,6 +56362,18 @@ function zahlungenAuszugBerechnen(buchungen, caches, heuteISO){
       liste.push({ d, konto:label, betrag, name:kurz(r.n, 80), zweck:kurz(r.t, 160), quelle:'excel' });
       k.anzahl++; if(!k.von || d < k.von) k.von = d;
     }
+    if(!bank || !Array.isArray(bank.aus) || !c.letzteBuchungISO) continue;
+    const zahlBank = {}; let offen = 0;
+    for(const r of bank.aus){
+      if(r.d < c.letzteBuchungISO || r.d < grenze || r.d > heuteISO) continue;
+      const key = label + '|' + r.d + '|' + cent(r.b);
+      zahlBank[key] = (zahlBank[key] || 0) + 1;
+      if(zahlBank[key] <= Math.max(zahlImport[key] || 0, zahlExcel[key] || 0)) continue;
+      liste.push({ d:r.d, konto:label, betrag:r.b, name:kurz(r.n, 80), zweck:kurz(r.t, 160), quelle:'import' });
+      k.anzahl++; offen++;
+    }
+    const bis = bankKette(bank, c.letzteBuchungISO).bis;
+    if(offen || bis > k.bis) konto(label, 'import', bis);
   }
   liste.sort((x, y) => y.d.localeCompare(x.d));
   return { stand:nowIso(), liste:liste.slice(0, ZAHLUNGEN_MAX),
@@ -56017,14 +56381,12 @@ function zahlungenAuszugBerechnen(buchungen, caches, heuteISO){
 }
 async function zahlungenAuszug(){
   const buchungen = await idbGetAll('buchungen').catch(() => []);
-  const caches = [];
-  for(const p of EXCEL_PROFILE){ const c = await excelCacheLaden(p.k); if(c && !c.fehler) caches.push({ p, c }); }
-  return zahlungenAuszugBerechnen(buchungen, caches, today());
+  return zahlungenAuszugBerechnen(buchungen, await zahlungenCaches(), today());
 }
 async function zahlungenFuerSpiegel(modus){
   if(modus !== 'mit' || !(await zahlungenClaudeAn())) return { zahlungenAus:true };
   const z = await zahlungenAuszug();
-  return z.liste.length ? { zahlungen:z } : {};
+  return z.liste.length && !(await zahlungenRueckschritt(z)) ? { zahlungen:z } : {};
 }
 async function zahlungenConfigHTML(modus){
   const an = await zahlungenClaudeAn();
@@ -56185,6 +56547,17 @@ function odAblageOrdnerSauber(s){
   p[0] = 'NadigPfau';
   return p.map(x => x.replace(/[\u0000-\u001f"*:<>?|#%]/g, '_')).join('/');
 }
+function odDateiName(s){ return odSafeName(String(s || 'Datei').slice(0, 120)).replace(/[#%\u0000-\u001f]/g, '-') || 'Datei'; }
+async function odOhneUeberschreiben(token, ordner, name, bytes, mime){
+  const dot = name.lastIndexOf('.'), stamm = dot > 0 ? name.slice(0, dot) : name, endung = dot > 0 ? name.slice(dot) : '';
+  for(let k = 1; k <= 20; k++){
+    const ziel = ordner + '/' + (k === 1 ? name : stamm + ' (' + k + ')' + endung), ex = await odGraph(odPfadAdresse(ziel));
+    if(ex && !ex.__notfound){ if(typeof ex.size === 'number' && ex.size === bytes.length) return { ziel, gleich:true }; continue; }
+    await odDateiSchreiben(token, OD_GRAPH + odPfadAdresse(ziel) + ':/content', bytes, { mime:String(mime || 'application/octet-stream') });
+    return { ziel, gleich:false };
+  }
+  throw new Error('Kein freier Dateiname für ' + name);
+}
 async function eingangAblageOneDrive(e, key){
   const liste = claudeDateiListe(e);
   if(!liste.length) return { ok:false, anzahl:0, text:'nicht übernommen: keine Dateien' };
@@ -56200,23 +56573,12 @@ async function eingangAblageOneDrive(e, key){
     const roh = await claudeDateiHolen(key, e, d.n);
     if(!roh){ fehlend++; continue; }
     const bytes = new Uint8Array(roh);
-    let name = odSafeName(String(d.name || 'Datei').slice(0, 120)).replace(/[#%\u0000-\u001f]/g, '-') || 'Datei';
+    let name = odDateiName(d.name);
     if(d.art !== 'mail' && /^\d{4}-\d{2}-\d{2}/.test(String(d.mailDatum || '')) && !name.startsWith(String(d.mailDatum).slice(0, 10)))
       name = String(d.mailDatum).slice(0, 10) + ' ' + name;
-    const dot = name.lastIndexOf('.');
-    const stamm = dot > 0 ? name.slice(0, dot) : name, endung = dot > 0 ? name.slice(dot) : '';
-    let ziel = null, gleich = false;
-    for(let k = 1; k <= 20 && !ziel; k++){
-      const kandidat = ordner + '/' + (k === 1 ? name : stamm + ' (' + k + ')' + endung);
-      const ex = await odGraph(odPfadAdresse(kandidat)).catch(err => { throw err; });
-      if(!ex || ex.__notfound){ ziel = kandidat; break; }
-      if(typeof ex.size === 'number' && ex.size === bytes.length){ ziel = kandidat; gleich = true; break; }
-    }
-    if(!ziel) throw new Error('Kein freier Dateiname für ' + name);
-    if(gleich){ schon++; anzahl++; namen.push(ziel.slice(ordner.length + 1)); continue; }
-    const contentUrl = OD_GRAPH + odPfadAdresse(ziel) + ':/content';
-    await odDateiSchreiben(token, contentUrl, bytes, { mime:String(d.mime || 'application/octet-stream') });
-    anzahl++; namen.push(ziel.slice(ordner.length + 1));
+    const abl = await odOhneUeberschreiben(token, ordner, name, bytes, d.mime);
+    if(abl.gleich) schon++;
+    anzahl++; namen.push(abl.ziel.slice(ordner.length + 1));
   }
   if(!anzahl) return { ok:false, anzahl:0, text:'nicht übernommen: Dateien nicht mehr vorhanden' };
   return { ok:true, anzahl:anzahl - schon, text:'in OneDrive gespeichert (' + ordner + '): ' + namen.join(', ').slice(0, 400)
@@ -59879,7 +60241,7 @@ function einmalig(name){
   return true;
 }
 const EINMALIG_AKTIONEN = [
-  'mailTokenSenden','saTokenSenden','tenantMailSenden','postfachAbrufen','absageSenden','besichtigungSpeichern',
+  'mailTokenSenden','saTokenSenden','tenantMailSenden','postfachAbrufen','absageSenden','beSenden','besichtigungSpeichern',
   'erstelleNKA','erstelleNKALiegenschaft','erstelleKautionsquittung',
   'erstelleKautionsEndabrechnung','erstelleMietbescheinigung','erzeugeEinzugsprotokoll',
   'aushangErzeugen','mvErzeugen','wgbErzeugeUndDrucke','mbPdfErzeugen',
