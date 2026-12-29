@@ -30,7 +30,7 @@
 <link rel="manifest" href="manifest.json">
 
 
-<link rel="stylesheet" href="app.css?v=c7">
+<link rel="stylesheet" href="app.css?v=c8">
 <meta name="apple-mobile-web-app-title" content="Nadig Pfau Immobilienverwaltung">
 <link rel="apple-touch-icon" href="icon-192.png">
 </head>
@@ -332,7 +332,7 @@ const STORES_ALLE  = Object.keys(STORE_DEFS);
 const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);
 const DB_NAME='immo_v2', DB_VER=42;
-const APP_VERSION = '2026-12-28-A627';
+const APP_VERSION = '2026-12-29-A637';
 document.addEventListener('wheel', function(e){
   var a=document.activeElement;
   if(a && a.tagName==='INPUT' && a.type==='number' && a===e.target) a.blur();
@@ -466,7 +466,7 @@ function idbStempeln(store,obj,opts){
   }
   return obj;
 }
-const _STEMPEL_OHNE = new Set(['updatedAt','geaendert','_fz','_sz']);
+const _STEMPEL_OHNE = new Set(['updatedAt','geaendert','_fz','_sz','_lz','_lw']);
 function _stabilJson(o){
   const kopie = {};
   for (const k of Object.keys(o||{}).sort()) if (!_STEMPEL_OHNE.has(k)) kopie[k] = o[k];
@@ -481,6 +481,18 @@ function _aenderungsStempel(obj, alt){
   if (!alt){ if (!obj.updatedAt) obj.updatedAt = stempelJetzt(); return; }
   if (obj.updatedAt && obj.updatedAt !== alt.updatedAt) return;
   obj.updatedAt = (_stabilJson(obj) !== _stabilJson(alt)) ? stempelJetzt() : (alt.updatedAt || stempelJetzt());
+}
+const ENTFERNT_HOECHSTENS = 8;
+function entfernteFelderMerken(store, obj, alt){
+  if(!obj || !alt || typeof obj !== 'object') return;
+  const gefuellt = Object.keys(alt).filter(k => !FELD_META.has(k) && !_istLeer(alt[k])), weg = gefuellt.filter(k => obj[k] === undefined), leer = store === 'settings' ? [] : gefuellt.filter(k => obj[k] !== undefined && _istLeer(obj[k]));
+  const zurueck = Object.keys(obj._geleert || {}).filter(k => !_istLeer(obj[k]) && _istLeer(alt[k]));
+  const merken = weg.length && weg.length <= ENTFERNT_HOECHSTENS && weg.length * 2 <= gefuellt.length ? weg : [];
+  if(leer.length <= ENTFERNT_HOECHSTENS || leer.length * 2 <= gefuellt.length) merken.push(...leer);
+  if(!merken.length && !zurueck.length) return;
+  const g = Object.assign({}, obj._geleert), stempel = stempelJetzt();
+  zurueck.forEach(k => delete g[k]); merken.forEach(k => { g[k] = stempel; });
+  if(Object.keys(g).length) obj._geleert = g; else delete obj._geleert;
 }
 function idbPut(store,obj,opts){
   return idbVersuch('Speichern', store, () => new Promise((res,rej)=>{
@@ -503,6 +515,7 @@ function idbPut(store,obj,opts){
           try {
             _altStand = g.result;
             if (_maske) _konflikt = maskeAngleichen(store, obj, _altStand);
+            if (!(opts && opts.keepStamp)){ abgabeMerken(store, obj, _altStand); entfernteFelderMerken(store, obj, _altStand); listenZeitenFuehren(store, obj, _altStand); }
             if (_vergleich) _aenderungsStempel(obj, _altStand); else idbStempeln(store, obj, opts);
             if (_felder) feldZeitenFuehren(store, obj, _altStand);
             if (_vergleich) sammelZeitenFuehren(store, obj, _altStand);
@@ -847,6 +860,7 @@ function __delegate(typ, ev, nurStop){
         catch(e){ console.error('Aktion '+name+' Fehler:', e); }
         return;
       }
+      if(!fn){ __fehlerNotieren('Knopf ohne Funktion', name); console.error('Aktion nicht angemeldet:', name); if(typ === 'click' && typeof toast === 'function') toast('Dieser Knopf ist nicht angeschlossen (' + name + '). Bitte melden.', 5000); return; }
     }
     el = el.parentNode;
   }
@@ -3093,7 +3107,13 @@ function spPreiseAusHistorie(sp){
   if(!l.length || Math.abs(l[l.length - 1].betrag - miete) > 0.004) return [{ ab:'', betrag:miete }];
   return [{ ab:'', betrag:l[0].alt }, ...l.map(x => ({ ab:x.ab, betrag:x.betrag }))];
 }
+function spFreigabeHalb(sp){
+  if(!sp || sp.status !== 'frei' || !sp.mieterId) return false;
+  const l = _alsListe(sp.historie).filter(h => h && (h.typ === 'zuordnung' || h.typ === 'freigabe'));
+  return l.length > 0 && l[l.length - 1].typ === 'freigabe';
+}
 function spPhasen(sp){
+  if(spFreigabeHalb(sp)) sp = { ...sp, mieterId:null, mieterName:'', mietBeginn:'' };
   const l = (Array.isArray(sp.belegung) ? sp.belegung : []).filter(b => b && b.mieterId).map(b => ({ mieterId:b.mieterId, von:vzMonat(b.von), bis:vzMonat(b.bis),
     preise:(b.preise || []).filter(p => p && Number(p.betrag) > 0).map(p => ({ ab:vzMonat(p.ab), betrag:Number(p.betrag) })).sort((x, y) => x.ab < y.ab ? -1 : 1) }));
   const offen = l.find(b => !b.bis), miete = Number(sp.miete) || 0;
@@ -3178,6 +3198,7 @@ registerActions({ modalMieteSeit, mieteSeitSpeichern, modalSpBeginn, spBeginnEin
 async function spErhoehungenAnwenden(spListe){
   const heute = today();
   for(const sp of spListe){
+    if(spFreigabeHalb(sp)){ sp.mieterId = null; sp.mieterName = ''; sp.mietBeginn = ''; sp.geaendert = now(); await idbPut('stellplaetze', sp); }
     if(sp.naechsteMiete && sp.naechsteMiete.grundlage && sp.naechsteMiete.ab && sp.naechsteMiete.ab <= heute){
       const alt = sp.miete;
       spMieteSetzen(sp, Number(sp.naechsteMiete.betrag)||sp.miete, vzMonat(sp.naechsteMiete.ab));
@@ -3589,6 +3610,7 @@ async function interessentHatAbgesagt(id){
   syncSoon();
   try{ closeModal(); }catch(_){}
   if(typeof curPage !== 'undefined' && curPage === 'objekt') await renderObjTab('interessenten');
+  await bwbAuffrischen();
   toast('Als „Bewerber hat abgesagt“ abgelegt ✓');
 }
 registerActions({ interessentHatAbgesagt });
@@ -3605,7 +3627,7 @@ async function renderInteressenten(el, objektId){
   let h = `<div class="s-hdr" style="margin-bottom:12px">
     <div class="s-title">Interessenten (${liste.filter(k=>k.status!=='uebernommen'&&k.status!=='absage').length} offen)</div>
     <div style="display:flex;gap:5px;flex-wrap:wrap">
-      ${objektId ? `<button class="btn btn-sm" data-action-click="bewerberVergleichAuswahl" data-arg="${escAttr(objektId)}"><i class="ti ti-columns"></i> Vergleichen</button>` : ''}
+      ${objektId ? `<button class="btn btn-sm" data-action-click="bewerberVergleichAuswahl" data-arg="${escAttr(objektId)}"><i class="ti ti-arrows-left-right"></i> Vergleichen</button>` : ''}
       <button class="btn btn-sm btn-copper" data-action-click="modalInteressentNeu" data-arg="${escAttr(String(objektId||''))}"><i class="ti ti-user-plus"></i> Erfassen</button>
     </div>
   </div>`;
@@ -3692,9 +3714,7 @@ async function modalInteressentNeu(objektId, id){
     <div class="f-row">
       <div class="f" style="max-width:90px"><label for="iAnrede">Anrede</label>
         <select id="iAnrede">
-          <option value="Herr" ${k.anrede==='Herr'?'selected':''}>Herr</option>
-          <option value="Frau" ${k.anrede==='Frau'?'selected':''}>Frau</option>
-          <option value="Divers" ${k.anrede==='Divers'?'selected':''}>Divers</option>
+          ${['', 'Herr', 'Frau', 'Divers'].map(a => `<option value="${a}" ${anredeVon(k) === a ? 'selected' : ''}>${a || '–'}</option>`).join('')}
         </select></div>
       <div class="f"><label for="iName">Name (Nachname, Vorname) *</label>
         <input type="text" id="iName" value="${esc(k.name||'')}" spellcheck="true" lang="de" placeholder="Nachname, Vorname"></div>
@@ -3717,7 +3737,7 @@ async function modalInteressentNeu(objektId, id){
     </div>
     <div class="f-row">
       <div class="f"><label for="iBesSeit">Beschäftigung seit</label><input type="text" id="iBesSeit" value="${esc(k.beschaeftigtSeit||'')}" placeholder="z. B. 2021"></div>
-      <div class="f"><label for="iEink">Netto-Haushaltseinkommen (€/Monat)</label><input type="number" inputmode="decimal" id="iEink" value="${escAttr(k.einkommen||'')}" step="0.01"></div>
+      <div class="f"><label for="iEink">Netto-Haushaltseinkommen (€/Monat)</label><input type="number" inputmode="decimal" id="iEink" value="${escAttr(bvZahl(interessentNetto(k))||'')}" step="0.01"></div>
     </div>
     <div class="f"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
       <input type="checkbox" id="iLeistung" ${k.sozialleistung?'checked':''} style="width:16px;height:16px">
@@ -3766,7 +3786,7 @@ async function saveInteressent(id){
     objektId: objId || null,
     objektName: objId ? (getObj(objId)?.name||'') : '',
     weNr: document.getElementById('iWe')?.value||'',
-    anrede: document.getElementById('iAnrede')?.value||'Herr',
+    anrede: document.getElementById('iAnrede')?.value||'',
     name,
     telefon: document.getElementById('iTel')?.value?.trim()||'',
     email: document.getElementById('iMail')?.value?.trim()||'',
@@ -3776,7 +3796,7 @@ async function saveInteressent(id){
     beruf: document.getElementById('iBeruf')?.value?.trim()||'',
     arbeitgeber: document.getElementById('iAG')?.value?.trim()||'',
     beschaeftigtSeit: document.getElementById('iBesSeit')?.value?.trim()||'',
-    einkommen: parseFloat(document.getElementById('iEink')?.value)||'',
+    einkommen: parseFloat(document.getElementById('iEink')?.value)||(typeof k.einkommen==='string' && bvZahl(k.einkommen)==null ? k.einkommen : ''),
     sozialleistung: document.getElementById('iLeistung')?.checked||false,
     mietbeginnISO: beginnISO,
     mietbeginn: beginnISO ? new Date(beginnISO).toLocaleDateString('de-DE') : '',
@@ -3793,6 +3813,7 @@ async function saveInteressent(id){
   clearTimeout(window._syncTimer);
   window._syncTimer = setTimeout(()=>syncToOneDrive(), 3000);
   if(curPage==='objekt') await renderObjTab('interessenten');
+  await bwbAuffrischen();
   toast('Interessent gespeichert ✓');
 }
 async function saAuskunftZuInteressent(k){
@@ -3823,7 +3844,7 @@ async function modalInteressentDetail(id){
       ${z('Beruf', k.beruf)}
       ${z('Arbeitgeber', k.arbeitgeber)}
       ${z('Beschäftigt seit', k.beschaeftigtSeit)}
-      ${z('Netto-Einkommen', k.einkommen?fmtEur(k.einkommen):'')}
+      ${z('Netto-Einkommen', interessentNetto(k)?fmtEur(interessentNetto(k)):'')}
       ${k.sozialleistung?'<div class="det-field"><label>Sozialleistungen</label><span>ja (freiwillige Angabe)</span></div>':''}
       ${z('Mietbeginn-Wunsch', k.mietbeginn)}
       ${z('Haustiere', k.haustiere?'ja':'')}
@@ -3848,21 +3869,42 @@ async function modalInteressentDetail(id){
       <button class="btn btn-full" style="margin-top:4px" data-action-click="closeModal">Schließen</button>
     </div>`);
 }
+async function bewerberSaEntfernen(saId, ohne){
+  if(!saId || (await idbGetAll('interessenten')).some(x => x && x.id !== ohne && x.quelleId === saId)) return false;
+  if(await idbGet('selbstauskuenfte', saId)) await deleteMitTombstone('selbstauskuenfte', saId);
+  await saServerWeg(saId);
+  return true;
+}
+async function saServerWeg(id){
+  await idbPut('settings', { id:'sa_serverweg_' + id, value:{ id, seit:nowIso() }, geaendert:nowIso() });
+  saServerWegAusfuehren(id).catch(e => console.warn('Selbstauskunft am Server:', e));
+}
+async function saServerWegAusfuehren(id){
+  if(!(await idbGet('settings', 'backendKey'))?.value || !(await saServerLoeschen(id))) return false;
+  await deleteMitTombstone('settings', 'sa_serverweg_' + id);
+  return true;
+}
 async function deleteInteressent(id){
   if(!istVerwalter()){ toast('Nur für Admins'); return; }
   const k = await idbGet('interessenten', id).catch(()=>null);
   if(!k) return;
-  if(!confirm(`Interessent „${k.name||''}" wirklich löschen?`)) return;
+  if(!(await _loeschRecht('interessenten', id))) return;
+  const beimMieter = k.status === 'uebernommen' && !!k.mieterId && !!(await idbGet('mieter', k.mieterId).catch(() => null));
+  const mitSa = !!k.quelleId && !!(await idbGet('selbstauskuenfte', k.quelleId).catch(() => null));
+  if(!confirm(`Interessent „${k.name||''}" wirklich löschen?` + (!mitSa ? '' : beimMieter ? '\n\nDie Selbstauskunft bleibt bei der Akte des Mieters.' : '\n\nDie Selbstauskunft wird mit gelöscht, auch am Server.'))) return;
   await bewerberUnterlagenZumMieter(k);
   if(k.status !== 'uebernommen'){
     for(const d of (await idbGetAll('dokumente').catch(()=>[])).filter(d => d && d.interessentId === id && !d.mieterId)){
       try{ await dokVollstaendigLoeschen(d.id); }catch(e){ console.warn('Interessent-Dokument löschen:', e); }
     }
   }
+  try{ if(beimMieter){ if(k.quelleId) await saServerWeg(k.quelleId); } else await bewerberSaEntfernen(k.quelleId, id); }
+  catch(e){ console.error('Selbstauskunft des Bewerbers löschen:', e); toast('Die Selbstauskunft konnte nicht gelöscht werden – der Bewerber bleibt. Bitte noch einmal versuchen.', 6000); return; }
   await deleteMitTombstone('interessenten', id);
   clearTimeout(window._syncTimer);
   window._syncTimer = setTimeout(()=>syncToOneDrive(), 3000);
   if(curPage==='objekt') await renderObjTab('interessenten');
+  await bwbAuffrischen();
   toast('Interessent gelöscht');
 }
 async function interessentZuMieter(id){
@@ -5591,6 +5633,7 @@ async function syncVersorgerErinnerung(v){
   await idbPut('versorger', v);
 }
 async function deleteVersorger(versorgerId, objektId){
+  if(!(await _loeschRecht('versorger', versorgerId))) return;
   if(!confirm('Versorger wirklich löschen? Die zugehörige Kalender-Erinnerung wird ebenfalls entfernt.')) return;
   const v=await idbGet('versorger', versorgerId);
   if(v?.terminId) await deleteMitTombstone('termine', v.terminId).catch(()=>{});
@@ -7136,6 +7179,7 @@ async function saNotizAendern(id, fn){
   try{ await idbPut('settings', { id:'sa_notiz_' + id, value:n, geaendert:n.geaendert }); }
   catch(err){ console.warn('Selbstauskunft-Notiz:', err); toast('Notiz konnte nicht gespeichert werden.', 5000); return; }
   syncSoon();
+  bwbPunktSetzen('sa:' + id, n.ampel);
   const box = document.getElementById('saIntern_' + id);
   if(box){
     const karte = box.closest ? box.closest('.sa-karte') : null;
@@ -7184,12 +7228,18 @@ async function saDetailZeigen(id){
   ziel.innerHTML = saAuskunftHTML(obj);
   const _k = ziel.closest ? ziel.closest('.pe-karte') : null;
   if(_k){ _k.classList.remove('pe-ungelesen'); const p = _k.querySelector('.pe-neu'); if(p) p.remove(); }
-  peAlsGelesen('sa', [id]).then(() => { const c = document.getElementById('mailCountSa');
-    if(c && peListen().sa) c.innerHTML = peZahlHTML('sa', peListen().sa); }).catch(() => {});
+  bwbGelesen('sa:' + id);
 }
+function saPersonen(s){
+  s = s || {};
+  const obj = p => !!p && typeof p === 'object', da = p => obj(p) && !!(p.vorname || p.nachname || p.einkommen || p.beruf);
+  const l = Array.isArray(s.personen) ? s.personen.filter(obj) : [], rest = l.slice(1).filter(da);
+  return [l[0] || (obj(s.person1) ? s.person1 : {}), ...(rest.length ? rest : [s.person2].filter(da))];
+}
+function saPersonName(p){ return [p.vorname, p.nachname].filter(Boolean).join(' '); }
 function saAuskunftHTML(obj){
   obj = obj || {};
-  const b=obj.basis||{}, sa=obj.selbstauskunft||{}, p1=sa.person1||{}, p2=sa.person2||{};
+  const b=obj.basis||{}, sa=obj.selbstauskunft||{}, personen=saPersonen(sa);
   function z(label,wert){ return wert? `<div style="font-size:13px"><b>${esc(label)}:</b> ${esc(wert)}</div>`:''; }
   let h='<div style="background:var(--bg-soft,#f6f6f4);border-radius:8px;padding:10px;line-height:1.7">';
   h+='<div style="font-weight:600;margin-bottom:4px">Vormerk-Daten</div>';
@@ -7198,18 +7248,15 @@ function saAuskunftHTML(obj){
   h+=z('Objekt',b.objektName); h+=z('Einzug',b.einzug);
   h+=z('Erwachsene',b.erwachsene); h+=z('Kinder',b.kinder); h+=z('Alter Kinder',b.kinderAlter);
   h+=z('Nachricht',b.nachricht);
-  h+='<div style="font-weight:600;margin:8px 0 4px">Person 1</div>';
-  h+=z('Geburtsname',p1.geburtsname); h+=z('geboren',p1.geboren); h+=z('Geburtsort',p1.geburtsort);
-  h+=z('Staatsang.',p1.staat); h+=z('Familienstand',p1.familienstand);
-  h+=z('Telefon gesch.',p1.telefonGesch);
-  h+=z('Beruf',p1.beruf); h+=z('Beschäftigung',p1.beschaeftigung); h+=z('Arbeitgeber',p1.arbeitgeber);
-  h+=z('Anschrift AG',p1.anschriftAG); h+=z('angestellt seit',p1.seit); h+=z('Nettoeinkommen',p1.einkommen);
-  if(p2 && (p2.vorname||p2.nachname||p2.einkommen)){
-    h+='<div style="font-weight:600;margin:8px 0 4px">Person 2</div>';
-    h+=z('Name',(p2.vorname||'')+' '+(p2.nachname||''));
-    h+=z('geboren',p2.geboren); h+=z('Beruf',p2.beruf); h+=z('Beschäftigung',p2.beschaeftigung);
-    h+=z('Arbeitgeber',p2.arbeitgeber); h+=z('Nettoeinkommen',p2.einkommen); h+=z('E-Mail',p2.email);
-  }
+  personen.forEach((p, i) => {
+    h+='<div style="font-weight:600;margin:8px 0 4px">Person ' + (i + 1) + '</div>';
+    if(i){ h+=z('Name',saPersonName(p)); h+=z('Telefon',p.telefon||p.telefonPriv); h+=z('E-Mail',p.email); }
+    h+=z('Geburtsname',p.geburtsname); h+=z('geboren',p.geboren); h+=z('Geburtsort',p.geburtsort);
+    h+=z('Staatsang.',p.staat); h+=z('Familienstand',p.familienstand);
+    h+=z('Telefon gesch.',p.telefonGesch);
+    h+=z('Beruf',p.beruf); h+=z('Beschäftigung',p.beschaeftigung); h+=z('Arbeitgeber',p.arbeitgeber);
+    h+=z('Anschrift AG',p.anschriftAG); h+=z('angestellt seit',p.seit); h+=z('Nettoeinkommen',p.einkommen);
+  });
   h+='<div style="font-weight:600;margin:8px 0 4px">Weiteres</div>';
   h+=z('Anschrift',sa.anschrift); h+=z('Derz. Vermieter',sa.vermieter); h+=z('Bisherige Miete',sa.bisherigeMiete);
   h+=z('Haustiere',sa.haustiere); h+=z('Raucher',sa.raucher); h+=z('Sozialleistungen',sa.sozial);
@@ -7269,6 +7316,7 @@ async function saPapierkorbAufraeumen(serverIds){
       try{ await deleteMitTombstone('settings', 'sa_papierkorb_' + p.id); await deleteMitTombstone('settings', 'sa_notiz_' + p.id); n++; }catch(_){}
     }
   }
+  for(const s of (await idbGetAll('settings').catch(() => [])).filter(s => s && String(s.id).startsWith('sa_serverweg_') && s.value && s.value.id)) await saServerWegAusfuehren(s.value.id);
   return n;
 }
 function saPapierkorbHTML(liste){
@@ -7437,7 +7485,7 @@ async function saAlsInteressentImportieren(id){
   let obj;
   try{ obj=JSON.parse(await saEntschluessle(e.daten)); }
   catch(err){ toast('Entschlüsselung fehlgeschlagen'); return; }
-  const b=obj.basis||{}, sa=obj.selbstauskunft||{}, p1=(sa.person1||{});
+  const b=obj.basis||{}, sa=obj.selbstauskunft||{}, p1=saPersonen(sa)[0], netto=saHaushaltsnetto(sa);
   const alle=await idbGetAll('interessenten').catch(()=>[]);
   if(alle.some(k=>k.quelleId===e.id)){ toast('Bereits importiert'); return; }
   let _saN = _saNotizen[e.id] || null;
@@ -7450,7 +7498,7 @@ async function saAlsInteressentImportieren(id){
     telefon:b.telefon||'', email:b.email||'',
     adresse:sa.anschrift||'',
     personen:((Number(b.erwachsene)||0)+(Number(b.kinder)||0))||'',
-    beruf:p1.beruf||'', arbeitgeber:p1.arbeitgeber||'', einkommen:p1.einkommen||'',
+    beruf:p1.beruf||'', arbeitgeber:p1.arbeitgeber||'', einkommen:netto!=null ? netto : (p1.einkommen||''),
     geboren:p1.geboren||'', staat:p1.staat||'', familienstand:p1.familienstand||'',
     mietbeginn:b.einzug||'',
     haustiere:!!(sa.haustiere && sa.haustiere!=='keine'), raucher:(sa.raucher==='ja'),
@@ -7497,6 +7545,10 @@ async function saAlsInteressentImportieren(id){
   if(_saN){ try{ await deleteMitTombstone('settings', 'sa_notiz_' + e.id); delete _saNotizen[e.id]; }catch(_){} }
   toast(rec.objektId ? 'Als Interessent übernommen ✓ (' + ((getObj(rec.objektId) || {}).name || '') + (rec.weNr ? ' WE ' + rec.weNr : '') + ')'
     : 'Als Interessent übernommen ✓ – noch keinem Haus zugeordnet (steht unter „Interessenten“ jedes Hauses).', 5000);
+  if(document.getElementById('bwbListe')){
+    if(_bwbWahl.delete('sa:' + id)) _bwbWahl.add('int:' + rec.id);
+    _aufGrStand.set('bwb_int', true); await bwbAuffrischen(); return;
+  }
   const karte=document.getElementById('saDetail_'+id);
   if(karte && karte.parentElement) karte.parentElement.style.display='none';
 }
@@ -7513,7 +7565,7 @@ async function renderMail(){
   el.innerHTML = `
     <div class="tab-bar" style="margin-bottom:12px">
       <button class="tab-btn ${tab==='postfach'?'active':''}" data-action-click="setMailTab" data-arg="postfach"><i class="ti ti-mail"></i> E-Mail <span id="mailCountMail"></span></button>
-      <button class="tab-btn ${tab==='sa'?'active':''}" data-action-click="setMailTab" data-arg="sa"><i class="ti ti-file-description"></i> Selbstauskünfte <span id="mailCountSa"></span></button>
+      <button class="tab-btn ${tab==='sa'?'active':''}" data-action-click="setMailTab" data-arg="sa"><i class="ti ti-users"></i> Bewerber <span id="mailCountSa"></span></button>
       <button class="tab-btn ${tab==='mieter'?'active':''}" data-action-click="setMailTab" data-arg="mieter"><i class="ti ti-mail-fast"></i> Mieter-Mail</button>
       <button class="tab-btn ${tab==='entwuerfe'?'active':''}" data-action-click="setMailTab" data-arg="entwuerfe"><i class="ti ti-file-pencil"></i> Entwürfe <span id="mailCountEntw"></span></button>
       <button class="tab-btn ${tab==='token'?'active':''}" data-action-click="setMailTab" data-arg="token"><i class="ti ti-send"></i> Link senden</button>
@@ -7779,7 +7831,8 @@ async function postfachZaehlerNachtragen(aktiverTab){
       if(!Array.isArray(liste)) return;
       if(q.tab==='sa'){ const pk = await saPapierkorbLaden(); liste = liste.filter(e => !pk[e.id]); }
       await peLaden();
-      const art = q.tab==='sa' ? 'sa' : q.tab==='postfach' ? 'mail' : 'web';
+      if(q.tab==='sa'){ peListen().sa = liste.map(e => e.id); await bwbVmLaden(key); bwbZahlZeigen(); return; }
+      const art = q.tab==='postfach' ? 'mail' : 'web';
       const el=document.getElementById(q.el);
       if(el) el.innerHTML = peZahlHTML(art, liste.map(e => e.id));
     }catch(e){
@@ -7809,87 +7862,216 @@ const POSTFACH_TON = {
   mail:    'var(--white)'
 };
 const POSTFACH_LABEL = { portal:'Portal', website:'Website', sa:'Selbstauskunft', mail:'' };
+const _bwbWahl = new Set(), _bwbAuf = new Set();
+let _bwbListe = new Map(), _bwbVmGruppen = [], _bwbFilter = '', _bwbLauf = 0;
+async function bwbVmLaden(key){
+  const r = await peAbruf(key, '/api/inbox?art=vormerkung&alle=1').catch(() => ({ ok:false }));
+  if(!r || !r.ok || !Array.isArray(r.daten) || r.daten.some(x => !Object.prototype.hasOwnProperty.call(x, 'erledigt'))) return null;
+  try{ _vmBewertung = (await idbGet('settings', VM_BEWERTUNG))?.value || {}; }catch(_){ _vmBewertung = {}; }
+  peListen().vm = r.daten.filter(x => !x.erledigt).map(x => x.id);
+  _bwbVmGruppen = vormerkungenGruppieren(r.daten);
+  return _bwbVmGruppen;
+}
+function bwbZahlHTML(){
+  const sa = peListen().sa || [], vm = _bwbVmGruppen.filter(g => !g.erledigt), n = sa.length + vm.length;
+  const neu = peNeuAnzahl('sa', sa) + vm.filter(g => g.ids.some(id => peIstNeu('vm', id))).length;
+  return (n ? '(' + n + ')' : '') + (neu ? '<span class="pe-neu">' + neu + ' neu</span>' : '');
+}
+function bwbZahlZeigen(){ const c = document.getElementById('mailCountSa'); if(c) c.innerHTML = bwbZahlHTML(); }
+async function bwbAuffrischen(){
+  const body = document.getElementById('mailBody');
+  if(typeof curPage !== 'undefined' && curPage === 'mail' && window._mailTab === 'sa' && body) await mailRenderSA(body);
+}
+function bwbGelesen(key){
+  const x = _bwbListe.get(key); if(!x || !x.neu) return;
+  x.neu = false;
+  document.querySelectorAll('.bwb').forEach(z => { if(z.dataset.bwb === key) z.querySelectorAll('.pe-neu').forEach(p => p.remove()); });
+  peAlsGelesen(x.art, x.art === 'vm' ? x.gr.ids : [x.id]).then(bwbZahlZeigen).catch(() => {});
+}
+document.addEventListener('toggle', ev => {
+  const d = ev.target;
+  if(!d || !d.matches || !d.matches('details.bwb-det')) return;
+  const key = d.parentElement.dataset.bwb;
+  if(d.open) _bwbAuf.add(key); else _bwbAuf.delete(key);
+  if(d.open && key.startsWith('vm:')) bwbGelesen(key);
+}, true);
+function bwbEintrag(art, id, x){
+  const w = x.w !== undefined ? x.w : saWohnungAufloesen(x.objektId, x.objektName), o = w && getObj(w.objektId);
+  return Object.assign({ key:art + ':' + id, art, id }, x, { w:o ? w : null, wohnung:o ? o.name + (w.weNr ? ' WE ' + w.weNr : '') : (String(x.objektName || '').trim() || SA_OHNE) });
+}
+async function bwbSammeln(liste, vm, notizen){
+  const saE = [];
+  for(const e of liste){
+    const o = await saBasisHolen(e.id), b = (o && o.basis) || {};
+    saE.push(bwbEintrag('sa', e.id, { e, daten:o, name:e.anzeigeName || [b.vorname, b.nachname].filter(Boolean).join(' ') || '(ohne Namen)', email:pfAdresse(b.email), objektId:b.objektId || e.objektId || '',
+      objektName:b.objektName || e.objektName || '', zeitstempel:e.zeitstempel, einzug:b.einzug, personen:(parseInt(b.erwachsene, 10) || 0) + (parseInt(b.kinder, 10) || 0),
+      ampel:(notizen[e.id] || {}).ampel || '', neu:peIstNeu('sa', e.id) }));
+  }
+  const inter = (await idbGetAll('interessenten').catch(() => [])).filter(k => interessentOffen(k) && saArchivDarf({ k, objektId:k.objektId }));
+  const intE = inter.map(k => bwbEintrag('int', k.id, { k, name:k.name || '(ohne Name)', email:pfAdresse(k.email), objektId:k.objektId || '', objektName:k.objektName || (k.objektId ? '' : 'Warteliste'),
+    w:k.objektId ? { objektId:k.objektId, weNr:String(k.weNr || '') } : null, zeitstempel:k.erstellt, einzug:k.mietbeginn, personen:k.personen || 0, ampel:(k.saBewertung || {}).ampel || '' }));
+  const mitSa = new Set([...saE, ...intE.filter(x => x.k.selbstauskunft || x.k.quelleId)].map(x => x.email).filter(Boolean));
+  const vmE = (vm || []).map(gr => { const v = gr.neu, k = vmGruppenSchluessel(v), wert = vmBewertung(k);
+    return bwbEintrag('vm', k, { gr, name:v.name || [v.vorname, v.nachname].filter(Boolean).join(' ') || '(ohne Namen)', email:pfAdresse(v.email), objektId:v.objektId || '', objektName:v.objektName || '',
+      zeitstempel:v.zeitstempel, einzug:v.mietbeginn, personen:(parseInt(v.erwachsene, 10) || 0) + (parseInt(v.kinder, 10) || 0), wert, mitSa:mitSa.has(pfAdresse(v.email)), erledigt:!!gr.erledigt,
+      neu:!gr.erledigt && gr.ids.some(id => peIstNeu('vm', id)) }); });
+  return { sa:saE, vm:vmE.filter(x => !x.erledigt), int:intE, erledigt:vmE.filter(x => x.erledigt) };
+}
+function bwbPasst(x){
+  if(!_bwbFilter) return true;
+  if(_bwbFilter === '__gut') return x.wert === 'ja' || x.ampel === 'gruen';
+  return x.wohnung === _bwbFilter;
+}
+function bwbPunktHTML(ampel){ const a = SA_AMPEL[ampel]; return '<span class="bwb-punkt"' + (a ? ' style="background:' + a.rand + '" title="Bewertung: ' + a.label + '"' : ' hidden') + '></span>'; }
+function bwbPunktSetzen(key, ampel){
+  const x = _bwbListe.get(key); if(x) x.ampel = ampel || '';
+  document.querySelectorAll('.bwb').forEach(z => { if(z.dataset.bwb === key){ const p = z.querySelector('.bwb-punkt'); if(p) p.outerHTML = bwbPunktHTML(ampel); } });
+}
+function bwbZeileHTML(x, inhalt){
+  const d = x.zeitstempel ? zeitDatum(x.zeitstempel) : null, einzug = x.einzug ? datumAnzeige(x.einzug) : '';
+  const pille = (t, farbe) => ' <span class="bwb-pille" style="color:' + farbe + '">' + t + '</span>';
+  const pillen = x.art === 'vm' ? vmBewertungPill(x.id) + (x.mitSa ? pille('Selbstauskunft liegt vor', 'var(--green)') : '')
+    : x.art === 'int' ? pille(esc(interessentStatusInfo(x.k.status, x.k).label), 'var(--ink-60)') : (x.daten ? '' : pille('nicht lesbar', 'var(--red)'));
+  const klein = [x.wohnung, einzug ? 'ab ' + einzug : '', x.personen ? x.personen + ' Pers.' : '', d && !isNaN(d) ? 'vom ' + d.toLocaleDateString('de-DE', { day:'2-digit', month:'2-digit' }) : ''].filter(Boolean).join(' · ');
+  const an = _bwbWahl.has(x.key);
+  return `<div class="bwb${an ? ' bwb-an' : ''}${x.wert === 'nein' || x.erledigt ? ' bwb-blass' : ''}" data-bwb="${escAttr(x.key)}">
+    <label class="bwb-wahl"><input type="checkbox" ${an ? 'checked' : ''} data-action-change="bwbWaehlen" data-arg="${escAttr(x.key)}" aria-label="${escAttr(x.name)} für den Vergleich anhaken"></label>
+    <details class="bwb-det"${_bwbAuf.has(x.key) ? ' open' : ''}><summary><span class="bwb-text">${bwbPunktHTML(x.ampel)}<b>${esc(x.name)}</b>${x.neu ? '<span class="pe-neu">NEU</span>' : ''}${pillen}<small>${esc(klein)}</small></span><i class="ti ti-chevron-down"></i></summary>
+      <div class="bwb-inhalt">${inhalt}</div></details></div>`;
+}
+function bwbInteressentHTML(k){
+  return `<div class="bwb-int">${k.telefon || k.email ? `<div style="font-size:12px;color:var(--ink-60);margin-bottom:8px;overflow-wrap:anywhere">${esc([k.telefon, k.email].filter(Boolean).join(' · '))}</div>` : ''}
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn btn-sm btn-primary" data-action-click="modalInteressentDetail" data-arg="${escAttr(String(k.id))}"><i class="ti ti-eye"></i> Details</button>
+      <button class="btn btn-sm" data-action-click="modalInteressentNeu" data-arg="${escAttr(String(k.objektId || ''))}" data-arg2="${escAttr(String(k.id))}"><i class="ti ti-pencil"></i> Bearbeiten</button>
+      ${k.email ? `<button class="btn btn-sm" data-action-click="interessentMailOeffnen" data-arg="${escAttr(String(k.id))}"><i class="ti ti-mail"></i> E-Mail</button>` : ''}
+      <button class="btn btn-sm" data-action-click="interessentHatAbgesagt" data-arg="${escAttr(String(k.id))}"><i class="ti ti-user-x"></i> Hat abgesagt</button></div></div>`;
+}
+function bwbZeilenHTML(liste, notizen){
+  const sort = saSortierung(), feld = sort === 'objekt' ? '_saObjekt' : sort === 'standort' ? '_saStandort' : '';
+  let html = '', gruppe = null;
+  for(const x of saSortieren(liste, sort)){
+    if(feld && x[feld] !== gruppe){ gruppe = x[feld]; html += '<div class="bwb-ort"><i class="ti ti-' + (sort === 'objekt' ? 'building' : 'map-pin') + '"></i> ' + esc(gruppe) + ' <span>(' + liste.filter(y => y[feld] === gruppe).length + ')</span></div>'; }
+    html += bwbZeileHTML(x, x.art === 'sa' ? saKarteHTML(x.e, notizen[x.id]) : x.art === 'vm' ? vormerkungKarteHTML(x.gr) : bwbInteressentHTML(x.k));
+  }
+  return html;
+}
+function bwbGruppeHTML(id, name, symbol, liste, notizen, vorgabe, leer){
+  const l = liste.filter(bwbPasst);
+  if(!l.length && (!leer || _bwbFilter)) return '';
+  const neu = l.filter(x => x.neu).length, auf = _aufGrStand.has(id) ? _aufGrStand.get(id) : vorgabe;
+  return '<details class="auf-gr" data-gr="' + id + '"' + (auf ? ' open' : '') + '><summary><i class="ti ti-' + symbol + '"></i> ' + name + ' <span class="auf-zahl">' + l.length + '</span>' + (neu ? '<span class="pe-neu">' + neu + ' neu</span>' : '')
+    + '<i class="ti ti-chevron-down"></i></summary><div class="auf-liste">' + (l.length ? bwbZeilenHTML(l, notizen) : leer) + '</div></details>';
+}
+function bwbKopfHTML(alle){
+  const wohnungen = [...new Set(alle.map(x => x.wohnung))].sort((a, b) => (a === SA_OHNE) - (b === SA_OHNE) || a.localeCompare(b, 'de', { numeric:true }));
+  if(_bwbFilter && _bwbFilter !== '__gut' && !wohnungen.includes(_bwbFilter)) _bwbFilter = '';
+  const opt = (w, t) => '<option value="' + escAttr(w) + '"' + (_bwbFilter === w ? ' selected' : '') + '>' + esc(t) + '</option>', sort = saSortierung();
+  return `<div class="bwb-kopf">
+    <select id="bwbFilter" aria-label="Bewerber nach Wohnung filtern" data-action-change="bwbFilterSetzen">${opt('', 'Alle Wohnungen')}${opt('__gut', 'Nur interessant oder grün')}${wohnungen.map(w => opt(w, w + ' (' + alle.filter(x => x.wohnung === w).length + ')')).join('')}</select>
+    <select id="saSortWahl" aria-label="Sortieren" data-action-change="saSortSetzen">${Object.entries(SA_SORTIERUNGEN).map(([k, t]) => `<option value="${k}"${k === sort ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
+  <div class="bwb-hinweis"><span>Links anhaken, dann vergleichen.</span>${_bwbFilter && alle.some(bwbPasst) ? '<button class="btn btn-sm" data-action-click="bwbAlleWaehlen"><i class="ti ti-checks"></i> Alle ' + alle.filter(bwbPasst).length + ' anhaken</button>' : ''}</div>`;
+}
+function bwbLeisteZeichnen(){
+  const el = document.getElementById('bwbLeiste'); if(!el) return;
+  const n = _bwbWahl.size;
+  el.className = n ? 'bwb-leiste' : '';
+  el.innerHTML = n ? `<span><b>${n}</b> ausgewählt${n < 2 ? ' – noch einen anhaken' : ''}</span>
+    <button class="btn btn-sm" data-action-click="bwbWahlLeeren" aria-label="Auswahl aufheben"><i class="ti ti-x"></i></button>
+    <button class="btn btn-sm btn-copper" data-action-click="bwbVergleichen"${n < 2 ? ' disabled' : ''}><i class="ti ti-arrows-left-right"></i> Vergleichen</button>` : '';
+}
+function bwbWahlZeigen(){
+  document.querySelectorAll('.bwb').forEach(z => { const an = _bwbWahl.has(z.dataset.bwb), c = z.querySelector('.bwb-wahl input'); z.classList.toggle('bwb-an', an); if(c) c.checked = an; });
+  bwbLeisteZeichnen();
+}
+function bwbWaehlen(key){ if(this && this.checked) _bwbWahl.add(key); else _bwbWahl.delete(key); bwbWahlZeigen(); }
+function bwbWahlLeeren(){ _bwbWahl.clear(); bwbWahlZeigen(); }
+function bwbAlleWaehlen(){ for(const x of _bwbListe.values()) if(bwbPasst(x) && !x.erledigt) _bwbWahl.add(x.key); bwbWahlZeigen(); }
+function bwbFilterSetzen(){ _bwbFilter = String((this && this.value) || ''); return bwbAuffrischen(); }
+async function bwbVergleichen(){
+  if(!istVerwalter() || _bwbWahl.size < 2) return;
+  Object.assign(window._bv, { auswahl:[..._bwbWahl], person:false, diff:false });
+  await bewerberVergleichModal();
+  for(const k of _bwbWahl) if(!k.startsWith('int:')) bwbGelesen(k);
+}
+async function bwbOeffnen(key){
+  if(key.startsWith('int:')) return modalInteressentDetail(key.slice(4));
+  closeModal(); _bwbAuf.add(key); if(_bwbFilter && _bwbListe.has(key) && !bwbPasst(_bwbListe.get(key))) _bwbFilter = '';
+  _aufGrStand.set(key.startsWith('sa:') ? 'bwb_sa' : (_bwbListe.get(key) || {}).erledigt ? 'bwb_vmerl' : 'bwb_vm', true);
+  await bwbAuffrischen();
+  const z = [...document.querySelectorAll('.bwb')].find(e => e.dataset.bwb === key); if(z) z.scrollIntoView({ block:'start' });
+}
+registerActions({ bwbWaehlen, bwbWahlLeeren, bwbAlleWaehlen, bwbFilterSetzen, bwbVergleichen, bwbOeffnen });
 async function mailRenderSA(body){
-  const key=(await idbGet('settings','backendKey').catch(()=>null))?.value;
-  if(!key){
-    body.innerHTML='<div class="empty"><i class="ti ti-key-off"></i><p>Kein Backend-Schlüssel hinterlegt. Bitte unter „Einstellungen → System → Website-Backend" den Function-Key speichern.</p></div>';
-    await saLokaleListenAnhaengen(body); return;
+  const lauf = ++_bwbLauf, key = (await idbGet('settings','backendKey').catch(()=>null))?.value, encKey = key ? await saEncKeyHolen() : '';
+  const meldung = (symbol, text) => '<div class="empty"><i class="ti ti-' + symbol + '"></i><p>' + text + '</p></div>';
+  let liste = [], geladen = false, hinweis = '', vm = null;
+  await peLaden();
+  if(!key) hinweis = meldung('key-off', 'Kein Backend-Schlüssel hinterlegt. Bitte unter „Einstellungen → System → Website-Backend" den Function-Key speichern.');
+  else {
+    vm = await bwbVmLaden(key);
+    if(!encKey) hinweis = meldung('lock-off', 'Der Schlüssel zum Entschlüsseln der Selbstauskünfte fehlt auf diesem Gerät. Bitte unter „Einstellungen → System" eintragen.');
+    else try{
+      const res = await peAbruf(key, '/api/inbox-sa');
+      if(res.ok){ geladen = true; liste = Array.isArray(res.daten) ? res.daten : []; }
+      else hinweis = meldung('alert-circle', 'Abruf fehlgeschlagen (' + esc(String(res.status)) + ').');
+    }catch(e){ hinweis = meldung('wifi-off', 'Backend nicht erreichbar.'); }
   }
-  const encKey=await saEncKeyHolen();
-  if(!encKey){
-    body.innerHTML='<div class="empty"><i class="ti ti-lock-off"></i><p>Der Schlüssel zum Entschlüsseln der Selbstauskünfte fehlt auf diesem Gerät. Bitte unter „Einstellungen → System" eintragen.</p></div>';
-    await saLokaleListenAnhaengen(body); return;
-  }
-  let liste=[];
-  try{
-    const res=await peAbruf(key, '/api/inbox-sa');
-    if(!res.ok){ body.innerHTML='<div class="empty"><i class="ti ti-alert-circle"></i><p>Abruf fehlgeschlagen ('+res.status+').</p></div>'; await saLokaleListenAnhaengen(body); return; }
-    liste=Array.isArray(res.daten)?res.daten:[];
-  }catch(e){
-    body.innerHTML='<div class="empty"><i class="ti ti-wifi-off"></i><p>Backend nicht erreichbar.</p></div>';
-    await saLokaleListenAnhaengen(body); return;
-  }
-  if(await saPapierkorbAufraeumen(liste.map(e => e.id))){
+  if(geladen && await saPapierkorbAufraeumen(liste.map(e => e.id))){
     try{ const r2 = await peAbruf(key, '/api/inbox-sa', { neu:true }); if(r2.ok && Array.isArray(r2.daten)) liste = r2.daten; }catch(_){}
   }
-  const _pk = await saPapierkorbLaden();
-  const _bw = await bwAblageLaden();
-  const _bwIds = new Set(_bw.map(x => x.id));
-  const _papier = liste.filter(e => _pk[e.id]).map(e => Object.assign({}, _pk[e.id], { anzeigeName:e.anzeigeName || _pk[e.id].anzeigeName,
-    daten:e.daten, _abgelehnt:_bwIds.has(e.id) }));
+  const _pk = await saPapierkorbLaden(), _bw = await bwAblageLaden().catch(() => []), _bwIds = new Set(_bw.map(x => x.id));
+  const _papier = liste.filter(e => _pk[e.id]).map(e => Object.assign({}, _pk[e.id], { anzeigeName:e.anzeigeName || _pk[e.id].anzeigeName, daten:e.daten, _abgelehnt:_bwIds.has(e.id) }));
   liste = liste.filter(e => !_pk[e.id]);
-  await peLaden();
-  peListen().sa = liste.map(e => e.id);
-  peBadgeAktualisieren();
-  const cnt=document.getElementById('mailCountSa'); if(cnt) cnt.innerHTML=peZahlHTML('sa', peListen().sa);
+  if(geladen){ peListen().sa = liste.map(e => e.id); peBadgeAktualisieren(); }
+  bwbZahlZeigen();
   window._saInbox = {};
   _papier.forEach(p => { window._saInbox[p.id] = p; });
-  if(!liste.length){ body.innerHTML='<div class="empty"><i class="ti ti-inbox"></i><p>Keine neuen Selbstauskünfte.</p></div>' + saPapierkorbHTML(_papier) + bwAblageHTML(_bw) + (await saArchivHTML()); return; }
-  const _notizen = await saNotizenLaden(liste.map(e => e.id));
-  const _sort = saSortierung();
-  liste = saSortieren(liste, _sort);
-  let html = saSortLeisteHTML(_sort, liste.length);
-  let _gruppe = null;
-  for(const e of liste){
-    window._saInbox[e.id]=e;
-    if(_sort === 'objekt' || _sort === 'standort'){
-      const g = _sort === 'objekt' ? e._saObjekt : e._saStandort;
-      if(g !== _gruppe){
-        _gruppe = g;
-        const n = liste.filter(x => (_sort === 'objekt' ? x._saObjekt : x._saStandort) === g).length;
-        html += `<div style="font-size:12px;font-weight:700;color:var(--ink-60);text-transform:uppercase;letter-spacing:.04em;margin:14px 0 6px;display:flex;align-items:center;gap:6px"><i class="ti ti-${_sort === 'objekt' ? 'building' : 'map-pin'}"></i> ${esc(g)} <span style="font-weight:400;color:var(--ink-40)">(${n})</span></div>`;
-      }
-    }
-    const dt=e.zeitstempel?new Date(e.zeitstempel).toLocaleString('de-DE'):'';
-    const _tage = e.zeitstempel ? Math.floor((Date.now()-new Date(e.zeitstempel).getTime())/86400000) : null;
-    const _alt  = _tage!=null && _tage >= SA_FRIST_TAGE;
-    html+=`<div class="sa-karte pe-karte${peIstNeu('sa', e.id)?' pe-ungelesen':''}" style="border:1px solid var(--line);${inboxBalken('sa')}border-radius:10px;padding:12px;margin-bottom:10px;${saKartenStil(_notizen[e.id])}">
-      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
-        <div><b>${esc(e.anzeigeName||'(ohne Namen)')}</b>${peNeuHTML('sa', e.id)}<br>
-          <span style="font-size:12px;color:var(--ink-40)">${esc(e.objektName||'')} · ${esc(dt)}${_tage!=null?' · vor '+_tage+' Tag'+(_tage===1?'':'en'):''}</span></div>${peGelesenHTML('sa', e.id)}
-      </div>
-      ${_alt?`<div style="margin-top:8px;font-size:12px;border:1px solid var(--amber,#b8860b);border-radius:8px;padding:6px 8px;background:var(--amber-l)">
-        <i class="ti ti-clock-exclamation"></i> Liegt seit ${_tage} Tagen vor. Wenn daraus kein Mietverhältnis
-        entstanden ist, sollte die Selbstauskunft gelöscht werden.
-        <div style="margin-top:6px"><button class="btn btn-sm btn-danger"
-          onclick="saLoeschen('${escJs(e.id)}','${escJs(e.anzeigeName||'')}',${_tage})">
-          <i class="ti ti-trash"></i> Jetzt löschen</button></div></div>`
-       :`<div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-sm"
-          onclick="saLoeschen('${escJs(e.id)}','${escJs(e.anzeigeName||'')}',${_tage==null?'null':_tage})">
-          <i class="ti ti-trash"></i> Löschen</button>
-          <button class="btn btn-sm" data-action-click="saAblehnen" data-arg="${escAttr(e.id)}"><i class="ti ti-user-minus"></i> Ablehnen</button>
-          <button class="btn btn-sm" data-action-click="saAblehnen" data-arg="${escAttr(e.id)}" data-arg2="bewerber"><i class="ti ti-user-x"></i> Hat abgesagt</button></div>`}
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-        <button class="btn btn-sm" onclick="saDetailZeigen('${escJs(e.id)}')"><i class="ti ti-eye"></i> Anzeigen</button>
-        <button class="btn btn-sm btn-primary" data-action-click="saAlsInteressentImportieren" data-arg="${escAttr(e.id)}"><i class="ti ti-user-plus"></i> Als Interessent</button>
-      </div>
-      <div id="saKontakt_${escAttr(e.id)}"><div style="font-size:11px;color:var(--ink-40);margin-top:6px">Wohnung und Kontakt werden geladen …</div></div>
-      ${saInternHTML(e.id, _notizen[e.id])}
-      <div id="saDetail_${escAttr(e.id)}" style="margin-top:10px"></div>
-    </div>`;
-  }
-  body.innerHTML=html + saPapierkorbHTML(_papier) + bwAblageHTML(_bw) + (await saArchivHTML());
+  liste.forEach(e => { window._saInbox[e.id] = e; });
+  const notizen = await saNotizenLaden(liste.map(e => e.id)), g = await bwbSammeln(liste, vm, notizen), archiv = await saArchivHTML();
+  if(lauf !== _bwbLauf) return;
+  const alle = [...g.sa, ...g.vm, ...g.int, ...g.erledigt];
+  _bwbListe = new Map(alle.map(x => [x.key, x]));
+  if(geladen && vm) for(const k of [..._bwbWahl]) if(!_bwbListe.has(k)) _bwbWahl.delete(k);
+  body.innerHTML = '<div id="bwbListe">' + hinweis + (alle.length ? bwbKopfHTML(alle) : '')
+    + bwbGruppeHTML('bwb_sa', 'Selbstauskünfte', 'file-description', g.sa, notizen, true, geladen ? '<p class="bwb-leer">Keine neuen Selbstauskünfte.</p>' : '')
+    + bwbGruppeHTML('bwb_vm', 'Vormerkungen', 'user-search', g.vm, notizen, true, vm ? '<p class="bwb-leer">Keine offenen Vormerkungen.</p>' : '')
+    + bwbGruppeHTML('bwb_int', 'Interessenten (übernommen)', 'users', g.int, notizen, false, '')
+    + bwbGruppeHTML('bwb_vmerl', 'Erledigte Vormerkungen', 'check', g.erledigt, notizen, false, '')
+    + (_bwbFilter && !alle.some(bwbPasst) ? '<p class="bwb-leer">Kein Bewerber passt zum Filter.</p>' : '')
+    + (geladen ? '' : '<div style="font-size:12px;color:var(--ink-60);margin:14px 0 0">Auf diesem Gerät gespeichert (auch ohne Verbindung):</div>')
+    + saPapierkorbHTML(_papier) + bwAblageHTML(_bw) + archiv + '</div><div id="bwbLeiste"></div>';
+  bwbLeisteZeichnen();
   if(typeof saKartenErgaenzen === 'function') saKartenErgaenzen(liste).catch(err => console.warn('Selbstauskunft-Kontakt:', err));
+}
+function saKarteHTML(e, notiz){
+  const dt=e.zeitstempel?new Date(e.zeitstempel).toLocaleString('de-DE'):'';
+  const _tage = e.zeitstempel ? Math.floor((Date.now()-new Date(e.zeitstempel).getTime())/86400000) : null;
+  const _alt  = _tage!=null && _tage >= SA_FRIST_TAGE;
+  return `<div class="sa-karte pe-karte${peIstNeu('sa', e.id)?' pe-ungelesen':''}" style="border:1px solid var(--line);${inboxBalken('sa')}border-radius:10px;padding:12px;margin-bottom:10px;${saKartenStil(notiz)}">
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <div><b>${esc(e.anzeigeName||'(ohne Namen)')}</b>${peNeuHTML('sa', e.id)}<br>
+        <span style="font-size:12px;color:var(--ink-40)">${esc(e.objektName||'')} · ${esc(dt)}${_tage!=null?' · vor '+_tage+' Tag'+(_tage===1?'':'en'):''}</span></div>${peGelesenHTML('sa', e.id)}
+    </div>
+    ${_alt?`<div style="margin-top:8px;font-size:12px;border:1px solid var(--amber,#b8860b);border-radius:8px;padding:6px 8px;background:var(--amber-l)">
+      <i class="ti ti-clock-exclamation"></i> Liegt seit ${_tage} Tagen vor. Wenn daraus kein Mietverhältnis
+      entstanden ist, sollte die Selbstauskunft gelöscht werden.
+      <div style="margin-top:6px"><button class="btn btn-sm btn-danger"
+        onclick="saLoeschen('${escJs(e.id)}','${escJs(e.anzeigeName||'')}',${_tage})">
+        <i class="ti ti-trash"></i> Jetzt löschen</button></div></div>`
+     :`<div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-sm"
+        onclick="saLoeschen('${escJs(e.id)}','${escJs(e.anzeigeName||'')}',${_tage==null?'null':_tage})">
+        <i class="ti ti-trash"></i> Löschen</button>
+        <button class="btn btn-sm" data-action-click="saAblehnen" data-arg="${escAttr(e.id)}"><i class="ti ti-user-minus"></i> Ablehnen</button>
+        <button class="btn btn-sm" data-action-click="saAblehnen" data-arg="${escAttr(e.id)}" data-arg2="bewerber"><i class="ti ti-user-x"></i> Hat abgesagt</button></div>`}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+      <button class="btn btn-sm" onclick="saDetailZeigen('${escJs(e.id)}')"><i class="ti ti-eye"></i> Anzeigen</button>
+      <button class="btn btn-sm btn-primary" data-action-click="saAlsInteressentImportieren" data-arg="${escAttr(e.id)}"><i class="ti ti-user-plus"></i> Als Interessent</button>
+    </div>
+    <div id="saKontakt_${escAttr(e.id)}"><div style="font-size:11px;color:var(--ink-40);margin-top:6px">Wohnung und Kontakt werden geladen …</div></div>
+    ${saInternHTML(e.id, notiz)}
+    <div id="saDetail_${escAttr(e.id)}" style="margin-top:10px"></div>
+  </div>`;
 }
 const SA_SORTIERUNGEN = { neu:'Eingang – neueste zuerst', alt:'Eingang – älteste zuerst', objekt:'Objekt', standort:'Standort' };
 const SA_OHNE = 'Ohne Zuordnung';
@@ -7921,14 +8103,6 @@ function saSortieren(liste, art){
   if(art === 'standort') return kopie.sort((a, b) => ohneZuletzt(a._saStandort, b._saStandort)
     || a._saStandort.localeCompare(b._saStandort, 'de') || a._saObjNr - b._saObjNr || zeit(b) - zeit(a));
   return kopie.sort((a, b) => zeit(b) - zeit(a));
-}
-function saSortLeisteHTML(art, anzahl){
-  return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-    <label for="saSortWahl" style="font-size:12px;color:var(--ink-40)"><i class="ti ti-arrows-sort"></i> Sortieren</label>
-    <select id="saSortWahl" data-action-change="saSortSetzen" style="flex:0 1 240px;min-width:0">
-      ${Object.entries(SA_SORTIERUNGEN).map(([k, t]) => `<option value="${k}"${k === art ? ' selected' : ''}>${esc(t)}</option>`).join('')}
-    </select>
-    <span style="font-size:12px;color:var(--ink-40)">${anzahl} Selbstauskunft${anzahl === 1 ? '' : 'e'}</span></div>`;
 }
 registerActions({ saSortSetzen });
 window._postfachOrdner = window._postfachOrdner || 'offen';
@@ -9377,7 +9551,7 @@ async function whNvMieterKarteHTML(m){
     ${info.nachher ? `<div style="font-size:12px;color:var(--ink-60);margin-top:4px">Neuer Mieter ab ${esc(fmtDate(_isoDatum(_einzugISOvon(info.nachher))))}</div>` : ''}
     <div style="font-size:12px;color:var(--ink-60);margin-top:6px"><i class="ti ti-users"></i> ${inter.length} offene Bewerbung${inter.length === 1 ? '' : 'en'} für diese Wohnung${eingeladen ? ' · ' + eingeladen + ' zur Besichtigung eingeladen' : ''}</div>
     <div style="margin-top:8px"><button class="btn btn-sm btn-copper" data-action-click="mvAusWohnungModal" data-arg="${escAttr(m.objektId)}" data-arg2="${escAttr(String(m.weNr || ''))}"><i class="ti ti-file-text"></i> Mietvertrag erstellen</button>
-      ${inter.length ? `<button class="btn btn-sm" data-action-click="bewerberVergleichModal" data-arg="${escAttr(m.objektId)}" data-arg2="${escAttr(String(m.weNr || ''))}"><i class="ti ti-columns"></i> Bewerber vergleichen (${inter.length})</button>` : ''}</div>   <!-- A486, A544 -->
+      ${inter.length ? `<button class="btn btn-sm" data-action-click="bewerberVergleichModal" data-arg="${escAttr(m.objektId)}" data-arg2="${escAttr(String(m.weNr || ''))}"><i class="ti ti-arrows-left-right"></i> Bewerber vergleichen (${inter.length})</button>` : ''}</div>   <!-- A486, A544 -->
     ${wohntHier ? `<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-top:8px;cursor:pointer;line-height:1.45">
       <input type="checkbox" style="width:16px;height:16px;flex-shrink:0;margin-top:1px" ${bk.ok ? 'checked' : ''} data-action-change="besichtigungZustimmungSetzen" data-arg="${escAttr(m.id)}">
       <span>Mieter ist einverstanden, dass Bewerber ihn für Besichtigungen anrufen. Sein Name und seine Telefonnummer${tel ? ' (' + esc(tel) + ')' : ''} stehen dann im Text an Bewerber.
@@ -10479,6 +10653,7 @@ function tmEntwurfOeffnen(id){
   if(curPage !== 'mail') nav('mail'); else renderMail();
 }
 async function tmEntwurfLoeschenFrage(id){
+  if(!(await _loeschRecht('mail_entwuerfe', String(id || '')))) return;
   const r = await idbGet('mail_entwuerfe', String(id || '')).catch(() => null);
   if(!r){ renderMail(); return; }
   if(!confirm('Entwurf löschen?\n\n' + (r.betreff || '(ohne Betreff)') + (r.email ? '\nan ' + r.email : ''))) return;
@@ -13223,6 +13398,7 @@ async function tombstonesUebernehmen(neu, vorher){
 async function deleteMitTombstone(store, id){
   await idbDelete(store, id).catch(()=>{});
   await tombstonesAendern(t => { (t[store] = t[store] || {})[id] = stempelJetzt(); });
+  if(SYNC_LOG_PERSONEN.includes(store)) await syncLogPersonenEntfernen((st, rid) => st === store && rid === id);
   syncSoon();
 }
 async function arbeitszeitVorStichtagLoeschen(stichDatum){
@@ -17381,6 +17557,12 @@ async function deleteWartung(id){
   if(curPage==='dash') await renderDash();
   toast('Wartungsfrist gelöscht');
 }
+function terminSichtbarFuerUser(t, myIds){
+  if(!t) return false;
+  if(t.objektId && !istAllgemein(t.objektId)) return myIds.includes(t.objektId);
+  if(istVerwalter()) return true;
+  return t.typ === 'urlaub' ? t.userId === CU?.id : aufgabeSichtbarFuerUser(t);
+}
 function aufgabeSichtbarFuerUser(a){
   if(istVerwalter()) return true;
   if(a.erstellerId && a.erstellerId===CU?.id) return true;
@@ -18276,6 +18458,8 @@ async function bewerberUnterlagenZumMieter(k){
     d.mieterId = m.id; d.objektId = m.objektId || d.objektId; d.geaendert = nowIso();
     await idbPut('dokumente', d); n++;
   }
+  const sa = k.quelleId ? await idbGet('selbstauskuenfte', k.quelleId).catch(() => null) : null;
+  if(sa && sa.mieterId !== m.id){ sa.mieterId = m.id; sa.geaendert = nowIso(); await idbPut('selbstauskuenfte', sa); }
   return n;
 }
 async function aufbewahrungDaten(heuteIso){
@@ -18293,7 +18477,13 @@ async function aufbewahrungDaten(heuteIso){
   const bewerber = (await lade('interessenten')).filter(k => sichtbar(k.objektId))
     .map(k => ({ id: k.id, name: k.name || k.email || 'Bewerbung', objektId: k.objektId, weNr: k.weNr, status: k.status, bis: bewerberFristBis(k, fr.monate) }))
     .filter(k => k.bis && k.bis < heute).sort((a, b) => String(a.bis).localeCompare(String(b.bis)));
-  return { heute, fristen: fr, mieter, bewerber, mieterFaellig: mieter.filter(m => m.faellig).length };
+  const alle = await lade('interessenten'), quellen = new Set(alle.map(k => k.quelleId).filter(Boolean));
+  const offen = alle.filter(k => interessentOffen(k) && sichtbar(k.objektId))
+    .map(k => ({ id: k.id, name: k.name || k.email || 'Bewerbung', objektId: k.objektId, weNr: k.weNr, status: interessentStatusInfo(k.status, k).label, seit: fristIsoTag(k.geaendert || k.erstellt) }))
+    .filter(k => k.seit && fristPlusMonate(k.seit, fr.monate) < heute).sort((a, b) => a.seit.localeCompare(b.seit));
+  const saOhne = (await lade('selbstauskuenfte')).filter(s => !quellen.has(s.id) && !s.mieterId && sichtbar(s.objektId))
+    .map(s => ({ id: s.id, name: s.anzeigeName || 'Selbstauskunft', objektId: s.objektId, seit: fristIsoTag(s.zeitstempel) })).sort((a, b) => a.seit.localeCompare(b.seit));
+  return { heute, fristen: fr, mieter, bewerber, offen, saOhne, mieterFaellig: mieter.filter(m => m.faellig).length };
 }
 function aufbewahrungZeileHTML(m){
   const obj = getObj(m.objektId), teile = Object.keys(m.unterlagen).map(k => m.unterlagen[k] + ' ' + (m.unterlagen[k] === 1 ? (AB_EINZAHL[k] || k) : k));
@@ -18315,10 +18505,20 @@ async function modalAufbewahrung(){
       <span class="ab-klein ab-rot">Frist abgelaufen am ${esc(datumAnzeige(k.bis))}</span></div>
       <div class="ab-knoepfe"><button class="btn btn-sm" data-action-click="modalInteressentDetail" data-arg="${escAttr(k.id)}" title="Ansehen" aria-label="${escAttr(k.name)} ansehen"><i class="ti ti-eye"></i></button>
         <button class="btn btn-sm btn-danger" data-action-click="aufbewahrungBewerberLoeschen" data-arg="${escAttr(k.id)}" title="Löschen" aria-label="${escAttr(k.name)} löschen"><i class="ti ti-trash"></i></button></div></div>`; }).join('');
+  const zeile = (k, text, knoepfe) => `<div class="ab-zeile ab-faellig"><div class="ab-wer"><b>${esc(k.name)}</b>
+      <span class="ab-klein">${esc(getObj(k.objektId)?.name || 'ohne Haus')}${k.weNr ? ' · WE ' + esc(String(k.weNr)) : ''}</span><span class="ab-klein">${esc(text)}</span></div><div class="ab-knoepfe">${knoepfe}</div></div>`;
+  const knopf = (akt, k, icon, text, art) => `<button class="btn btn-sm${art || ''}" data-action-click="${akt}" data-arg="${escAttr(k.id)}" data-arg2="${escAttr(k.name)}" title="${text}" aria-label="${escAttr(k.name)}: ${text}"><i class="ti ${icon}"></i></button>`;
+  const offenHTML = !e.offen.length ? '' : `<div class="f-section-title" style="margin-top:14px">Bewerbungen ohne Entscheidung (${e.offen.length})</div>
+    <div class="ab-klein">Seit ${e.fristen.monate} Monaten unverändert. Noch nötig, zum Beispiel Warteliste? Dann „Behalten“ (Haken), sonst löschen.</div>`
+    + e.offen.map(k => zeile(k, k.status + ' · unverändert seit ' + datumAnzeige(k.seit), knopf('modalInteressentDetail', k, 'ti-eye', 'Ansehen') + knopf('bewerbungBehalten', k, 'ti-check', 'Behalten') + knopf('aufbewahrungBewerberLoeschen', k, 'ti-trash', 'Löschen', ' btn-danger'))).join('');
+  const saHTML = !e.saOhne.length ? '' : `<div class="f-section-title" style="margin-top:14px">Selbstauskünfte ohne Bewerber (${e.saOhne.length})</div>
+    <div class="ab-klein">Der Bewerber wurde gelöscht, seine Selbstauskunft blieb liegen. Wohnt er bei Ihnen, gehört sie zur Mieterakte, sonst bitte löschen.</div>`
+    + e.saOhne.map(k => zeile(k, k.seit ? 'eingegangen ' + datumAnzeige(k.seit) : 'ohne Datum', knopf('saArchivAnsehen', k, 'ti-eye', 'Ansehen') + knopf('aufbewahrungSaLoeschen', k, 'ti-trash', 'Löschen', ' btn-danger'))).join('');
   showModal(`<div class="m-title"><i class="ti ti-archive"></i> Archiv und Löschfristen</div>
     <div class="ab-klein" style="margin-bottom:10px">Ehemalige Mieter bleiben mit ihrer Akte erhalten. Die App löscht nichts von selbst – nach Ablauf der Frist erscheint hier und im Dashboard ein Hinweis.</div>
     <div class="f-section-title">Bewerber – Frist abgelaufen (${e.bewerber.length})</div>
     ${bew || '<div class="ab-klein" style="padding:4px 0 8px">Keine fälligen Bewerberdaten.</div>'}
+    ${offenHTML}${saHTML}
     <div class="f-section-title" style="margin-top:14px">Ehemalige Mieter (${e.mieter.length}${e.mieterFaellig ? ', davon ' + e.mieterFaellig + ' fällig' : ''})</div>
     ${e.mieter.length > 8 ? '<input type="search" id="abSuche" placeholder="Name, Haus oder Wohnung suchen" aria-label="Archiv durchsuchen" oninput="aufbewahrungFiltern(this.value)" style="margin-bottom:8px">' : ''}
     <div id="abListe">${e.mieter.map(aufbewahrungZeileHTML).join('') || '<div class="ab-klein" style="padding:4px 0 8px">Noch keine ehemaligen Mieter.</div>'}</div>
@@ -18339,6 +18539,18 @@ async function aufbewahrungBewerberLoeschen(id){
   await deleteInteressent(id);
   if(!(await idbGet('interessenten', id).catch(() => null))){ await modalAufbewahrung(); await fristenHinweisRendern(); }
 }
+async function aufbewahrungSaLoeschen(id, name){
+  await saArchivLoeschen(id, name);
+  if(!(await idbGet('selbstauskuenfte', id).catch(() => null))){ await modalAufbewahrung(); await fristenHinweisRendern(); }
+}
+async function bewerbungBehalten(id){
+  if(!istVerwalter()) return;
+  const k = await idbGet('interessenten', id).catch(() => null);
+  if(!k) return;
+  k.geaendert = nowIso(); await idbPut('interessenten', k); syncSoon();
+  toast('Behalten – nächster Hinweis in ' + (await fristenLesen()).monate + ' Monaten');
+  await modalAufbewahrung(); await fristenHinweisRendern();
+}
 async function archivMieterEndgueltig(id){
   if(!istVerwalter()){ toast('Mieterdatensätze löscht nur die Verwaltung'); return; }
   const m = await idbGet('mieter', id).catch(() => null);
@@ -18348,13 +18560,17 @@ async function archivMieterEndgueltig(id){
   const extra = {};
   for(const s of ['kautionsquittungen', 'mv_entwuerfe', 'brief_entwuerfe']) extra[s] = (await idbGetAll(s).catch(() => [])).filter(x => x && x.mieterId === id);
   const nExtra = Object.values(extra).reduce((a, l) => a + l.length, 0);
+  const bew = (await idbGetAll('interessenten').catch(() => [])).filter(k => k && k.mieterId === id && k.status === 'uebernommen');
+  const saIds = new Set([...bew.map(k => k.quelleId), ...(await idbGetAll('selbstauskuenfte').catch(() => [])).filter(s => s && s.mieterId === id).map(s => s.id)].filter(Boolean));
   const text = '„' + (m.mieter || '') + '“ endgültig löschen?\n\n'
     + (laeuft ? 'ACHTUNG: Die Aufbewahrungsfrist ' + (bis ? 'läuft noch bis ' + datumAnzeige(bis) : 'ist nicht bestimmbar (kein Auszugsdatum)') + '. Nur löschen, wenn der Datensatz falsch oder doppelt angelegt wurde.\n\n' : '')
-    + 'Gelöscht werden der Mieterdatensatz, ' + doks.length + ' Unterlage(n) und ' + nExtra + ' Kautionsbeleg(e)/Entwürfe – auf allen Geräten. Buchungen, Abrechnungen und Protokolle bleiben als Nachweis erhalten.\n\nZum Bestätigen bitte LÖSCHEN eingeben:';
+    + 'Gelöscht werden der Mieterdatensatz, ' + doks.length + ' Unterlage(n) und ' + nExtra + ' Kautionsbeleg(e)/Entwürfe' + (bew.length || saIds.size ? ' sowie die Bewerbung mit Selbstauskunft' : '') + ' – auf allen Geräten. Buchungen, Abrechnungen, Protokolle, gesendete E-Mails, Mietbescheinigungen, To Dos und Mängel bleiben als Nachweis erhalten.\n\nZum Bestätigen bitte LÖSCHEN eingeben:';
   if(String(prompt(text) || '').trim().toUpperCase() !== 'LÖSCHEN'){ toast('Nicht gelöscht'); return; }
   await erstelleMieterSnapshot('vor Löschung aus Archiv ' + (m.mieter || m.id));
   for(const d of doks){ try{ await dokVollstaendigLoeschen(d.id); }catch(e){ console.error('Archiv: Unterlage ' + d.id + ' nicht gelöscht', e); } }
   for(const s of Object.keys(extra)) for(const x of extra[s]) await deleteMitTombstone(s, x.id);
+  for(const k of bew) await deleteMitTombstone('interessenten', k.id);
+  for(const s of saIds) await bewerberSaEntfernen(s);
   await deleteMitTombstone('mieter', id);
   syncSoon();
   toast('Endgültig gelöscht (Sicherung angelegt)');
@@ -18371,11 +18587,13 @@ async function fristenHinweisRendern(){
   const ziel = document.getElementById('dashFristen');
   if(!ziel || lauf !== _fristLauf) return;
   const teile = [];
-  if(e.bewerber.length) teile.push(e.bewerber.length + ' Bewerber');
+  if(e.bewerber.length + e.saOhne.length) teile.push((e.bewerber.length + e.saOhne.length) + ' Bewerber');
+  if(e.offen.length) teile.push(e.offen.length + (e.offen.length === 1 ? ' Bewerbung' : ' Bewerbungen') + ' ohne Entscheidung');
   if(e.mieterFaellig) teile.push(e.mieterFaellig + (e.mieterFaellig === 1 ? ' ehemaliger Mieter' : ' ehemalige Mieter'));
   ziel.innerHTML = teile.length ? `<button type="button" class="card ab-hinweis" data-action-click="modalAufbewahrung">
     <i class="ti ti-clock-exclamation"></i><span><b>Löschfrist abgelaufen</b><span class="ab-klein">${esc(teile.join(' · '))} – bitte prüfen und löschen</span></span><i class="ti ti-chevron-right"></i></button>` : '';
 }
+registerActions({ aufbewahrungSaLoeschen, bewerbungBehalten });
 registerActions({ modalAufbewahrung, aufbewahrungAkte, aufbewahrungBewerberLoeschen, archivMieterEndgueltig, fristSpeichern });
 const NKA_FRIST_VORLAUF_TAGE = 90;
 const NKA_FRIST_ROT_TAGE = 30;
@@ -19572,19 +19790,18 @@ async function mailRenderPostfach(body){
       <select id="pfArt" data-action-change="pfArtGeaendert" aria-label="Art der Einträge">
         <option value="alle" ${(window._postfachArt || 'alle') === 'alle' ? 'selected' : ''}>Alles</option>
         <option value="mail" ${window._postfachArt === 'mail' ? 'selected' : ''}>Nur E-Mails</option>
-        <option value="web" ${window._postfachArt === 'web' ? 'selected' : ''}>Nur Website &amp; Vormerkungen</option>
-        <option value="vm_ja" ${window._postfachArt === 'vm_ja' ? 'selected' : ''}>Vormerkungen: interessant</option>
+        <option value="web" ${window._postfachArt === 'web' ? 'selected' : ''}>Nur Website-Nachrichten</option>
         <option value="wichtig" ${window._postfachArt === 'wichtig' ? 'selected' : ''}>Nur wichtige</option>
       </select></div>
       ${aktEigen ? `<button class="btn btn-sm" data-action-click="pfOrdnerEntfernen" data-arg="${escAttr(aktEigen)}" title="Diesen Ordner entfernen"><i class="ti ti-x"></i> Ordner entfernen</button>` : ''}
     </div>
     <div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12px;color:var(--ink-60)">
-      <i class="ti ti-info-circle"></i> Nachrichten aus <b>info@nadigpfau.de</b> sowie <b style="color:#6D28D9">Website-Nachrichten und Vormerkungen</b> (violett). Das Postfach wird nur gelesen –
+      <i class="ti ti-info-circle"></i> Nachrichten aus <b>info@nadigpfau.de</b> sowie <b style="color:#6D28D9">Website-Nachrichten</b> (violett). Vormerkungen stehen unter „Bewerber“. Das Postfach wird nur gelesen –
       „erledigt“ und die Ordner wirken nur hier, im IONOS-Postfach ändert sich nichts.<br>
       <span style="color:var(--ink-40)">Der Server ruft alle 10 Minuten selbstständig ab.${
         window._postfachZuletzt ? ' Zuletzt in dieser Sitzung: ' + esc(window._postfachZuletzt) + '.' : ''
       }${info.verfuegbar ? '' : ' Eigene Ordner gibt es ab Backend B26.'}${
-        _pfAusgeblendet ? '<br>' + _pfAusgeblendet + ' Benachrichtigungs-Mail(s) zu Vormerkungen/Website-Nachrichten ausgeblendet – der Inhalt steht als violette Karte in der Liste.' : ''}</span>
+        _pfAusgeblendet ? '<br>' + _pfAusgeblendet + ' Benachrichtigungs-Mail(s) zu Vormerkungen/Website-Nachrichten ausgeblendet – der Inhalt steht als violette Karte hier bzw. unter „Bewerber“.' : ''}</span>
     </div>
     <div id="pfAuswahlLeiste"></div>
     <div id="pfListe"></div>`;
@@ -19851,8 +20068,17 @@ function pfVerlaufKnopf(adresse){
   return `<button class="btn btn-sm" data-action-click="pfVerlaufOeffnen" data-arg="${escAttr(a)}" title="Alle Mails von und an ${escAttr(a)}"><i class="ti ti-message"></i> Verlauf</button>`;
 }
 async function pfVerlaufOeffnen(adresse){
-  const a = pfAdresse(adresse), D = window._pfDaten, z = window._pfZusatz;
+  const a = pfAdresse(adresse);
   if(!a){ toast('Keine Adresse bekannt.'); return; }
+  if(!window._pfDaten || !window._pfZusatz){
+    const key = (await idbGet('settings','backendKey').catch(() => null))?.value;
+    if(key) try{
+      const [info, offen] = await Promise.all([pfOrdnerLaden(key), pfListeHolen(key, 'offen')]);
+      if(offen.ok) window._pfDaten = { key, info, offen:offen.liste.map(m => Object.assign(m, { ordner:info.zuordnung[m.id] || '' })), erledigt:null, papierkorb:null };
+      await pfZusatzLaden(key); pfBenachrichtigungenFiltern(window._pfDaten);
+    }catch(e){ console.warn('Verlauf:', e); }
+  }
+  const D = window._pfDaten, z = window._pfZusatz;
   if(D && !D.erledigt){
     const r = await pfListeHolen(D.key, 'erledigt').catch(() => ({ ok:false }));
     D.erledigt = r.ok ? r.liste.map(m => Object.assign(m, { ordner:D.info.zuordnung[m.id] || '' })).filter(m => !pfIstBenachrichtigung(m)) : [];
@@ -19972,6 +20198,7 @@ async function vmBewerten(k, wert){
   const neu = vmBewertung(k) === wert ? '' : (wert === 'ja' || wert === 'nein' ? wert : '');
   _vmBewertung = await peSchreiben(VM_BEWERTUNG, w => { w[k] = { am:nowIso(), wert:neu }; });
   pfListeZeichnen();
+  await bwbAuffrischen();
 }
 window._pfAuswahl = window._pfAuswahl || new Set();
 function pfWahlHTML(id){
@@ -20057,21 +20284,19 @@ function pfListeZeichnen(){
   window._postfachMails = {};
   for(const m of mails) window._postfachMails[m.id] = m;
   for(const id of [...window._pfAuswahl]) if(!window._postfachMails[id]) window._pfAuswahl.delete(id);
-  let liste = (art === 'web' || art === 'vm_ja') ? [] : mails.slice();
+  let liste = art === 'web' ? [] : mails.slice();
   const z = window._pfZusatz;
   if(z && !eigen && ordner !== 'papierkorb' && art !== 'mail'){
     const passt = (felder) => !suche || pfNorm(suche).split(/\s+/).filter(Boolean).every(w => pfNorm(felder.join(' ')).includes(w));
-    if((ordner === 'offen' || suche) && art !== 'vm_ja'){
+    if(ordner === 'offen' || suche){
       for(const n of z.web){
         const name = n.name || [n.vorname, n.nachname].filter(Boolean).join(' ');
         if(passt([name, n.email, n.betreff, n.nachricht, n.text, n.objektName, n.objekt]))
           liste.push({ _typ:'web', id:'web:' + n.id, datum:pfIsoZeit(n.zeitstempel || n.erstellt), vonName:name, vonAdresse:n.email || '', _n:n });
       }
     }
-    for(const gr of vormerkungenGruppieren(z.vm)){
-      const v = gr.neu, erledigt = !!gr.erledigt;
-      if(!suche && (ordner === 'erledigt') !== erledigt) continue;
-      if(art === 'vm_ja' && vmBewertung(vmGruppenSchluessel(v)) !== 'ja') continue;
+    for(const gr of suche ? vormerkungenGruppieren(z.vm) : []){
+      const v = gr.neu;
       const name = v.name || [v.vorname, v.nachname].filter(Boolean).join(' ');
       if(passt([name, v.email, v.telefon, v.objektName, v.nachricht, 'vormerkung']))
         liste.push({ _typ:'vm', id:'vm:' + gr.ids[0], datum:pfIsoZeit(v.zeitstempel), vonName:name, vonAdresse:v.email || '', _gr:gr });
@@ -20455,13 +20680,6 @@ function interessentOhneHausErledigtHTML(alle, objektId){
         <button class="btn btn-sm btn-danger" data-action-click="deleteInteressent" data-arg="${escAttr(k.id)}"><i class="ti ti-trash"></i> Löschen</button>
       </div></div>`).join('') + '</details>';
 }
-async function saLokaleListenAnhaengen(body){
-  try{
-    let bw = []; try{ bw = await bwAblageLaden(); }catch(_){}
-    body.insertAdjacentHTML('beforeend', '<div style="font-size:12px;color:var(--ink-40);margin:14px 0 0">Auf diesem Gerät gespeichert (auch ohne Verbindung):</div>'
-      + bwAblageHTML(bw) + (await saArchivHTML()));
-  }catch(e){ console.warn('Selbstauskunft: lokale Listen', e); }
-}
 const NZ_BEREICHE = { mieter:'Mieter', interessenten:'Interessenten', aufgaben:'Aufgaben', maengel:'Mängel', reparaturen:'Reparaturen', versorger:'Versorgerverträge',
   zaehler:'Zähler', protokolle:'Protokolle', dokumente:'Unterlagen', kautionsquittungen:'Kautionsquittungen', mv_entwuerfe:'Mietvertrags-Entwürfe', brief_entwuerfe:'Briefentwürfe' };
 async function nichtZugeordnetSammeln(){
@@ -20644,13 +20862,13 @@ async function saArchivLaden(){
     const k = inter.find(x => x && x.quelleId === s.id) || null;
     const b = (s.daten && s.daten.basis) || {};
     return { id:s.id, name:s.anzeigeName || [b.vorname, b.nachname].filter(Boolean).join(' '), email:b.email || '', objektName:s.objektName || '', objektId:s.objektId || '',
-      notiz:k ? (k.objektName || '') : '', zeit:s.zeitstempel || s.geaendert || '', k };
+      notiz:k ? (k.objektName || '') : '', zeit:s.zeitstempel || s.geaendert || '', k, mieterId:s.mieterId || '' };
   }).filter(saArchivDarf).sort((a, b) => zeitWert(b.zeit) - zeitWert(a.zeit));
 }
 function saArchivEintragHTML(e){
   const k = e.k;
   const stand = k ? interessentStatusInfo(k.status, k).label + ' · ' + (k.objektId ? ((getObj(k.objektId) || {}).name || k.objektName || '') + (k.weNr ? ' WE ' + k.weNr : '') : 'noch keinem Haus zugeordnet')
-    : 'kein Interessent mehr';
+    : e.mieterId ? 'gehört zur Akte des Mieters' : 'kein Interessent mehr';
   return `<div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--white)">
     <b style="overflow-wrap:anywhere">${esc(e.name || '(ohne Namen)')}</b>
     <div style="font-size:12px;color:var(--ink-60);overflow-wrap:anywhere">${esc([e.email, e.objektName].filter(Boolean).join(' · '))}</div>
@@ -20691,10 +20909,11 @@ async function saArchivAnsehen(id){
 async function saArchivLoeschen(id, name){
   const k = (await idbGetAll('interessenten').catch(() => [])).find(x => x && x.quelleId === id);
   if(k){ toast('Zu dieser Selbstauskunft gibt es noch einen Interessenten – erst ihn löschen.', 5000); return; }
-  if(!confirm('Selbstauskunft von „' + (name || '') + '“ endgültig löschen?\n\nSie wird auf allen Geräten entfernt.')) return;
-  try{ await deleteMitTombstone('selbstauskuenfte', id); syncSoon(); }catch(_){ toast('Löschen fehlgeschlagen.'); return; }
+  if(!(await _loeschRecht('selbstauskuenfte', id))) return;
+  if(!confirm('Selbstauskunft von „' + (name || '') + '“ endgültig löschen?\n\nSie wird auf allen Geräten und am Server entfernt.')) return;
+  try{ await deleteMitTombstone('selbstauskuenfte', id); await saServerWeg(id); syncSoon(); }catch(_){ toast('Löschen fehlgeschlagen.'); return; }
   window._saArchiv = (window._saArchiv || []).filter(x => x.id !== id);
-  saArchivSuche.call(document.getElementById('saArchivSuche'));
+  if(document.getElementById('saArchivSuche')) saArchivSuche.call(document.getElementById('saArchivSuche'));
   const z = document.getElementById('saArchivAnzahl'); if(z) z.textContent = '(' + window._saArchiv.length + ')';
   toast('Selbstauskunft gelöscht');
 }
@@ -22627,7 +22846,7 @@ async function checkFaelligeTermine() {
   const heute = today();
   const termine = (await idbGetAll('termine'))
     .filter(t => t && t.datum && t.status==='offen'
-              && (!t.objektId || myIds.includes(t.objektId)));
+              && terminSichtbarFuerUser(t, myIds));
   const faellig = termine.filter(t => {
     if (t.datum < heute) return false;
     const vorlauf = parseInt(t.erinnerung||'0',10) || 0;
@@ -23541,6 +23760,7 @@ async function modalAusweisLoeschen(){
   showModal(h);
 }
 async function ausweisLoeschen(id){
+  if(!(await _loeschRecht('dokumente', id))) return;
   if(!confirm('Diese Ausweiskopie unwiderruflich löschen?')) return;
   await dokVollstaendigLoeschen(id);
   clearTimeout(window._syncTimer);
@@ -23549,6 +23769,7 @@ async function ausweisLoeschen(id){
   await modalAusweisLoeschen();
 }
 async function ausweisAlleLoeschen(){
+  if(!istVerwalter()){ loeschenVerweigert(); return; }
   const kand = await ausweisLoeschKandidaten();
   if(!kand.length){ closeModal(); return; }
   if(!confirm(kand.length + ' Ausweiskopie(n) unwiderruflich löschen?')) return;
@@ -23705,6 +23926,7 @@ async function dokTeilen(id) {
   }
 }
 async function deleteDok(id) {
+  if(!(await _loeschRecht('dokumente', id))) return;
   const dok = await idbGet('dokumente', id).catch(()=>null);
   if (!dok) { toast('Dokument nicht gefunden'); return; }
   if (!confirm('Dokument wirklich löschen?')) return;
@@ -28189,7 +28411,7 @@ async function mvOeffneGenerator(opts){
   const k = opts.vorbefuellung || {};
   MV_DRAFT = {
     quelleInteressentId: opts.quelleInteressentId || null,
-    anrede: k.anrede || 'Herr',
+    anrede: anredeVon(k) || 'Herr',
     mieter1Name: k.name || '',
     mieter1Gebdat: k.geburtsdatum || '',
     mieter1Anschrift: k.adresse || '',
@@ -28230,7 +28452,7 @@ async function mvStartFuerMieter(mieterId){
     mitbewohner: _alle.filter(p => !personen.includes(p)).map(p => p.name + (p.geburtsdatum ? '; ' + (datumDe(p.geburtsdatum) || p.geburtsdatum) : '')).join('\n'),
     quelleInteressentId: null,
     mieterId: m.id,
-    anrede: m.anrede || (personen[0]?.anrede) || 'Herr',
+    anrede: m.anrede || anredeVon(personen[0]) || 'Herr',
     mieter1Name: personen[0]?.name || m.mieter || '',
     mieter1Gebdat: personen[0]?.geburtsdatum || m.geburtsdatum || '',
     mieter1Anschrift: m.anschrift || m.adresse || '',
@@ -30594,6 +30816,7 @@ async function oeffneNKAGesamt(nkaId){
   await openArchivDok(dokId);
 }
 async function deleteNKA(id) {
+  if(!(await _loeschRecht('nka_archiv', id))) return;
   const nka = await idbGet('nka_archiv', id).catch(() => null);
   const kandidaten = nka ? [...(nka.mieterErgebnisse || []).map(e => mieterDokumentId('nka', e.mieterId, nka.von, nka.bis)), nkaGesamtId(nka.objektId, nka.von, nka.bis)] : [];
   const vorhanden = [];
@@ -30675,36 +30898,35 @@ async function starteNKAKorrektur(nkaId){
     toast('Bitte Werte prüfen/korrigieren und „Final erstellen & drucken“');
   }
 }
-function getAnrede(m) {
-  const persListe = (m.personen_liste?.filter(p=>p.name && !p.verstorben)) || [];
-  const pfx = a => a === 'Frau' ? 'Sehr geehrte Frau' : a === 'Divers' ? 'Guten Tag,' : 'Sehr geehrter Herr';
-  const namePfx = a => a === 'Frau' ? 'Frau' : a === 'Divers' ? '' : 'Herr';
-  if (persListe.length === 0) {
-    const anrede = m.anrede || 'Herr';
-    if (anrede === 'Frau')   return 'Sehr geehrte Frau ' + m.mieter;
-    if (anrede === 'Divers') return 'Guten Tag, ' + m.mieter;
-    return 'Sehr geehrter Herr ' + m.mieter;
-  }
-  if (persListe.length === 1) {
-    const p = persListe[0];
-    return pfx(p.anrede) + ' ' + p.name;
-  }
-  const erste = persListe[0];
-  const teile = persListe.slice(1).map(p => (namePfx(p.anrede) ? namePfx(p.anrede) + ' ' : '') + p.name);
-  const kopf = pfx(erste.anrede) + ' ' + erste.name;
-  if (teile.length === 1) return kopf + ' und ' + teile[0];
-  return kopf + ', ' + teile.slice(0,-1).join(', ') + ' und ' + teile[teile.length-1];
-}
 function vertragspartnerVon(m){
   const lebend = (m.personen_liste||[]).filter(p=>p && p.name && !p.verstorben);
   if(lebend.length){
     const vp = lebend.filter(p=>p.vertragspartner);
     return vp.length ? vp : lebend;
   }
-  return [{name:m.mieter||'', anrede:m.anrede||'Herr'}];
+  return [{name:m.mieter||'', anrede:m.anrede||''}];
+}
+const MEHRERE_ODER_FIRMA = /\s(und|u\.)\s|[&\/·;]|\b(GmbH|mbH|UG|AG|KG|OHG|GbR|Stiftung|Verein)\b|\be\.\s?V\./;
+function anredeVon(p){
+  const a = String((p && p.anrede) || '').trim(), n = String((p && p.name) || '');
+  if(a) return a === 'Herrn' ? 'Herr' : ['Herr', 'Frau', 'Divers'].includes(a) ? a : '';
+  return MEHRERE_ODER_FIRMA.test(n) ? '' : anredeAusVorname(vornameAus(n));
+}
+function mitAnrede(liste){ return liste.map(p => Object.assign({}, p, { anrede:anredeVon(p) })); }
+function nameNatuerlich(name){
+  const n = String(name || '').trim(), t = n.split(',');
+  if(MEHRERE_ODER_FIRMA.test(n)) return '';
+  if(t.length === 2 && t[0].trim() && t[1].trim()) return t[1].trim() + ' ' + t[0].trim();
+  return t.length === 1 && /\s/.test(n) ? n : '';
+}
+function anredeOffen(vp){
+  if(vp.every(p => p.anrede)) return '';
+  const voll = vp.length === 1 ? nameNatuerlich(vp[0].name) : '';
+  return voll ? 'Guten Tag ' + voll : 'Sehr geehrte Damen und Herren';
 }
 function getAnredeVertrag(m){
-  const vp = vertragspartnerVon(m);
+  const vp = mitAnrede(vertragspartnerVon(m)), offen = anredeOffen(vp);
+  if(offen) return offen;
   const pfx = a => a === 'Frau' ? 'Sehr geehrte Frau' : a === 'Divers' ? 'Guten Tag,' : 'Sehr geehrter Herr';
   const namePfx = a => a === 'Frau' ? 'Frau' : a === 'Divers' ? '' : 'Herr';
   if(vp.length === 1){
@@ -30934,7 +31156,8 @@ function hauptmieterNameVoll(m){
   return teile.join(' · ');
 }
 function getAnredeVertragNachname(m){
-  const vp = vertragspartnerVon(m);
+  const vp = mitAnrede(vertragspartnerVon(m)), offen = anredeOffen(vp);
+  if(offen) return offen;
   const pfxName = p => {
     const nn = nachnameAus(p.name);
     if(p.anrede === 'Frau')   return 'Frau ' + nn;
@@ -30970,14 +31193,14 @@ function ewNachname(roh){
   return w[w.length-1] || '';
 }
 function adressPostalischEW(m){
-  const vp = vertragspartnerVon(m);
+  const vp = mitAnrede(vertragspartnerVon(m));
   const zeile = p => {
     const roh = String(p.name||'').trim();
     if(!roh) return '';
     const t = roh.split(',');
     const name = (t.length===2 && t[0].trim() && t[1].trim())
       ? (t[1].trim()+' '+t[0].trim()) : roh;
-    const anr = p.anrede==='Frau' ? 'Frau ' : p.anrede==='Divers' ? '' : 'Herrn ';
+    const anr = p.anrede==='Frau' ? 'Frau ' : p.anrede==='Herr' ? 'Herrn ' : '';
     return (anr+name).trim();
   };
   const namen = vp.map(zeile).filter(Boolean);
@@ -30993,10 +31216,11 @@ function adressPostalischEW(m){
   return namen.map(esc).join('<br>');
 }
 function adressVollNamenVertrag(m){
-  const vp = vertragspartnerVon(m);
+  const vp = mitAnrede(vertragspartnerVon(m));
   const zeile = p => {
-    const anr = p.anrede==='Frau' ? 'Frau ' : p.anrede==='Divers' ? '' : 'Herr ';
+    const anr = p.anrede==='Frau' ? 'Frau ' : p.anrede==='Herr' ? 'Herr ' : '';
     const roh = String(p.name||'');
+    if(!p.anrede) return nameNatuerlich(roh) || roh;
     const kurz = roh.indexOf(',') > -1 ? (ewNachname(roh) || roh) : roh;
     return anr + kurz;
   };
@@ -31432,6 +31656,7 @@ function briefArchivZeileHTML(d, e){
     + `</label></div>`;
 }
 async function briefEntwurfLoeschen(id){
+  if(!(await _loeschRecht('brief_entwuerfe', id))) return;
   if(!confirm('Diesen Entwurf endgültig löschen?')) return;
   try{ await deleteMitTombstone('brief_entwuerfe', id); }
   catch(e){ console.warn('Entwurf löschen:', e); toast('Löschen fehlgeschlagen.', 6000); return; }
@@ -31475,6 +31700,7 @@ async function briefEntwurfOeffnen(id){
   closeModal();
   modalBrief(e.mieterId||'', e.objektId||'', e.id);
 }
+registerActions({ modalBrief });
 async function modalBrief(mieterId, objektId, entwurfId) {
   let mieter = [];
   if (mieterId) {
@@ -31592,7 +31818,7 @@ function updateBriefAnrede() {
     anredeEl.value = 'Sehr geehrte Damen und Herren';
   } else {
     const m = window._briefMieter.find(m=>m.id===val);
-    if (m) anredeEl.value = getAnrede(m);
+    if (m) anredeEl.value = getAnredeVertragNachname(m);
   }
 }
 function oeffneDruckDokument(html, titel){
@@ -33553,6 +33779,15 @@ function bvZahl(v){
   const n = parseBetrag(m[0].replace(/\s/g, ''));
   return isFinite(n) && n > 0 ? n : null;
 }
+function saHaushaltsnetto(s){
+  const l = saPersonen(s).map(p => bvZahl(p.einkommen)).filter(n => n != null);
+  return l.length ? Math.round(l.reduce((a, n) => a + n, 0) * 100) / 100 : null;
+}
+function interessentNetto(k){
+  if(!k || typeof k.einkommen === 'number') return (k && k.einkommen) || '';
+  const n = saHaushaltsnetto((k.selbstauskunft || {}).selbstauskunft);
+  return n != null ? n : (bvZahl(k.einkommen) || k.einkommen || '');
+}
 function bvDatum(v){
   if(!v) return '';
   if(/^\d{4}-\d{2}-\d{2}$/.test(String(v))) return datumAnzeige(String(v));
@@ -33586,145 +33821,204 @@ async function bvMiete(objektId, weNr){
 }
 function bvDaten(k, sa){
   sa = sa || {};
-  const b = sa.basis || {}, s = sa.selbstauskunft || {}, p1 = s.person1 || {}, p2 = s.person2 || {};
+  const b = sa.basis || {}, s = sa.selbstauskunft || {}, alle = saPersonen(s), p1 = alle[0], t = v => String(v == null ? '' : v).trim();
   const erw = parseInt(b.erwachsene, 10) || 0, ki = parseInt(b.kinder, 10) || 0;
   let personen = k.personen ? String(k.personen) : '';
   if(!personen && (erw || ki)) personen = String(erw + ki);
   const pDetail = (erw || ki) ? `${erw} Erw.${ki ? ' + ' + ki + ' Kind' + (ki > 1 ? 'er' : '') + (b.kinderAlter ? ' (' + b.kinderAlter + ')' : '') : ''}` : '';
-  const e1 = bvZahl(p1.einkommen), e2 = bvZahl(p2.einkommen), eK = bvZahl(k.einkommen);
-  const gesamt = (e1 != null || e2 != null) ? (e1 || 0) + (e2 || 0) : eK;
-  const p2da = !!(p2 && (p2.vorname || p2.nachname || p2.einkommen || p2.beruf));
-  const job = (beruf, art) => [beruf, art].filter(Boolean).join(', ');
+  const netto = saHaushaltsnetto(s), gesamt = netto != null ? netto : bvZahl(k.einkommen), betrag = v => { const n = bvZahl(v); return n != null ? bvEur(n) : t(v); };
+  const job = (beruf, art) => [beruf, art].filter(Boolean).join(', '), n = k.saBewertung || {}, termin = k.besichtigungTermin || n.besichtigungTermin;
   return {
-    id: k.id, name: k.name || [b.vorname, b.nachname].filter(Boolean).join(' ') || '(ohne Name)',
-    status: interessentStatusInfo(k.status, k),
+    id: k.id, key: 'int:' + k.id, art: 'Interessent', name: k.name || [b.vorname, b.nachname].filter(Boolean).join(' ') || '(ohne Name)',
+    status: interessentStatusInfo(k.status, k).label,
     eingang: bvDatum(k.erstellt),
     eingangWert: zeitWert(k.erstellt),
     einzug: datumAnzeige(k.mietbeginn || b.einzug || ''),
     personen, pDetail,
-    beruf1: job(p1.beruf || k.beruf, p1.beschaeftigung), ag1: p1.arbeitgeber || k.arbeitgeber || '', seit1: p1.seit || k.beschaeftigtSeit || '',
-    p2: p2da ? [[p2.vorname, p2.nachname].filter(Boolean).join(' '), job(p2.beruf, p2.beschaeftigung), p2.arbeitgeber].filter(Boolean).join(' · ') : '',
-    e1, e2: p2da ? e2 : null, gesamt,
-    bisher: s.bisherigeMiete || '', vermieter: s.vermieter || '',
+    beruf1: job(p1.beruf || k.beruf, p1.beschaeftigung), ag1: p1.arbeitgeber || k.arbeitgeber || '', agAdr1: t(p1.anschriftAG), seit1: p1.seit || k.beschaeftigtSeit || '',
+    weitere: alle.slice(1).map(p => ({ name:saPersonName(p), netto:betrag(p.einkommen), beruf:job(p.beruf, p.beschaeftigung), ag:t(p.arbeitgeber), agAdr:t(p.anschriftAG), seit:t(p.seit),
+      telefon:t(p.telefon || p.telefonPriv), telefonG:t(p.telefonGesch), email:t(p.email), geburtsname:t(p.geburtsname), geboren:bvDatum(p.geboren), geburtsort:t(p.geburtsort), staat:t(p.staat), familienstand:t(p.familienstand) })),
+    erw, mitAngaben: sa.selbstauskunft ? alle.length : 0,
+    netto1: betrag(p1.einkommen), gesamt,
+    bisher: s.bisherigeMiete || '', vermieter: s.vermieter || '', anschrift: s.anschrift || k.adresse || '',
     haustiere: bvJaNein(s.haustiere != null && s.haustiere !== '' ? s.haustiere : (k.haustiere ? true : '')),
     raucher: bvJaNein(s.raucher != null && s.raucher !== '' ? s.raucher : (k.raucher ? true : '')),
     sozial: bvJaNein(s.sozial != null && s.sozial !== '' ? s.sozial : (k.sozialleistung ? true : '')),
-    sa: !!(sa.basis || sa.selbstauskunft),
+    sa: sa.selbstauskunft || sa.basis ? 'liegt vor' : 'fehlt',
     rueck: s.erkl_keineRueckstaende ? 'bestätigt' : (sa.selbstauskunft ? 'nicht bestätigt' : ''),
     vollstr: s.erkl_keineVollstreckung ? 'bestätigt' : (sa.selbstauskunft ? 'nicht bestätigt' : ''),
-    besichtigung: bvDatum(k.besichtigungTermin),
-    notiz: k.notiz || '', nachricht: b.nachricht || ''
+    ampel: n.ampel || '', bewertung: (SA_AMPEL[n.ampel] || {}).label || '', telefoniert: bvDatum(n.telefoniert), mail: bvDatum(n.email),
+    besichtigung: termin && termin.datum ? datumAnzeige(termin.datum) + (termin.uhrzeit ? ', ' + termin.uhrzeit + ' Uhr' : '') : bvDatum(n.besichtigung),
+    notiz: k.notiz || '', nachricht: b.nachricht || '', empfohlen: '',
+    telefon: k.telefon || b.telefon || '', telefonG: t(p1.telefonGesch), email: k.email || b.email || '',
+    geburtsname: t(p1.geburtsname), geboren: bvDatum(p1.geboren || k.geburtsdatum || k.geboren), geburtsort: t(p1.geburtsort), staat: t(p1.staat || k.staat),
+    familienstand: t(p1.familienstand || k.familienstand)
   };
 }
 async function bvLaden(objektId, weNr, alle){
   const liste = (await idbGetAll('interessenten').catch(() => [])).filter(k => k && k.objektId === objektId
     && weSchluessel(k.weNr) === weSchluessel(weNr) && (alle ? k.status !== 'uebernommen' : interessentOffen(k)));
-  const out = [];
-  for(const k of liste) out.push(bvDaten(k, await saAuskunftZuInteressent(k).catch(() => null)));
-  return out;
+  const miete = await bvMiete(objektId, weNr), out = [];
+  for(const k of liste) out.push(Object.assign(bvDaten(k, await saAuskunftZuInteressent(k).catch(() => null)), { miete, wohnung:'' }));
+  return { d:out, zusammen:0 };
 }
-function bvSortieren(d, sort, miete){
-  const q = x => (miete && x.gesamt) ? miete.gesamt / x.gesamt : 9;
+async function bvAuswahlLaden(keys){
+  const mieten = {}, out = [];
+  const mieteZu = async w => { if(!w || !w.weNr) return null; const s = w.objektId + '|' + weSchluessel(w.weNr); if(!(s in mieten)) mieten[s] = await bvMiete(w.objektId, w.weNr); return mieten[s]; };
+  const l = keys.map(k => _bwbListe.get(k)).filter(Boolean), adressen = new Set(l.filter(x => x.art !== 'vm').map(x => x.email).filter(Boolean));
+  let zusammen = 0;
+  for(const x of l){
+    if(x.art === 'vm' && adressen.has(x.email)){ zusammen++; continue; }
+    let r;
+    if(x.art === 'int') r = bvDaten(x.k, await saAuskunftZuInteressent(x.k).catch(() => null));
+    else if(x.art === 'sa'){
+      const n = _saNotizen[x.id] || {};
+      r = bvDaten({ id:x.id, name:x.name, erstellt:x.zeitstempel, saBewertung:n, notiz:n.notiz || '' }, x.daten);
+      Object.assign(r, { art:'Selbstauskunft', status:'Selbstauskunft eingegangen', sa:x.daten ? 'liegt vor' : 'nicht lesbar' });
+    } else {
+      const v = x.gr.neu;
+      r = bvDaten({ id:x.id, name:x.name, erstellt:v.zeitstempel }, { basis:Object.assign({}, v, { einzug:v.mietbeginn }) });
+      Object.assign(r, { art:'Vormerkung', status:'Vorgemerkt', sa:'fehlt', bewertung:x.wert === 'ja' ? 'Interessant' : x.wert === 'nein' ? 'Nicht interessant' : '', ampel:x.wert === 'ja' ? 'gruen' : '' });
+    }
+    const g = _bwbVmGruppen.find(q => pfAdresse(q.neu.email) && pfAdresse(q.neu.email) === x.email);
+    if(g){ r.empfohlen = g.neu.empfohlenVon || ''; r.nachricht = r.nachricht || g.neu.nachricht || ''; }
+    out.push(Object.assign(r, { key:x.key, wohnung:x.wohnung, miete:await mieteZu(x.w) }));
+  }
+  return { d:out, zusammen };
+}
+function bvQuote(x){ return (x.miete && x.gesamt) ? x.miete.gesamt / x.gesamt : null; }
+function bvSortieren(d, sort){
+  const q = x => bvQuote(x) == null ? 9 : bvQuote(x);
   if(sort === 'einkommen') d.sort((a, b) => (b.gesamt || 0) - (a.gesamt || 0));
   else if(sort === 'belastung') d.sort((a, b) => q(a) - q(b));
   else d.sort((a, b) => a.eingangWert - b.eingangWert);
   return d;
 }
-function bvZeilen(miete, maxEink){
-  const quote = x => (miete && x.gesamt) ? miete.gesamt / x.gesamt : null;
-  const ampel = q => q == null ? '' : (q <= 0.30 ? 'gut' : (q <= 0.40 ? 'mittel' : 'schlecht'));
+function bvAbschnitte(d){
+  const maxEink = Math.max(0, ...d.map(x => x.gesamt || 0)) || null, ampel = q => q == null ? '' : (q <= 0.30 ? 'gut' : (q <= 0.40 ? 'mittel' : 'schlecht'));
+  const mieten = new Set(d.map(x => x.miete ? x.miete.gesamt : 0)), eine = mieten.size === 1 && d[0] && d[0].miete ? d[0].miete : null;
+  const farbe = { gruen:'gut', gelb:'mittel', rot:'schlecht' }, auffaellig = f => x => (x[f] && x[f] !== 'nein') ? 'mittel' : '', fehlt = f => x => x[f] === 'nicht bestätigt' ? 'schlecht' : '';
+  const nr = Array.from({ length:Math.max(0, ...d.map(x => x.weitere.length)) }, (_, i) => i), je = felder => nr.flatMap(i => felder.map(([text, f]) => [text + (text ? ' ' : '') + 'Person ' + (i + 2), x => (x.weitere[i] || {})[f]]));
   return [
-    ['Status', x => x.status.label],
-    ['Bewerbung vom', x => x.eingang],
-    ['Einzug gewünscht', x => x.einzug],
-    ['Personen', x => [x.personen, x.pDetail && x.pDetail !== x.personen ? x.pDetail : ''].filter(Boolean).join(' – ')],
-    ['Beruf / Beschäftigung', x => x.beruf1],
-    ['Arbeitgeber', x => x.ag1],
-    ['beschäftigt seit', x => x.seit1],
-    ['Netto Person 1', x => bvEur(x.e1)],
-    ['Person 2', x => x.p2],
-    ['Netto Person 2', x => bvEur(x.e2)],
-    ['Netto-Haushaltseinkommen', x => bvEur(x.gesamt), x => (x.gesamt && x.gesamt === maxEink) ? 'gut' : ''],
-    ['Mietbelastung' + (miete ? ' (' + bvEur(miete.gesamt) + ' Gesamtmiete)' : ''),
-      x => { const q = quote(x); return q == null ? '' : Math.round(q * 100) + ' %'; }, x => ampel(quote(x))],
-    ['Bisherige Miete', x => x.bisher],
-    ['Derzeitiger Vermieter', x => x.vermieter],
-    ['Haustiere', x => x.haustiere, x => (x.haustiere && x.haustiere !== 'nein') ? 'mittel' : ''],
-    ['Raucher', x => x.raucher, x => (x.raucher && x.raucher !== 'nein') ? 'mittel' : ''],
-    ['Sozialleistungen (freiwillig)', x => x.sozial],
-    ['Keine Mietrückstände', x => x.rueck, x => x.rueck === 'nicht bestätigt' ? 'schlecht' : ''],
-    ['Keine Vollstreckung', x => x.vollstr, x => x.vollstr === 'nicht bestätigt' ? 'schlecht' : ''],
-    ['Selbstauskunft', x => x.sa ? 'liegt vor' : 'fehlt', x => x.sa ? '' : 'schlecht'],
-    ['Besichtigung', x => x.besichtigung],
-    ['Notiz', x => x.notiz],
-    ['Nachricht', x => x.nachricht]
-  ];
+    { titel:'Bewerbung', zeilen:[
+      ['Beworben für', x => x.wohnung],
+      ['Status', x => x.status],
+      ['Bewertung', x => x.bewertung, x => farbe[x.ampel] || ''],
+      ['Bewerbung vom', x => x.eingang],
+      ['Einzug gewünscht', x => x.einzug],
+      ['Personen', x => [x.personen, x.pDetail && x.pDetail !== x.personen ? x.pDetail : ''].filter(Boolean).join(' – ')],
+      ['Haustiere', x => x.haustiere, auffaellig('haustiere')],
+      ['Raucher', x => x.raucher, auffaellig('raucher')],
+      ['Empfohlen von', x => x.empfohlen],
+      ['Selbst\u00ADauskunft', x => x.sa, x => x.sa === 'liegt vor' ? '' : 'schlecht']] },
+    { titel:'Einkommen', zeilen:[
+      ['Netto Haushalt', x => bvEur(x.gesamt), x => (x.gesamt && x.gesamt === maxEink) ? 'gut' : ''],
+      ['Miet\u00ADbelastung' + (eine ? ' (' + bvEur(eine.gesamt) + ' Gesamtmiete)' : ''), x => { const q = bvQuote(x); return q == null ? '' : Math.round(q * 100) + ' %'; }, x => ampel(bvQuote(x))],
+      ['Gesamtmiete der Wohnung', x => eine || !x.miete ? '' : bvEur(x.miete.gesamt)],
+      ['Netto Person 1', x => x.netto1],
+      ['Beruf / Be\u00ADschäftigung', x => x.beruf1],
+      ['Arbeitgeber', x => x.ag1],
+      ['Anschrift Arbeitgeber', x => x.agAdr1],
+      ['beschäftigt seit', x => x.seit1],
+      ['Angaben zu Erwachsenen', x => x.mitAngaben && x.erw > 1 ? Math.min(x.mitAngaben, x.erw) + ' von ' + x.erw : '', x => x.mitAngaben && x.mitAngaben < x.erw ? 'mittel' : ''],
+      ...je([['', 'name'], ['Netto', 'netto'], ['Beruf', 'beruf'], ['Arbeitgeber', 'ag'], ['Anschrift Arbeitgeber', 'agAdr'], ['beschäftigt seit,', 'seit']]),
+      ['Sozial\u00ADleistungen (freiwillig)', x => x.sozial]] },
+    { titel:'Bisheriges Wohnen', zeilen:[
+      ['Keine Miet\u00ADrückstände', x => x.rueck, fehlt('rueck')],
+      ['Keine Voll\u00ADstreckung', x => x.vollstr, fehlt('vollstr')],
+      ['Bisherige Miete', x => x.bisher],
+      ['Derzeitiger Vermieter', x => x.vermieter],
+      ['Derzeitige Anschrift', x => x.anschrift]] },
+    { titel:'Kontakt und Notizen', zeilen:[
+      ['Telefoniert', x => x.telefoniert],
+      ['E-Mail geschrieben', x => x.mail],
+      ['Besichtigung', x => x.besichtigung],
+      ['Notiz', x => x.notiz],
+      ['Nachricht', x => x.nachricht],
+      ['Telefon', x => x.telefon],
+      ['Telefon geschäftlich', x => x.telefonG],
+      ['E-Mail', x => x.email],
+      ...je([['Telefon', 'telefon'], ['Telefon geschäftlich', 'telefonG'], ['E-Mail', 'email']])] },
+    { titel:'Angaben zur Person', person:true, zeilen:[
+      ['Geburtsname', x => x.geburtsname],
+      ['Geboren', x => x.geboren],
+      ['Geburtsort', x => x.geburtsort],
+      ['Staats\u00ADangehörig\u00ADkeit', x => x.staat],
+      ['Familienstand', x => x.familienstand],
+      ...je([['Geburtsname', 'geburtsname'], ['Geboren', 'geboren'], ['Geburtsort', 'geburtsort'], ['Staats\u00ADangehörig\u00ADkeit', 'staat'], ['Familienstand', 'familienstand']])] }
+  ].map(a => Object.assign(a, { zeilen:a.zeilen.filter(z => d.some(x => z[1](x))) })).filter(a => a.zeilen.length);
+}
+async function bvStand(){
+  const st = window._bv, r = st.auswahl ? await bvAuswahlLaden(st.auswahl) : await bvLaden(st.objektId, st.weNr, st.alle), d = bvSortieren(r.d, st.sort);
+  const orte = [...new Set(d.map(x => x.wohnung))], mieten = new Set(d.map(x => x.miete ? x.miete.gesamt : 0));
+  return { st, d, zusammen:r.zusammen, titel:!st.auswahl ? await wohnungText(st.objektId, st.weNr) : orte.length === 1 ? orte[0] : orte.length + ' Wohnungen', miete:mieten.size === 1 && d[0] ? d[0].miete : null };
 }
 async function bewerberVergleichModal(objektId, weNr){
   if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
-  const st = window._bv;
-  if(objektId !== undefined){ st.objektId = objektId; st.weNr = String(weNr == null ? '' : weNr); }
-  const [d, miete, wt] = await Promise.all([bvLaden(st.objektId, st.weNr, st.alle), bvMiete(st.objektId, st.weNr), wohnungText(st.objektId, st.weNr)]);
-  bvSortieren(d, st.sort, miete);
-  const maxEink = Math.max(0, ...d.map(x => x.gesamt || 0)) || null;
-  const zeilen = bvZeilen(miete, maxEink);
-  const farbe = { gut:'var(--green-l,#E8F5EC)', mittel:'var(--amber-l,#FFF6E0)', schlecht:'var(--red-l,#FDECEA)' };
-  const sichtbar = zeilen.filter(z => d.some(x => z[1](x)));
+  if(objektId !== undefined) Object.assign(window._bv, { objektId, weNr:String(weNr == null ? '' : weNr), auswahl:null, person:false, diff:false });
+  const { st, d, zusammen, titel, miete } = await bvStand();
+  const rahmen = document.querySelector('#modalBg.open .bv-rahmen'), stelle = rahmen ? [rahmen.scrollTop, rahmen.scrollLeft] : null;
+  const zelle = (z, x) => { const wert = z[1](x), hl = z[2] ? z[2](x) : ''; return `<td${hl ? ' class="bv-' + hl + '"' : ''}>${wert ? esc(wert) : '<span class="bv-leer">–</span>'}</td>`; };
+  const gleich = z => d.length > 1 && new Set(d.map(x => String(z[1](x) || ''))).size === 1;
   const knopf = (wert, text) => `<button class="btn btn-sm${st.sort === wert ? ' btn-copper' : ''}" data-action-click="bvSortierenSetzen" data-arg="${wert}">${text}</button>`;
-  const th = 'position:sticky;left:0;z-index:1;background:var(--white,#fff);text-align:left;font-weight:600;padding:6px 8px;border-bottom:1px solid var(--ink-10);min-width:130px;max-width:170px;font-size:12px';
-  const td = 'padding:6px 8px;border-bottom:1px solid var(--ink-10);border-left:1px solid var(--ink-10);vertical-align:top;font-size:12px;min-width:140px;max-width:220px;overflow-wrap:anywhere';
-  let tabelle = '';
-  if(d.length){
-    tabelle = `<div style="overflow-x:auto;border:1px solid var(--ink-10);border-radius:8px;margin-top:8px"><table style="border-collapse:collapse;width:max-content;min-width:100%">
-      <thead><tr><th style="${th}">Bewerber</th>${d.map(x => `<th style="${td};text-align:left;background:var(--ink-05)">
-        <div style="font-size:13px">${esc(x.name)}</div>
-        <button class="btn btn-sm" style="margin-top:4px" data-action-click="modalInteressentDetail" data-arg="${escAttr(x.id)}"><i class="ti ti-eye"></i> Details</button></th>`).join('')}</tr></thead>
-      <tbody>${sichtbar.map(z => `<tr><th style="${th}">${esc(z[0])}</th>${d.map(x => {
-        const wert = z[1](x), hl = z[2] ? z[2](x) : '';
-        return `<td style="${td}${hl ? ';background:' + farbe[hl] : ''}">${wert ? esc(wert) : '<span style="color:var(--ink-20,#ccc)">–</span>'}</td>`;
-      }).join('')}</tr>`).join('')}</tbody></table></div>`;
-  }
+  const haken = (aktion, an, text) => `<label class="bv-haken"><input type="checkbox" ${an ? 'checked' : ''} data-action-change="${aktion}"> ${text}</label>`;
+  const abschnitt = a => {
+    const auf = !a.person || st.person, zeilen = auf ? a.zeilen.filter(z => !st.diff || !gleich(z)) : [];
+    if(auf && !zeilen.length) return '';
+    return `<tr class="bv-ab"><th colspan="${d.length + 1}"><span>${a.titel}${a.person ? ` <button class="btn btn-sm" data-action-click="bvPersonUmschalten"><i class="ti ti-${st.person ? 'eye-off' : 'eye'}"></i> ${st.person ? 'Ausblenden' : 'Einblenden'}</button>` : ''}</span></th></tr>`
+      + zeilen.map(z => `<tr><th>${esc(z[0])}</th>${d.map(x => zelle(z, x)).join('')}</tr>`).join('');
+  };
+  const abschnitte = bvAbschnitte(d);
   showModal(`
-    <div class="m-title"><i class="ti ti-columns"></i> Bewerber vergleichen</div>
-    <div style="font-size:13px;margin-bottom:6px">${esc(wt)} · ${d.length} Bewerber${miete ? ` · Gesamtmiete ${esc(bvEur(miete.gesamt))} <span style="color:var(--ink-40)">(${esc(miete.quelle)})</span>` : ''}</div>
+    <div class="m-title"><i class="ti ti-arrows-left-right"></i> Bewerber vergleichen</div>
+    <div style="font-size:13px;margin-bottom:6px">${esc(titel)} · ${d.length} Bewerber${miete ? ` · Gesamtmiete ${esc(bvEur(miete.gesamt))} <span style="color:var(--ink-40)">(${esc(miete.quelle)})</span>` : ''}</div>
+    ${zusammen ? `<div style="font-size:12px;color:var(--ink-60);margin-bottom:6px">${zusammen === 1 ? 'Eine Vormerkung' : zusammen + ' Vormerkungen'} mit der Selbstauskunft derselben Person zusammengefasst.</div>` : ''}
     <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
-      <span style="font-size:12px;color:var(--ink-60)">Sortieren:</span>${knopf('eingang', 'Eingang')}${knopf('einkommen', 'Einkommen')}${miete ? knopf('belastung', 'Mietbelastung') : ''}
-      <label style="display:flex;gap:6px;align-items:center;font-size:12px;margin-left:6px"><input type="checkbox" style="width:16px;height:16px" ${st.alle ? 'checked' : ''} data-action-change="bvAlleUmschalten"> auch abgesagte</label>
+      <span style="font-size:12px;color:var(--ink-60)">Sortieren:</span>${knopf('eingang', 'Eingang')}${knopf('einkommen', 'Einkommen')}${d.some(x => bvQuote(x) != null) ? knopf('belastung', 'Mietbelastung') : ''}
+      ${d.length > 1 ? haken('bvDiffUmschalten', st.diff, 'nur Unterschiede') : ''}${st.auswahl ? '' : haken('bvAlleUmschalten', st.alle, 'auch abgesagte')}
     </div>
-    ${d.length ? tabelle : '<div class="empty" style="margin-top:10px"><i class="ti ti-users"></i><p>Keine Bewerber für diese Wohnung.</p></div>'}
+    ${d.length ? `<div class="bv-rahmen"><table class="bv-tab"><thead><tr><th>Bewerber</th>${d.map(x => `<th><div class="bv-name">${esc(x.name)}</div>${st.auswahl ? '<small>' + esc(x.art) + '</small>' : ''}
+        <div class="bv-kopf"><button class="btn btn-sm" data-action-click="bwbOeffnen" data-arg="${escAttr(x.key)}"><i class="ti ti-eye"></i> Öffnen</button>${st.auswahl && d.length > 2 ? `<button class="btn btn-sm" data-action-click="bvEntfernen" data-arg="${escAttr(x.key)}" title="Aus dem Vergleich nehmen" aria-label="${escAttr(x.name)} aus dem Vergleich nehmen"><i class="ti ti-x"></i></button>` : ''}</div></th>`).join('')}</tr></thead>
+      <tbody>${abschnitte.map(abschnitt).join('')}</tbody></table></div>`
+    : '<div class="empty" style="margin-top:10px"><i class="ti ti-users"></i><p>Keine Bewerber für diese Wohnung.</p></div>'}
     ${d.length ? `<div style="font-size:11px;color:var(--ink-40);margin-top:8px;line-height:1.5">
       Mietbelastung = Gesamtmiete ÷ Netto-Haushaltseinkommen: grün bis 30 %, gelb bis 40 %, rot darüber. Angaben der Bewerber, nicht geprüft.
-      Nur zur Auswahl verwenden; Unterlagen abgelehnter Bewerber löschen, sobald die Wohnung vermietet ist (Art. 5 Abs. 1 lit. e DSGVO).</div>` : ''}
+      ${abschnitte.some(a => a.person) ? '„Angaben zur Person“ (z. B. Staatsangehörigkeit, Alter, Familienstand) nicht für die Auswahl verwenden, § 19 AGG; sie erscheinen nicht im Ausdruck. ' : ''}Nur zur Auswahl verwenden;
+      Unterlagen abgelehnter Bewerber löschen, sobald die Wohnung vermietet ist (Art. 5 Abs. 1 lit. e DSGVO).</div>` : ''}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px">
       ${d.length ? '<button class="btn btn-sm" data-action-click="bewerberVergleichDrucken"><i class="ti ti-printer"></i> Drucken</button>' : ''}
       <button class="btn btn-full" data-action-click="closeModal">Schließen</button>
     </div>`);
+  const neu = stelle && document.querySelector('.bv-rahmen'); if(neu){ neu.scrollTop = stelle[0]; neu.scrollLeft = stelle[1]; }
 }
 async function bvSortierenSetzen(wert){ window._bv.sort = wert || 'eingang'; await bewerberVergleichModal(); }
 async function bvAlleUmschalten(){ window._bv.alle = !!(this && this.checked); await bewerberVergleichModal(); }
+async function bvDiffUmschalten(){ window._bv.diff = !!(this && this.checked); await bewerberVergleichModal(); }
+async function bvPersonUmschalten(){ window._bv.person = !window._bv.person; await bewerberVergleichModal(); }
+async function bvEntfernen(key){
+  const st = window._bv; if(!st.auswahl) return;
+  st.auswahl = st.auswahl.filter(k => k !== key); _bwbWahl.delete(key); bwbWahlZeigen();
+  await bewerberVergleichModal();
+}
 async function bewerberVergleichDrucken(){
-  const st = window._bv;
-  const [d, miete, wt] = await Promise.all([bvLaden(st.objektId, st.weNr, st.alle), bvMiete(st.objektId, st.weNr), wohnungText(st.objektId, st.weNr)]);
-  bvSortieren(d, st.sort, miete);
-  const maxEink = Math.max(0, ...d.map(x => x.gesamt || 0)) || null;
-  const zeilen = bvZeilen(miete, maxEink).filter(z => d.some(x => z[1](x)));
+  const { d, titel, miete } = await bvStand();
   const farbe = { gut:'#E8F5EC', mittel:'#FFF6E0', schlecht:'#FDECEA' };
   const html = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Bewerbervergleich</title><style>
 body{font-family:Arial,sans-serif;font-size:9.5pt;color:#222;padding:0}
 h2{font-size:13pt;margin:0 0 4px}.sub{color:#666;margin-bottom:8px}
-table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:4px 5px;vertical-align:top;text-align:left}
-thead th{background:#EEF2F7}tbody th{background:#F7F7F5;width:130px;font-weight:600}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:4px 5px;vertical-align:top;text-align:left;overflow-wrap:anywhere}
+thead th{background:#EEF2F7}tbody th{background:#F7F7F5;width:130px;font-weight:600}tbody th.ab{background:#E3EAF3}tr{break-inside:avoid}
 .foot{font-size:7.5pt;color:#888;margin-top:8px}
 @page{size:A4 landscape;margin:1.2cm}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 </style></head><body>
-<h2>Bewerbervergleich – ${esc(wt)}</h2>
+<h2>Bewerbervergleich – ${esc(titel)}</h2>
 <div class="sub">Stand ${esc(fmtDate(today()))} · ${d.length} Bewerber${miete ? ' · Gesamtmiete ' + esc(bvEur(miete.gesamt)) : ''}</div>
 <table><thead><tr><th></th>${d.map(x => `<th>${esc(x.name)}</th>`).join('')}</tr></thead>
-<tbody>${zeilen.map(z => `<tr><th>${esc(z[0])}</th>${d.map(x => { const v = z[1](x), hl = z[2] ? z[2](x) : '';
-  return `<td${hl ? ` style="background:${farbe[hl]}"` : ''}>${v ? esc(v) : '–'}</td>`; }).join('')}</tr>`).join('')}</tbody></table>
+<tbody>${bvAbschnitte(d).filter(a => !a.person).map(a => `<tr><th class="ab" colspan="${d.length + 1}">${a.titel}</th></tr>` + a.zeilen.map(z => `<tr><th>${esc(z[0])}</th>${d.map(x => { const v = z[1](x), hl = z[2] ? z[2](x) : '';
+  return `<td${hl ? ` style="background:${farbe[hl]}"` : ''}>${v ? esc(v) : '–'}</td>`; }).join('')}</tr>`).join('')).join('')}</tbody></table>
 <div class="foot">Vertraulich – nur zur Mieterauswahl. Angaben der Bewerber, nicht geprüft. Nach der Vermietung vernichten (Art. 5 Abs. 1 lit. e DSGVO).</div>
 </body></html>`;
-  druckHTML(html, 'Bewerbervergleich ' + wt, null, true);
+  druckHTML(html, 'Bewerbervergleich ' + titel, null, true);
 }
 async function bewerberVergleichAuswahl(objektId){
   if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
@@ -33735,12 +34029,12 @@ async function bewerberVergleichAuswahl(objektId){
   if(!wes.length){ toast('Keine offenen Bewerber mit Wohnung in diesem Objekt.'); return; }
   if(wes.length === 1){ await bewerberVergleichModal(objektId, wes[0]); return; }
   showModal(`
-    <div class="m-title"><i class="ti ti-columns"></i> Bewerber vergleichen – Wohnung wählen</div>
+    <div class="m-title"><i class="ti ti-arrows-left-right"></i> Bewerber vergleichen – Wohnung wählen</div>
     <div style="display:flex;flex-direction:column;gap:6px">${wes.map(w => `<button class="btn" data-action-click="bewerberVergleichModal" data-arg="${escAttr(objektId)}" data-arg2="${escAttr(w)}">
       WE ${esc(w)} · ${je[w]} Bewerber</button>`).join('')}</div>
     <button class="btn btn-full" style="margin-top:12px" data-action-click="closeModal">Abbrechen</button>`);
 }
-registerActions({ bewerberVergleichModal, bewerberVergleichDrucken, bewerberVergleichAuswahl, bvSortierenSetzen, bvAlleUmschalten });
+registerActions({ bewerberVergleichModal, bewerberVergleichDrucken, bewerberVergleichAuswahl, bvSortierenSetzen, bvAlleUmschalten, bvDiffUmschalten, bvPersonUmschalten, bvEntfernen });
 const MV_ENTWURF_PREFIX = 'mv_entwurf_';
 function mvDatumISO(v){
   const s = String(v == null ? '' : v).trim();
@@ -33761,7 +34055,7 @@ function mvMieter2Normalisieren(d){
 async function mvVorbelegungAusSA(D, k){
   if(!k || !k.id) return;
   const sa = await saAuskunftZuInteressent(k).catch(() => null);
-  const b = (sa && sa.basis) || {}, s = (sa && sa.selbstauskunft) || {}, p1 = s.person1 || {}, p2 = s.person2 || {};
+  const b = (sa && sa.basis) || {}, s = (sa && sa.selbstauskunft) || {}, alle = saPersonen(s), p1 = alle[0], p2 = alle[1] || {}, dritte = alle.slice(2).map(saPersonName).filter(Boolean);
   const setz = (feld, wert) => { if(!D[feld] && wert) D[feld] = wert; };
   setz('mieter1Gebdat', mvDatumISO(p1.geboren));
   setz('mieter1Anschrift', s.anschrift);
@@ -33769,7 +34063,8 @@ async function mvVorbelegungAusSA(D, k){
   setz('beruf', p1.beruf); setz('arbeitgeber', p1.arbeitgeber);
   const erw = parseInt(b.erwachsene, 10) || 0, ki = parseInt(b.kinder, 10) || 0;
   if(!D.personenzahl && (erw || ki)) D.personenzahl = String(erw + ki);
-  if(!D.mitbewohner && ki) D.mitbewohner = Array.from({ length:Math.min(ki, 10) }, () => 'Kind (Name folgt)').join('\n');
+  const offen = Math.max(0, Math.min(ki, 10, erw + ki - Math.min(alle.length, 2) - dritte.length));
+  if(!D.mitbewohner && (dritte.length || ki)) D.mitbewohner = [...dritte, ...Array.from({ length:offen }, () => 'Kind (Name folgt)')].join('\n');
   if(erw > 1 && !(p2.vorname || p2.nachname) && !D.mieter2Name) D._personHinweis = 'Die Selbstauskunft nennt ' + erw + ' Erwachsene, Angaben zur zweiten Person fehlen – bitte Mieter 2 ergänzen und Einkommensnachweis anfordern.';
   if(!D.mietbeginn) D.mietbeginn = mvDatumISO(b.einzug);
   if(!D.haustiere && /^(ja|true)/i.test(String(s.haustiere || ''))) D.haustiere = true;
@@ -37792,6 +38087,10 @@ async function mhZugangSpeichern(mieterId){
   if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
   const m = await idbGet('mieter', mieterId), p = m && m.mhOffen, d = document.getElementById('mhZugDatum')?.value || ''; if(!p) return;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(d) || d > today()){ toast('Bitte ein Datum bis heute angeben.'); return; }
+  if(/558/.test(p.grund || '')){
+    const s = sperrfristInfo(m, p.datum);
+    if(s.verlangenAb && d < ymd(s.verlangenAb) && !confirm('Zugang vor Ablauf eines Jahres seit der letzten Mieterhöhung (frühestens ab ' + datumDe(ymd(s.verlangenAb)) + ', § 558 Abs. 1 Satz 2 BGB). Das Verlangen ist dann in der Regel unwirksam und muss danach neu zugestellt werden.\n\nDiesen Zugang trotzdem speichern?')) return;
+  }
   const f = mhFruehestens(p.grund, d), spaeter = f && p.datum < f.datum;
   p.zugang = d; p.zugangSicher = true; if(spaeter) p.datum = f.datum;
   m.geaendert = now(); await idbPut('mieter', m); syncSoon(); closeModal(); await showMieter(mieterId);
@@ -38266,7 +38565,7 @@ async function sucheTreffer(q, gross){
     if(rang !== null) dazu(type, icon, color, rang + 1 + (zu ? 3 : 0), (m.titel || 'Ohne Titel') + (zu ? ' (erledigt)' : ''), [haus(m.objektId), m.weNr ? 'WE ' + m.weNr : '', m.status], ruf('showMangelDetail', m.id, store));
   }
   for(const t of (await lies('termine')).sort((a, b) => String(b.datum || '').localeCompare(String(a.datum || '')))){
-    if(!t || !darf(t.objektId) || (t.typ === 'urlaub' && !istVerwalter() && t.userId !== CU?.id)) continue;
+    if(!t || !darf(t.objektId) || (!istVerwalter() && (!t.objektId || istAllgemein(t.objektId)) && !terminSichtbarFuerUser(t, []))) continue;
     const rang = sucheRang(s, [t.titel, t.notiz, t.ort].filter(Boolean).join(' '), neben(t), t.weNr);
     if(rang !== null) dazu('termin', 'ti-calendar', 'var(--green)', rang + 2, t.titel || 'Termin', [fmtDate(t.datum), haus(t.objektId)], ruf('showTerminDetail', t.id));
   }
@@ -38386,7 +38685,7 @@ async function renderKalender() {
   const myIds  = myObj.map(o=>o.id);
   const istAdmin = istVerwalter();
   let alle   = (await idbGetAll('termine'))
-    .filter(t=>!t.objektId||myIds.includes(t.objektId));
+    .filter(t=>terminSichtbarFuerUser(t, myIds));
   const urlaubTermine=alle.filter(t=>t.typ==='urlaub');
   alle=alle.filter(t=>t.typ!=='urlaub');
   for(const ut of urlaubTermine){
@@ -38535,7 +38834,7 @@ async function kalDayClick(dateStr) {
   const myObj  = await getMyObjekte();
   const myIds  = myObj.map(o=>o.id);
   const istAdmin = istVerwalter();
-  const alleTermine=(await idbGetAll('termine')).filter(t=>!t.objektId||myIds.includes(t.objektId));
+  const alleTermine=(await idbGetAll('termine')).filter(t=>terminSichtbarFuerUser(t, myIds));
   const termine=[];
   for(const t of alleTermine){
     if(t.status==='abgesagt') continue;
@@ -38771,7 +39070,7 @@ async function updateKalBadge() {
   const myObj = await getMyObjekte();
   const myIds = myObj.map(o=>o.id);
   const todayStr = today();
-  const alle = (await idbGetAll('termine')).filter(t=>(!t.objektId||myIds.includes(t.objektId))&&t.status!=='abgesagt');
+  const alle = (await idbGetAll('termine')).filter(t=>terminSichtbarFuerUser(t, myIds)&&t.status!=='abgesagt');
   const next7 = new Date(); next7.setDate(next7.getDate()+7);
   const next7Str = ymd(next7);
   const relevant = alle.filter(t=>t.datum>=todayStr&&t.datum<=next7Str).length;
@@ -38912,7 +39211,7 @@ function personenMitSpiegel(m){
   const L = (m.personen_liste && m.personen_liste.length)
     ? m.personen_liste.map(p => Object.assign({}, p))
     : (m.mieter
-        ? [{name:m.mieter, anrede:m.anrede||'Herr', telefon:m.telefon||'', email:m.email||'', vertragspartner:true}]
+        ? [{name:m.mieter, anrede:anredeVon({ name:m.mieter, anrede:m.anrede }), telefon:m.telefon||'', email:m.email||'', vertragspartner:true}]
         : [{vertragspartner:true}]);
   const i = hauptPersonIdx(L);
   if(i >= 0){
@@ -39326,7 +39625,7 @@ async function saveNewMieter(objektId) {
     objektId, objekt: obj?.name||'',
     weNr, etage, flaeche,
     mieter: hauptmieterNachnamen({personen_liste:persListe}) || name,
-    anrede: haupt.anrede || 'Herr',
+    anrede: anredeVon(haupt),
     personen: (personenAnzahlStichtag(persListe) || lebend.length || persListe.length || 1),
     personen_liste: persListe,
     miete, nk,
@@ -45585,7 +45884,15 @@ async function logSyncKonflikt(eintrag){
     await idbPut('sync_log',{id:uid(), erstellt:nowIso(), geaendert:nowIso(), ...eintrag});
   }catch(e){ console.warn('Sync-Protokoll schreiben:', e); }
 }
+const SYNC_LOG_PERSONEN = ['mieter', 'interessenten', 'selbstauskuenfte'];
+async function syncLogPersonenEntfernen(istWeg){
+  try{
+    for(const e of await idbGetAll('sync_log')) if(e && SYNC_LOG_PERSONEN.includes(e.store) && istWeg(e.store, e.recId)) await idbDelete('sync_log', e.id);
+  }catch(err){ console.warn('Sync-Protokoll, gelöschte Personen:', err && err.message); }
+}
 async function pruneSyncLog(){
+  const tomb = ((await idbGet('settings', 'tombstones').catch(() => null)) || {}).value || {};
+  await syncLogPersonenEntfernen((st, id) => !!(tomb[st] && tomb[st][id]));
   try{
     const alle=(await idbGetAll('sync_log')).sort((a,b)=>(zeitWert(b.erstellt)-zeitWert(a.erstellt)));
     for(const e of alle.slice(300)) await idbDelete('sync_log',e.id).catch(err=>console.warn('Sync-Protokoll kürzen:', err));
@@ -45594,8 +45901,8 @@ async function pruneSyncLog(){
 function istPersonenObjekt(oid){
   return ['ruhrt41','mind23','mind25','kyff28','kyff30','kyff32'].includes(oid);
 }
-const FELD_STORES = new Set(['mieter','aufgaben','termine','maengel','reparaturen','versorger','versicherungen','interessenten','branchenbuch','rechnungen','objekt_stamm']);
-const FELD_META = new Set(['id','_geleert','_fz','_sz','updatedAt','geaendert','erstellt','_konflikte']);
+const FELD_STORES = new Set(['mieter','aufgaben','termine','maengel','reparaturen','versorger','versicherungen','interessenten','branchenbuch','rechnungen','objekt_stamm','wartung','lager','zaehler','stellplaetze']);
+const FELD_META = new Set(['id','_geleert','_fz','_sz','_lz','_lw','updatedAt','geaendert','erstellt','_konflikte']);
 const _FG_ORT = ['objektId','objektName','mieterId','mieterName','weNr'], _FG_ZUSTAENDIG = ['zugewiesen','zugewiesenName'],
   _FG_STATUS = ['status','erledigtAm','erledigtVon','erledigtVonId','erledigtZeit','erledigtNachMin','erledigtIso'];
 const FELD_GRUPPEN = {
@@ -45609,7 +45916,10 @@ const FELD_GRUPPEN = {
   versorger: [['kuendigungsfristWert','kuendigungsfristEinheit','kuendigungsfristMonate']],
   objekt_stamm: [['eigentuemerId','eigentuemerName','eigentuemerAnschrift'], ['ktoInhaber','ktoIban','ktoBic','ktoBank'], ['sepaGlaeubigerId','sepaGlaeubigerAnschrift']],
   rechnungen: [['bezahlt','bezahltAm','bezahltBuchungId','bezahltKonto','bezahltVia'], ['zuordnung','objektId','kostenartId','kostenartName','mieterId','mieterName','reparaturId','reparaturTitel'],
-               ['beleg','belegMime','belegName','belegOdId','belegOdName','belegOdMime']]
+               ['beleg','belegMime','belegName','belegOdId','belegOdName','belegOdMime']],
+  lager: [['bestand','mengenstufe','entnahmen'], ['objektId','standort','lagerort','lagerorte'], ['kategorie','unterkategorie'], ['inventurAm','inventurVon']],
+  zaehler: [['objektId','weNr']],
+  stellplaetze: [['status','sperrGrund','mieterId','mieterName','mietBeginn','miete','belegung','naechsteMiete','mieteOffen']]
 };
 const FELD_NAMEN = { miete:'Kaltmiete', nk:'Nebenkosten', gesamt:'Gesamtmiete', personen_liste:'Personen', telefon:'Telefon', email:'E-Mail', personen:'Personenzahl',
   mieter:'Name', einzugISO:'Einzug', auszugISO:'Auszug', kaution:'Kaution', iban:'IBAN', flaeche:'Wohnfläche', etage:'Etage', notiz:'Notiz', titel:'Titel', beschreibung:'Beschreibung',
@@ -45674,7 +45984,7 @@ function feldweiseZusammenfuehren(store, local, remote, merged, primary, grab){
       else merged[k] = andere[k];
     }
   }
-  if('miete' in merged) _mieteSummeAngleichen(merged, local, remote);
+  if(store === 'mieter' && 'miete' in merged) _mieteSummeAngleichen(merged, local, remote);
 }
 function feldZeitenVereinen(store, local, remote, merged){
   if(!FELD_STORES.has(store) || !(_fzGueltig(local) || _fzGueltig(remote))){ if(!FELD_STORES.has(store) || !merged._fz) return; delete merged._fz; return; }
@@ -45687,6 +45997,81 @@ function feldZeitenVereinen(store, local, remote, merged){
     if(t > zeitWert(z['*ab'])) z[k] = iso(t);
   }
   z['*s'] = merged.updatedAt; merged._fz = z;
+}
+const LISTEN_FELDER = { maengel:{ kommentare:true, fotos:false }, aufgaben:{ kommentare:true, fotos:false }, reparaturen:{ kommentare:true, fotos:false },
+  wartung:{ historie:true }, stellplaetze:{ historie:true } };
+function listenEintrag(x, feld){
+  if(istFotoRef(x)) return x.aus || 'od:' + x.odId;
+  if(typeof x === 'string') return spiegelPruefsumme(x);
+  if(feld !== 'historie' || !x) return spiegelPruefsumme(_feldText(x));
+  return spiegelPruefsumme(_feldText({ ...x, von:'', datum:String(x.datum || '').slice(0, 10) }));
+}
+function _listenStand(l, feld){ return spiegelPruefsumme(l.map(x => listenEintrag(x, feld)).join('|')); }
+const _alsListe = x => Array.isArray(x) ? x : [];
+const _listeWeg = z => !!z && z[0] !== '+', _listeZeit = z => zeitWert(String(z || '').replace('+', ''));
+function _listeNachZeit(l){ const zeit = x => zeitWert(x && (x.datum || x.erledigtAm)); return l.every(x => zeit(x) > 0) ? l.sort((x, y) => zeit(x) - zeit(y)) : l; }
+function listeDreiWege(roh, obj, alt, feld, nurErgaenzt){
+  const key = x => listenEintrag(x, feld), war = new Set(roh.map(key)), heute = new Set(alt.map(key));
+  const raus = obj.filter(x => !war.has(key(x)) || heute.has(key(x))), da = new Set(raus.map(key));
+  raus.push(...alt.filter(x => !war.has(key(x)) && !da.has(key(x))));
+  return nurErgaenzt ? _listeNachZeit(raus) : raus;
+}
+function listeVereint(store, feld, merged){
+  const art = (LISTEN_FELDER[store] || {})[feld];
+  return art === true || (art === false && !!merged._lz && merged._lz[feld] === _listenStand(_alsListe(merged[feld]), feld));
+}
+function listenZeitenFuehren(store, obj, alt){
+  const felder = LISTEN_FELDER[store];
+  if(!felder || !obj || !alt) return;
+  const lw = {}, lz = {};
+  for(const f in felder){
+    if(felder[f]) continue;
+    const neu = _alsListe(obj[f]), vor = _alsListe(alt[f]), weg = { ...((alt._lw || {})[f]) };
+    lz[f] = (alt._lz || {})[f];
+    if(_feldText(neu) !== _feldText(vor)){
+      const da = new Set(neu.map(x => listenEintrag(x, f))), zeit = stempelJetzt();
+      for(const x of vor){ const k = listenEintrag(x, f); if(!da.has(k)) weg[k] = zeit; }
+      for(const k of da) if(_listeWeg(weg[k])) weg[k] = '+' + zeit;
+      lz[f] = _listenStand(neu, f);
+    }
+    if(!lz[f]) delete lz[f];
+    if(Object.keys(weg).length) lw[f] = weg;
+  }
+  _listenMarken(obj, lw, lz);
+}
+function _listenMarken(obj, lw, lz){
+  if(Object.keys(lw).length) obj._lw = lw; else delete obj._lw;
+  if(Object.keys(lz).length) obj._lz = lz; else delete obj._lz;
+}
+function listenVereinen(store, local, remote, merged){
+  const felder = LISTEN_FELDER[store];
+  if(!felder) return;
+  const lw = {}, lz = {};
+  for(const f in felder){
+    const wegL = (local._lw || {})[f] || {}, wegR = (remote._lw || {})[f] || {}, weg = {};
+    for(const q of [wegL, wegR]) for(const k in q) if(!weg[k] || _listeZeit(q[k]) > _listeZeit(weg[k])) weg[k] = q[k];
+    let jetzt = _alsListe(merged[f]), vonLokal = _feldText(jetzt) === _feldText(_alsListe(local[f]));
+    if(!felder[f]){
+      const tL = feldZeit(local, f), tR = feldZeit(remote, f), neuer = tL > tR ? local : remote;
+      if(tL !== tR && neuer._lz && neuer._lz[f] === _listenStand(_alsListe(neuer[f]), f)){ jetzt = _alsListe(neuer[f]); vonLokal = neuer === local; }
+    }
+    const sieger = vonLokal ? local : remote, zweiter = vonLokal ? remote : local, andere = _alsListe(zweiter[f]);
+    const verfolgt = !!(sieger._lz && sieger._lz[f] === _listenStand(jetzt, f));
+    if(_feldText(jetzt) !== _feldText(andere) && (felder[f] || verfolgt)){
+      const key = x => listenEintrag(x, f), kJ = new Set(jetzt.map(key)), kA = new Set(andere.map(key)), da = new Set(), raus = [], hoch = new Map();
+      for(const x of [...andere, ...jetzt]) if(istFotoRef(x)) hoch.set(key(x), x);
+      const beide = andere.every(x => kJ.has(key(x))) ? jetzt : jetzt.every(x => kA.has(key(x))) ? andere : null;
+      for(const x of beide || [...andere, ...jetzt]){ const k = key(x); if(da.has(k) || (!felder[f] && _listeWeg(weg[k]))) continue; da.add(k); raus.push(hoch.get(k) || x); }
+      merged[f] = felder[f] && !beide ? _listeNachZeit(raus) : raus;
+      if(!felder[f]) lz[f] = _listenStand(raus, f);
+    } else {
+      const stand = !felder[f] && ((sieger._lz || {})[f] || (zweiter._lz || {})[f]);
+      if(stand) lz[f] = stand;
+      for(const x of felder[f] ? [] : jetzt){ const k = listenEintrag(x, f); if(_listeWeg(weg[k])) weg[k] = '+' + (recStamp(sieger) || stempelJetzt()); }
+    }
+    if(!felder[f] && Object.keys(weg).length) lw[f] = weg;
+  }
+  _listenMarken(merged, lw, lz);
 }
 const _maskenStand = new Map();
 function _maskenForm(store, rec){
@@ -45708,8 +46093,9 @@ const MASKE_FRISCH = { versorger:['preisverlauf'] };
 function maskeAngleichen(store, obj, alt){
   const stand = _maskenStand.get(store + '|' + (obj && obj.id));
   if(!stand || !alt) return null;
-  const { roh, form } = stand, konflikt = [], objVorher = { ...obj };
-  const felder = [...new Set([...Object.keys(roh), ...Object.keys(alt)])].filter(k => !FELD_META.has(k) && k !== 'bearbeitetAm' && k !== 'bearbeitetVon' && !(MASKE_FRISCH[store] || []).includes(k));
+  const { roh, form } = stand, konflikt = [], objVorher = { ...obj }, listen = LISTEN_FELDER[store] || {};
+  for(const f in listen) if(_feldText(alt[f]) !== _feldText(roh[f])) obj[f] = listeDreiWege(_alsListe(roh[f]), _alsListe(obj[f]), _alsListe(alt[f]), f, listen[f]);
+  const felder = [...new Set([...Object.keys(roh), ...Object.keys(alt)])].filter(k => !FELD_META.has(k) && k !== 'bearbeitetAm' && k !== 'bearbeitetVon' && !(MASKE_FRISCH[store] || []).includes(k) && !(k in listen));
   for(const einheit of feldEinheiten(store, felder)){
     if(einheit.every(k => feldGleich(alt[k], roh[k]))) continue;
     if(einheit.every(k => feldGleich(obj[k], form[k]) || feldGleich(obj[k], roh[k]) || feldGleich(obj[k], alt[k]))){
@@ -46131,7 +46517,7 @@ function mergeRecord(local, remote, store){
       }
     }
   }
-  const _META = new Set(['id','_geleert','_fz','_sz','updatedAt','geaendert','erstellt','_konflikte']);
+  const _META = new Set(['id','_geleert','_fz','_sz','_lz','_lw','updatedAt','geaendert','erstellt','_konflikte']);
   for(const k in grab){
     if(_META.has(k) || _istLeer(merged[k])) continue;
     const quelleStamp = (k in primary) ? (primary===local ? ls : rs)
@@ -46144,6 +46530,7 @@ function mergeRecord(local, remote, store){
   if(neuerStamp){ if(merged.updatedAt!==undefined||rs||ls) merged.updatedAt=neuerStamp; }
   feldZeitenVereinen(store, local, remote, merged);
   sammelMischen(store, local, remote, merged, primary);
+  listenVereinen(store, local, remote, merged);
   return {merged, changed:true};
 }
 function mergeTombstones(a, b){
@@ -46158,7 +46545,7 @@ function mergeTombstones(a, b){
   return out;
 }
 function erfasseLeerungen(altSnapshot, obj){
-  const IGNORE = new Set(['_geleert','_fz','_sz','updatedAt','geaendert','erstellt','_konflikte','id']);
+  const IGNORE = new Set(['_geleert','_fz','_sz','_lz','_lw','updatedAt','geaendert','erstellt','_konflikte','id']);
   const stamp = stempelJetzt();
   const grab = (obj._geleert && typeof obj._geleert==='object') ? {...obj._geleert} : {};
   if(altSnapshot && typeof altSnapshot==='object'){
@@ -46280,7 +46667,7 @@ async function importBackupAusfuehren(modus){
           liste.push([item, {keepStamp:true}]);
         } else if(modus==='wiederherstellen'){
           const rec={...item};
-          if(s!=='settings'){ rec.updatedAt=NOW; }
+          if(s!=='settings'){ rec.updatedAt=NOW; delete rec._lz; }
           liste.push([rec, {keepStamp:true}]);
         } else {
           if(geloescht.hat(s, item.id)) continue;
@@ -46383,6 +46770,7 @@ async function hmBackupErzeugen(){
     if (st === 'protokolle') protOk = new Set(rows.map(p => p.id));
     if (st === 'fotos' && protOk) rows = rows.filter(f => !f.protId || !alleProt.has(f.protId) || protOk.has(f.protId));
     if (st === 'mieter') rows = rows.map(mieterFuerHM);
+    if (st === 'objekt_stamm') rows = rows.map(stammFuerHM);
     if (st === 'users')  rows = rows.filter(userFuerHM);
     b[st] = rows;
   }
@@ -46396,6 +46784,19 @@ async function hmBackupErzeugen(){
   } catch(e){ b.tombstones = {}; }
   return b;
 }
+const HM_ABGABE_TAGE = 90;
+function abgabeMerken(store, obj, alt){
+  if((store !== 'aufgaben' && store !== 'termine') || !obj || !alt) return;
+  if(store === 'termine' && alt.objektId && alt.objektId !== obj.objektId){ obj.abgegebenHaus = alt.objektId; obj.abgegebenAm = stempelJetzt(); }
+  const vorher = alt.zugewiesen || alt.zugewiesenName || '', jetzt = obj.zugewiesen || obj.zugewiesenName || '';
+  if(vorher && vorher !== jetzt){ obj.abgegebenVon = vorher; obj.abgegebenAm = stempelJetzt(); }
+}
+const HM_OHNE_STAMM = ['ktoInhaber','ktoIban','ktoBic','ktoBank','ktoZweck','sepaGlaeubigerId','sepaGlaeubigerAnschrift'];
+function stammFuerHM(s){
+  if(!s || !HM_OHNE_STAMM.some(k => k in s)) return s;
+  const o = { ...s }; for(const k of HM_OHNE_STAMM) delete o[k];
+  return o;
+}
 const HM_DATEI_OBJEKT = ['mieter','aufgaben','maengel','reparaturen','protokolle','termine','wartung','zaehler',
   'zaehlerstaende','ventile','ventilpruefung','objekt_stamm','einkaufsliste'];
 function hmDateiRegel(hmUser){
@@ -46404,6 +46805,7 @@ function hmDateiRegel(hmUser){
   const gruppen = new Set(hmUser.flatMap(u => Array.isArray(u.objekte) ? u.objekte : []));
   const fuerHm = r => !!(r && ((r.zugewiesen && (ids.has(r.zugewiesen) || namen.has(r.zugewiesen)))
     || (r.erstellerId && ids.has(r.erstellerId)) || (r.ersteller && namen.has(r.ersteller))));
+  const abgegeben = r => !!(((r.abgegebenVon && (ids.has(r.abgegebenVon) || namen.has(r.abgegebenVon))) || (r.abgegebenHaus && objOk.has(r.abgegebenHaus))) && zeitWert(r.abgegebenAm) > Date.now() - HM_ABGABE_TAGE * 86400000);
   return {
     aktiv: hmUser.length > 0,
     behalten(st, r){
@@ -46412,6 +46814,13 @@ function hmDateiRegel(hmUser){
         if (r.gruppe) return gruppen.has(r.gruppe);
         return !r.objektId || istAllgemein(r.objektId) || !getObj(r.objektId) || objOk.has(r.objektId);
       }
+      if (st === 'aufgaben') return !!r.istIntervall || fuerHm(r) || abgegeben(r);
+      if (st === 'termine'){
+        const ohne = !r.objektId || istAllgemein(r.objektId);
+        if (r.typ === 'urlaub' && ohne) return ids.has(r.userId);
+        return (!ohne && objOk.has(r.objektId)) || fuerHm(r) || abgegeben(r);
+      }
+      if (st === 'branchenbuch') return bbSichtbarFuerHM(r.kategorie) || fuerHm(r);
       if (st === 'bargeld') return gruppen.has(r.kasse);
       if (st === 'benachrichtigungen') return ids.has(r.vonId);
       if (HM_PERSON_STORES.includes(st)) return !r.userId || ids.has(r.userId);
@@ -46430,13 +46839,16 @@ async function hmAltbestandBereinigen(backup){
     const regel = hmDateiRegel(backup.users.filter(u => u && u.role === 'hm' && u.aktiv !== false));
     if (!regel.aktiv) return 0;
     let n = 0; const protWeg = new Set();
-    for (const st of HM_DATEI_OBJEKT.concat(HM_PERSON_STORES, ['od_dateien', 'bargeld'])){
+    for (const st of HM_DATEI_OBJEKT.concat(HM_PERSON_STORES, ['od_dateien', 'bargeld', 'branchenbuch'])){
       const imFile = new Set((backup[st] || []).map(r => r && r.id));
       for (const r of await idbGetAll(st).catch(()=>[])){
         if (!r || imFile.has(r.id) || regel.behalten(st, r)) continue;
         await idbDelete(st, r.id).catch(()=>{}); n++;
         if (st === 'protokolle') protWeg.add(r.id);
       }
+    }
+    for (const s of await idbGetAll('objekt_stamm').catch(()=>[])){
+      const o = stammFuerHM(s); if (o !== s){ await idbPut('objekt_stamm', o, {keepStamp:true}); n++; }
     }
     if (protWeg.size){
       const fotosImFile = new Set((backup.fotos || []).map(f => f && f.id));
@@ -46567,7 +46979,7 @@ async function syncFeldKonflikt(store, local, remote, merged, seit, von){
   const alle = [...new Set([...Object.keys(local), ...Object.keys(remote)])].filter(k => !FELD_META.has(k) && k !== 'bearbeitetAm' && k !== 'bearbeitetVon');
   const felder = [], lokalGilt = [];
   for (const e of feldEinheiten(store, alle)){
-    if (e.every(k => feldGleich(local[k], remote[k]))) continue;
+    if (e.every(k => feldGleich(local[k], remote[k]) || listeVereint(store, k, merged))) continue;
     const tL = Math.max(...e.map(k => feldZeit(local, k))), tR = Math.max(...e.map(k => feldZeit(remote, k)));
     if (!(tL > s) || !(tR > s)) continue;
     for (const k of e) if (!feldGleich(local[k], remote[k])) felder.push(k);
@@ -46589,8 +47001,8 @@ async function syncKonfliktPruefen(store, local, remote, merged, seit, von){
     if (recStamp(local) === recStamp(remote)) return;
     const remoteGewinnt = recStamp(remote) >= recStamp(local);
     const verlierer = remoteGewinnt ? local : remote;
-    const felder = Object.keys(verlierer).filter(k => !['id','updatedAt','geaendert','erstellt','_geleert','_fz','_sz'].includes(k)
-      && !_istLeer(verlierer[k]) && JSON.stringify(verlierer[k]) !== JSON.stringify(merged[k]));
+    const felder = Object.keys(verlierer).filter(k => !['id','updatedAt','geaendert','erstellt','_geleert','_fz','_sz','_lz','_lw'].includes(k)
+      && !_istLeer(verlierer[k]) && JSON.stringify(verlierer[k]) !== JSON.stringify(merged[k]) && !listeVereint(store, k, merged));
     if (!felder.length) return;
     await logSyncKonflikt({ echt:true, store, recId: remote.id, name: remote.titel || remote.bezeichnung || remote.name || remote.id,
       aktion: remoteGewinnt ? 'übernommen von remote' : 'lokal behalten (remote älter)', felder,
@@ -52091,6 +52503,7 @@ async function regel2Speichern(){
   await zaRenderVerlauf();
 }
 async function regel2Loeschen(id){
+  if(!(await _loeschRecht('buch_regeln', id))) return;
   const r = await idbGet('buch_regeln', id).catch(() => null);
   if(!r) return;
   if(!confirm('Regel „' + (r.name || '') + '“ löschen? Bereits zugeordnete Buchungen bleiben, wie sie sind.')) return;
@@ -56437,6 +56850,7 @@ async function rechnImportDateien(files){
   if(curPage === 'rechnungen') renderRechnungen();
 }
 async function rechnungLoeschen(id){
+  if(!(await _loeschRecht('rechnungen', id))) return;
   if(!confirm('Diese Rechnung wirklich löschen?')) return;
   await deleteMitTombstone('rechnungen', id);
   closeModal();
@@ -56453,7 +56867,7 @@ async function modalPacklistenTermine(){
   const myObj = await getMyObjekte();
   const heute = today();
   const kommendeTermine = (await idbGetAll('termine'))
-    .filter(t => t.datum && t.datum >= heute && t.status!=='abgesagt' && (!t.objektId || myObj.some(o=>o.id===t.objektId)))
+    .filter(t => t.datum && t.datum >= heute && t.status!=='abgesagt' && terminSichtbarFuerUser(t, myObj.map(o=>o.id)))
     .sort((a,b)=> a.datum.localeCompare(b.datum) || (a.uhrzeit||'').localeCompare(b.uhrzeit||''));
   const mitPackliste = [];
   for (const t of kommendeTermine) {
@@ -57934,6 +58348,7 @@ async function krVersendetSetzen(id, ja){
   modalKrAbrechnung(r.mieterId, r.mangelId, r.id);
 }
 async function krLoeschen(id){
+  if(!(await _loeschRecht('kr_abrechnungen', id))) return;
   if(!confirm('Diesen Vorgang endgültig löschen?')) return;
   const r = await idbGet('kr_abrechnungen', id).catch(()=>null);
   try{ await deleteMitTombstone('kr_abrechnungen', id); }
@@ -58242,6 +58657,7 @@ async function editMangel(id, store) {
       <button class="btn btn-full" data-action-click="closeModal">Abbrechen</button>`
   }));
   window._emFotos = (m.fotos||[]).slice();
+  window._emStart = { id, status:m.status }; maskeMerken(store, m);
   window._emAltPos = altPos;
   a546EmObjWechsel(m.mieterId||'');
   renderEmFotoGrid();
@@ -58317,7 +58733,9 @@ async function saveEditMangel(id, store) {
   const neuDatum = document.getElementById('em_datum')?.value;
   if (neuDatum !== undefined) m.datum = neuDatum || m.datum || '';
   const warErl = m.status==='behoben' || m.status==='erledigt';
-  const neuSt = document.getElementById('em_status')?.value || m.status;
+  const start = window._emStart && window._emStart.id === id ? window._emStart : null;
+  let neuSt = document.getElementById('em_status')?.value || m.status;
+  if(start && neuSt === start.status) neuSt = m.status;
   const istErl = neuSt==='behoben' || neuSt==='erledigt';
   if (neuSt !== m.status) {
     m.status = neuSt;
@@ -58348,8 +58766,8 @@ async function saveEditMangel(id, store) {
     m.fotos = ausgelagert;
   }
   m.bearbeitetAm = now(); m.bearbeitetVon = CU?.name||'';
-  await idbPut(store, m);
-  window._emFotos=null; window._emAltPos=0;
+  await idbPut(store, m, { maske:true });
+  window._emFotos=null; window._emAltPos=0; window._emStart=null;
   bcSend('mangel_changed',{id});
   closeModal(); toast('Gespeichert ✓');
   clearTimeout(window._syncTimer); window._syncTimer=setTimeout(()=>syncToOneDrive(),3000);
@@ -58440,7 +58858,7 @@ async function fotoAuslagern(quelle, ziel){
     const thumb = quelleFuerThumb ? await fotoThumb(quelleFuerThumb).catch(()=> '') : '';
     const rec = await odDateiHochladen(ziel.gruppe, ziel.knoten, ziel.kategorie||'Sonstiges', file, ziel.gebaeude||'');
     if(!rec || !rec.id) return null;
-    return { ref:true, odId:rec.id, name:rec.name, mime:rec.mime||file.type||'image/jpeg', thumb: thumb||undefined };
+    return { ref:true, odId:rec.id, name:rec.name, mime:rec.mime||file.type||'image/jpeg', thumb: thumb||undefined, aus: istData ? spiegelPruefsumme(quelle) : undefined };
   }catch(e){ console.warn('fotoAuslagern:', e); return null; }
 }
 async function fotoQuelle(x){

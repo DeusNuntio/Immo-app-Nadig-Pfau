@@ -75,6 +75,35 @@ Bereichen zum Aufklappen, die Hausseite mit den Mietern zuerst, Finanzen mit dre
 Zeile), Rechnungen nach Überfällig, Offen und Bezahlt. Was aufgeklappt ist, merkt sich die App bis zum Schließen (`_aufGrStand`).
 Für Hausmeister ist der Aufbau unverändert.
 
+Selbstauskünfte, Vormerkungen der Website und übernommene Interessenten stehen seit A628 im Posteingang unter „Bewerber“, je Person
+eine Zeile. Angehakte Bewerber vergleicht die App nebeneinander mit allen Angaben der Selbstauskunft, auch über mehrere Wohnungen; die
+Mietbelastung rechnet sie mit der Miete der jeweiligen Wohnung. Angaben zur Person (Staatsangehörigkeit, Familienstand, Geburtsdaten)
+erscheinen erst auf Knopfdruck und nie im Ausdruck. Auswahl und Vergleich werden nicht gespeichert.
+
+Eine Selbstauskunft kann mehrere Personen enthalten (`personen`; ältere: `person1`, `person2`). Seit A629 zeigt und rechnet die App alle:
+Netto Haushalt ist die Summe aller Personen. Nennt die Auskunft weniger Personen als Erwachsene, markiert der Vergleich das.
+
+Wer einen Bewerber löscht, löscht seit A630 auch dessen Selbstauskunft, auf den Geräten und am Server; ohne Netz wird das Löschen am Server
+nachgeholt (`sa_serverweg_…`). Wurde er Mieter, bleibt sie bei der Mieterakte und geht erst mit ihr. „Archiv und Löschfristen“ nennt
+zusätzlich Bewerbungen ohne Entscheidung und Selbstauskünfte ohne Bewerber. Gelöscht wird weiterhin nichts von selbst.
+
+Fehlt bei einer Person die Anrede, nimmt die App seit A631 den Vornamen zu Hilfe und schreibt sonst neutral („Guten Tag Vorname Nachname“ oder
+„Sehr geehrte Damen und Herren“) statt „Herr“. Ein Knopf ohne angeschlossene Funktion meldet sich und steht im Fehlerprotokoll.
+
+Entfernte Angaben (verworfene Mieterhöhung, wiederhergestelltes Protokoll, reaktivierter Mieter) bleiben seit A632 nach dem Abgleich entfernt
+(Vermerk `_geleert`). Das wirkt auch, wenn das zweite Gerät noch eine ältere Fassung hat.
+
+Dasselbe gilt seit A634 für jedes geleerte Feld (Notiz, Frist, Rufnummer, Mieter eines freigegebenen Stellplatzes), außer bei Einstellungen.
+Stellplätze, deren Freigabe der Abgleich halb zurückgenommen hatte, bereinigt die App beim Öffnen.
+
+Schreiben zwei Geräte gleichzeitig Kommentare oder Fotos an denselben Mangel, dasselbe To Do oder dieselbe Reparatur, bleiben seit A633 beide
+erhalten, ebenso die Verläufe von Stellplatz und Wartung (`LISTEN_FELDER`, Vermerke `_lz` und `_lw`). Das gilt erst, wenn beide Geräte A633 oder
+neuer haben. Nicht zusammengeführt werden Personenliste und Mietverlauf eines Mieters, Rechnungspositionen und Lagerbestand: Dort gilt die
+spätere Änderung, und die Startseite meldet die Überschneidung.
+
+Wartung, Lager, Zähler und Stellplätze gleicht die App seit A635 je Feld ab (`FELD_STORES`). Vergabe, Freigabe und Miete eines Stellplatzes
+gelten dabei immer zusammen, ebenso Bestand und Entnahmeliste. Voller Schutz erst, wenn alle Geräte A635 oder neuer haben.
+
 Versorgerverträge für Strom, Gas, Wärme und Internet ohne Laufzeit oder Kündigungsfrist meldet seit A618 die Startseite, ebenso beendete
 Verträge ohne Folgevertrag, auslaufende Preisgarantien und angekündigte Preiserhöhungen. Ausgeblendete Hinweise (`hinweisAus`) kommen
 nach einem Jahr wieder.
@@ -93,6 +122,12 @@ unverändert weiter.
 der Dialog nennt vorher Anzahl und Bereiche.
 
 ## Datenschutz
+
+Die Datei für Hausmeister enthält seit A636 nur noch To Dos, die sie angelegt haben, die ihnen zugewiesen sind oder die regelmäßig anfallen,
+keine Bankverbindung und SEPA-Angaben der Häuser und keine Kontakte zu Bank, Versicherung und Behörde. Termine
+ohne Haus sieht und erhält er seit A637 nur, wenn er sie angelegt hat oder sie ihm zugewiesen sind. Auf ihrem Gerät wird der Altbestand
+beim nächsten Abgleich entfernt, sobald es A636 hat. Wird ein Mieter oder Bewerber endgültig gelöscht, verschwinden seine Stände auch aus
+dem Sync-Protokoll; die letzten Mieter-Sicherungen auf dem Gerät und die Wochensicherungen in OneDrive laufen wie bisher von selbst aus.
 
 Diese Dateien sind öffentlich abrufbar. In den Quelltext und in diese Datei gehören keine
 personenbezogenen Daten von Mietern oder Dritten und keine Zugangsdaten. Schlüssel werden
