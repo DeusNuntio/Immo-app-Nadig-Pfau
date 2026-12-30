@@ -332,7 +332,7 @@ const STORES_ALLE  = Object.keys(STORE_DEFS);
 const STORES_SYNC  = STORES_ALLE.filter(s => STORE_DEFS[s].sync);
 const STORES_MERGE = STORES_SYNC.filter(s => STORE_DEFS[s].merge);
 const DB_NAME='immo_v2', DB_VER=42;
-const APP_VERSION = '2026-12-29-A644';
+const APP_VERSION = '2026-12-30-A645';
 document.addEventListener('wheel', function(e){
   var a=document.activeElement;
   if(a && a.tagName==='INPUT' && a.type==='number' && a===e.target) a.blur();
@@ -21897,7 +21897,7 @@ async function eingangAbholen(key){
   const erg = { auf:0, ter:0, auftr:0, mng:0, lag:0, vers:0, dok:0, rech:0, post:0, kaut:0 };
   const hinweise = [];
   try{
-    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1&onedrive=1&bargeld=1&zaehler=1&brief=1&beilage=1&alltag=1', { headers:{ 'x-functions-key':key } });
+    const r = await fetchMitTimeout(BACKEND_AZURE + '/api/eingang?arten=alle&mangel=1&aendern=1&lager=1&versorger=1&dateien=1&rechnung=1&bezahlt=1&papier=1&posten=1&kaution=1&onedrive=1&bargeld=1&zaehler=1&brief=1&beilage=1&alltag=1&vorschlag=1', { headers:{ 'x-functions-key':key } });
     if(!r || !r.ok) return erg;
     const liste = await r.json().catch(() => []);
     if(!Array.isArray(liste) || !liste.length) return erg;
@@ -21966,6 +21966,15 @@ async function eingangAbholen(key){
         let a;
         try{ a = e.art === 'pe_wichtig' ? await eingangPeWichtig(e) : await eingangTlRegel(e); }
         catch(err){ console.warn('Claude-' + e.art + ':', err && err.message); continue; }
+        erledigt.push(e.id); ergebnisse[e.id] = a.text;
+        if(a.ok) erg.auftr++; else hinweise.push('Claude-Auftrag ' + a.text);
+        continue;
+      }
+      if(e && e.art === 'vorschlag'){
+        let a;
+        try{ a = await eingangVorschlag(e, absender); }
+        catch(err){ console.warn('Claude-Vorschlag:', err && err.message); continue; }
+        if(a.warten) continue;
         erledigt.push(e.id); ergebnisse[e.id] = a.text;
         if(a.ok) erg.auftr++; else hinweise.push('Claude-Auftrag ' + a.text);
         continue;
@@ -22207,7 +22216,138 @@ function spiegelPruefsumme(s){
   for(let i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
   return h.toString(36) + ':' + s.length;
 }
-async function spiegelBauen(modus){
+const PZ_MONATE_ZURUECK = 24, PZ_MONATE_VOR = 6, SPIEGEL_MAX_ZEICHEN = 3.6e6;
+const VORSCHLAG_SONDER = { zusatzkontakt:'Pflege-/Zusatzkontakt', person_neu:'Neue Person', person_weg:'Person entfernt' };
+let _mietenAuszugLetzt = null;
+const MIETEN_AUSZUG_MAX_MS = 3600000;
+function personenzahlVerlauf(mieterWe, heute){
+  const L = mieterWe.filter(m => m && m.mieter && !m.geloescht && !m._deleted && !m._tgMieter && !mieterIstPlatzhalter(m)
+    && !((m._vormieter || m.leerstand) && !mieterAuszugISO(m)) && !(m._zukuenftig && !mieterEinzugISO(m)));
+  const j = Number(heute.slice(0, 4)), mo = Number(heute.slice(5, 7)) - 1, out = [];
+  for(let i = -PZ_MONATE_ZURUECK; i <= PZ_MONATE_VOR; i++){
+    const tag = ymd(new Date(j, mo + i, 1, 12)), n = L.reduce((s, m) => s + personenMonate(m, tag, tag), 0), letzter = out[out.length - 1];
+    if(letzter ? letzter.n !== n : n > 0) out.push({ ab:tag.slice(0, 7), n });
+  }
+  return out;
+}
+async function fristenSpiegel(privat, name){
+  const [mf, nf] = await Promise.all([mietFristen(), nkaFristen()]);
+  return mf.filter(f => !f.erledigt && !privat.has(f.objektId)).map(f => ({ art:'mietrecht', frist:f.frist, titel:MF_TITEL[f.art], objekt:name(f.objektId), we:String(f.weNr || ''), hinweis:mietFristKurz(f) }))
+    .concat(nf.filter(f => nkaFristOffen(f) && !f.haeuser.every(id => privat.has(id))).map(f => {
+      const haeuser = f.haeuser.filter(id => !privat.has(id)).map(name).join(', ');
+      return { art:'nk', frist:f.frist, titel:'Nebenkostenabrechnung ' + datumDe(f.von) + ' bis ' + datumDe(f.bis) + ' zustellen', objekt:f.name === haeuser ? f.name : f.name + ' (' + haeuser + ')', we:'', hinweis:nkaFristStand(f) }; }));
+}
+function vorschlagFeldName(e){
+  if(e.feld === 'person') return VORSCHLAG_PERSON[e.unter] || 'Angabe zur Person';
+  return (VORSCHLAG_FELDER.find(f => f.feld === e.feld) || {}).label || VORSCHLAG_SONDER[e.feld] || 'Andere Angabe';
+}
+function vorschlagPruefsumme(z){ return spiegelPruefsumme(vorschlagStandSchluessel(z)); }
+async function vorschlaegeSpiegel(privat, name, kurz, mitNamen){
+  const out = [];
+  for(const n of (await benachrichtigungenOffen()).filter(x => istVorschlag(x) && !x._deleted)){
+    const m = n.mieterId ? await idbGet('mieter', n.mieterId).catch(() => null) : null, obj = (m && m.objektId) || n.objektId;
+    if(obj && privat.has(obj)) continue;
+    const z = m ? vorschlagZeilen(n, m) : [];
+    const o = { id:n.id, objekt:obj ? name(obj) : '', we:String((m && m.weNr) || n.weNr || ''), von:kurz(n.von, 80), am:n.erstellt ? new Date(zeitWert(n.erstellt)).toISOString() : '', stand:m ? vorschlagPruefsumme(z) : '',
+      angaben:z.slice(0, 40).map(x => Object.assign({ nr:x.i + 1, feld:vorschlagFeldName(x.e), geht:!x.gleich && !x.grund, vorwahl:x.vorwahl }, mitNamen ? {
+        person:kurz(x.e.person, 80), heute:kurz(x.heute, 200), neu:kurz(x.e.neu, 200), hinweis:x.gleich ? 'steht schon so in der Akte' : kurz(x.grund, 200) || (x.seitdem ? 'die Akte wurde seit dem Vorschlag geändert' : x.e.feld === 'person_weg' ? 'besser „Dabei bis“ eintragen, sonst fehlt die Person rückwirkend in der Nebenkostenabrechnung' : '') } : {})) };
+    if(mitNamen) o.bemerkung = kurz(n.bemerkung, 500);
+    out.push(o);
+  }
+  return out.slice(0, 60);
+}
+async function mietenClaudeAn(){ return (((await idbGet('settings', 'mieten_claude').catch(() => null)) || {}).value) === 'an'; }
+async function mietenSpiegel(privat, name){
+  const d = await offeneMietenDaten(), iso = v => /^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : '', cent = n => Math.round((Number(n) || 0) * 100) / 100;
+  return { konten:d.konten.map(k => ({ konto:(EXCEL_PROFILE.find(p => p.k === k.k) || {}).label || k.k, bis:iso(k.stand), ohneAnzahl:k.ohne.anzahl, ohneSumme:cent(k.ohne.summe),
+      ungeprueft:(d.luecken.find(l => l.k === k.k) || { monate:[] }).monate })),
+    zeilen:d.zeilen.filter(z => !privat.has(z.objektId)).map(z => ({ objekt:name(z.objektId), we:String(z.weNr || ''), konto:(EXCEL_PROFILE.find(p => p.k === z.k) || {}).label || z.k, betrag:cent(z.betrag), soll:cent(z.soll),
+      stellplatz:!!z.tg, ausgezogen:!!z.ehem, monate:z.posten.filter(p => p.diff <= -0.5).map(p => ({ monat:p.monat, fehlt:cent(-p.diff) })),
+      mahnung:z.mahnung ? { stufe:_opStufeLabel(z.mahnung.stufe), am:zeitWert(z.mahnung.datum) ? ymd(new Date(zeitWert(z.mahnung.datum))) : '' } : null })) };
+}
+async function mietenAuszug(privat, name, mieter, kurzAbgleich){
+  if(kurzAbgleich && _mietenAuszugLetzt) return _mietenAuszugLetzt.z;
+  const [listen, einst] = await Promise.all([idbGetAll('excel_cache'), idbGetAll('settings')]);
+  const marke = JSON.stringify([today(), listen.map(c => [c.id, c.gelesenAm, c.geaendert, c.saldo, c.bis, c.fehler, (c.zeilen || []).length]),
+    einst.filter(x => x && /zuordnung/.test(String(x.id))).map(x => [x.id, x.value]),
+    mieter.map(m => [m.id, m.objektId, m.weNr, m.geaendert, m.miete, m.nk, m.gesamt, m.einzugISO, m.auszugISO, m.auszug, m._vormieter, m.geloescht, (m.mahnungen || []).length])]);
+  if(!_mietenAuszugLetzt || _mietenAuszugLetzt.marke !== marke || Date.now() - _mietenAuszugLetzt.zeit > MIETEN_AUSZUG_MAX_MS) _mietenAuszugLetzt = { marke, zeit:Date.now(), z:await mietenSpiegel(privat, name) };
+  return _mietenAuszugLetzt.z;
+}
+function mieternamenVerdecken(mieter){
+  const paare = new Set(), teile = new Set();
+  for(const m of mieter) for(const n of [m && m.mieter, ...((m && m.personen_liste) || []).map(p => p && p.name)]){
+    const t = String(n || '').split(/[\s,]+/).filter(x => x.length > 1).map(x => { teile.add(x.toLowerCase()); return x; }).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if(t.length >= 2){ paare.add(t.join('[\\s,]+')); paare.add(t.slice(1).concat(t[0]).join('[\\s,]+')); }
+  }
+  const bekannt = paare.size ? new RegExp('(?<![\\p{L}])(?:' + [...paare].join('|') + ')(?![\\p{L}])', 'giu') : null;
+  return s => { s = String(s || ''); if(bekannt && s.toLowerCase().split(/[\s,;:()\/]+/).some(x => teile.has(x))) s = s.replace(bekannt, '…');
+    return s.replace(/(?<![\p{L}])(Herrn?|Frau|Familie|Fam\.?|Eheleute|Mieter(?:in)?:?)\s+(?:(?:Dr|Prof)\.\s+)*\p{Lu}[\p{L}-]+(?:\s+\p{Lu}[\p{L}-]+)?/gu, '$1 …'); };
+}
+function rechnungenAlleSpiegel(alle, mieter, modus, privat, name, kurz){
+  const ohneNamen = mieternamenVerdecken(mieter), tag = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : '';
+  return { liste:(alle || []).filter(r => r && r.id && !r._deleted && !r._papierkorb && !(r.objektId && privat.has(r.objektId))).map(r => {
+    const z = RECHN_ZUORDNUNG.find(x => x.id === r.zuordnung), o = { id:r.id, lieferant:kurz(r.lieferant, 120), nr:kurz(r.rechnungsnr, 60), beleg:kurz(r.belegNr || r.belegNrHand, 40), datum:tag(r.datum),
+      objekt:r.objektId ? name(r.objektId) : '', art:z ? z.name : '', kostenart:r.zuordnung === 'nk' ? kurz(r.kostenartName, 80) : '', bezahlt:!!r.bezahlt, bezahltAm:tag(r.bezahltAm), konto:kurz(r.zahlkonto, 40) };
+    if(modus === 'mit') o.betrag = spiegelZahl(r.betrag);
+    const pos = (Array.isArray(r.positionen) ? r.positionen : []).filter(p => p && (p.klartext || p.bezeichnung)).slice(0, 30).map(p => {
+      const q = { t:kurz(ohneNamen([p.klartext, p.bezeichnung].filter((x, i, l) => x && l.indexOf(x) === i).join(' – ')), 160) }; if(p.artikelnr) q.nr = kurz(p.artikelnr, 40); if(p.umlagefaehig === true) q.umlage = true;
+      if(modus === 'mit' && spiegelZahl(p.gesamtpreis) != null) q.p = spiegelZahl(p.gesamtpreis);
+      return q; });
+    if(pos.length) o.pos = pos;
+    return o; }).sort((a, b) => b.datum.localeCompare(a.datum) || String(a.id).localeCompare(String(b.id))).slice(0, 3000) };
+}
+async function einblickSpiegel(modus, privat, name, kurz, mitNamen, mieter, rechnungen, kurzAbgleich){
+  const o = {}, teil = async (feld, f) => { try{ const w = await f(); if(w !== undefined) o[feld] = w; }catch(e){ console.warn('Spiegel ' + feld + ':', e && e.message); } };
+  const an = modus === 'mit' && await mietenClaudeAn();
+  o.mietenFreigabe = an ? 'an' : 'aus';
+  if(!an) _mietenAuszugLetzt = null;
+  await teil('fristen', () => fristenSpiegel(privat, name));
+  await teil('vorschlaege', () => vorschlaegeSpiegel(privat, name, kurz, mitNamen));
+  if(an) await teil('mieten', async () => { const z = await mietenAuszug(privat, name, mieter, kurzAbgleich); return z.konten.length ? z : undefined; });
+  await teil('rechnungenAlle', () => rechnungenAlleSpiegel(rechnungen, mieter, modus, privat, name, kurz));
+  return o;
+}
+async function mietenConfigHTML(modus){
+  const an = await mietenClaudeAn();
+  return `<div class="f"><label for="mietenClaudeSel">Offene Mieten für Claude</label>
+      <select id="mietenClaudeSel" data-action-change="mietenClaudeSetzen"><option value="aus" ${an ? '' : 'selected'}>Aus</option>
+        <option value="an" ${an ? 'selected' : ''}>An – Rückstand je Wohnung, ohne Namen</option></select></div>
+    <div style="font-size:11px;color:var(--ink-40);margin:-4px 0 10px;line-height:1.5">Damit Claude Rückstände nennen kann (offene_mieten_anzeigen): Objekt, WE, Betrag, offene Monate, letzte Mahnung.${an && modus !== 'mit' ? '<br>Wirkt erst, wenn der Lesezugriff „mit Beträgen“ steht.' : ''}</div>`;
+}
+async function mietenClaudeSetzen(){
+  if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
+  const sel = (this && this.tagName === 'SELECT') ? this : document.getElementById('mietenClaudeSel');
+  const neu = sel && sel.value === 'an' ? 'an' : 'aus', alt = (await mietenClaudeAn()) ? 'an' : 'aus';
+  if(neu === alt) return;
+  if(neu === 'an' && !confirm('Claude erhält je Wohnung den Mietrückstand mit Betrag, offenen Monaten und letzter Mahnung. Namen werden nicht übertragen, '
+      + 'über Objekt und WE sind die Angaben aber einzelnen Mietern zuordenbar. Für ein privates Claude-Konto (Pro/Max) besteht nach bisherigem Stand '
+      + 'kein Auftragsverarbeitungsvertrag; das Verzeichnis der Verarbeitungstätigkeiten sollte ergänzt werden. Trotzdem freigeben?')){
+    if(sel) sel.value = alt;
+    return;
+  }
+  await idbPut('settings', { id:'mieten_claude', value:neu, geaendert:nowIso(), von:CU?.name || '' });
+  syncSoon();
+  const key = ((await idbGet('settings','backendKey').catch(() => null)) || {}).value;
+  toast(spiegelErgebnisText(await spiegelSchieben(key, true)), 5000);
+  spiegelStandAnzeigen();
+}
+registerActions({ mietenClaudeSetzen });
+async function eingangVorschlag(e, absender){
+  const n = await idbGet('benachrichtigungen', String(e.zielId || '')).catch(() => null), alter = Date.now() - zeitWert(e.erstellt);
+  if(!n || !istVorschlag(n)) return !n && alter >= 0 && alter < RECHN_BEZAHLT_WARTEN_TAGE * 86400000 ? { warten:true } : { ok:false, text:'nicht ausgeführt: Vorschlag nicht gefunden' };
+  if((n.status || 'offen') !== 'offen' || n._papierkorb || n._deleted) return { ok:false, text:'nicht ausgeführt: Vorschlag ist schon entschieden' };
+  const mehr = { erledigtVon:claudeVon(absender) };
+  if(e.aktion === 'ablehnen'){ await vorschlagAbschliessen(n, 'abgelehnt', Object.assign({ grund:vsText(e.grund).slice(0, 500) }, mehr)); return { ok:true, text:'Vorschlag abgelehnt' }; }
+  if(e.aktion !== 'uebernehmen') return { ok:false, text:'nicht ausgeführt: unbekannte Entscheidung' };
+  const m = n.mieterId ? await idbGet('mieter', n.mieterId).catch(() => null) : null;
+  if(!m) return { ok:false, text:'nicht ausgeführt: Mieterdatensatz nicht mehr vorhanden' };
+  const z = vorschlagZeilen(n, m);
+  if(!e.vorschlagStand || e.vorschlagStand !== vorschlagPruefsumme(z)) return { ok:false, text:'nicht ausgeführt: Vorschlag oder Mieterdaten haben sich geändert, bitte neu prüfen' };
+  const r = await vorschlagAusfuehren(n, m, z, new Set((Array.isArray(e.angaben) ? e.angaben : []).map(x => Number(x) - 1)), mehr);
+  return r.ok ? { ok:true, text:'Vorschlag übernommen' + (r.nicht ? ', ' + r.nicht + (r.nicht === 1 ? ' Angabe' : ' Angaben') + ' nicht' : '') } : { ok:false, text:'nicht ausgeführt: davon ließ sich nichts übernehmen' };
+}
+async function spiegelBauen(modus, kurzAbgleich){
   const jetzt = new Date();
   const von = ymd(new Date(jetzt.getFullYear(), jetzt.getMonth(), jetzt.getDate() - 7));
   const bis = ymd(new Date(jetzt.getFullYear(), jetzt.getMonth(), jetzt.getDate() + 60));
@@ -22252,6 +22392,7 @@ async function spiegelBauen(modus){
         const kb = kautionBefundVon(aktiv);
         w.kaution = kb.kaution > 0 ? kb.kaution : 0; w.kautionHinweis = kb.befunde.join(',') || (kb.ohne ? 'keine' : 'ok');
       }
+      if(modus === 'mit'){ const pz = personenzahlVerlauf(am, today()); if(pz.length) w.personenzahl = pz; }
       wohnungen.push(w);
     }
   }
@@ -22295,7 +22436,8 @@ async function spiegelBauen(modus){
       standort:(LAGER_STANDORTE.find(s => s.id === a.standort) || {}).label || '', neupreis:spiegelZahl(a.neupreis),
       wertStand:/^\d{4}-\d{2}-\d{2}$/.test(a.wertStand || '') ? a.wertStand : '', notiz:kurz(a.notiz, 200) };
   }).slice(0, 3000);
-  const rechnungen = rechnungenSpiegel(await idbGetAll('rechnungen').catch(() => []), modus, privat, name, kurz);
+  const _rechnAlle = await idbGetAll('rechnungen').catch(() => []);
+  const rechnungen = rechnungenSpiegel(_rechnAlle, modus, privat, name, kurz);
   const zahl = await zahlungenFuerSpiegel(modus).catch(err => { console.warn('Spiegel Zahlungen:', err && err.message); return {}; });
   const bargeld = await bargeldSpiegel(modus).catch(() => undefined);
   const _staende = await idbGetAll('zaehlerstaende').catch(() => []);
@@ -22313,8 +22455,9 @@ async function spiegelBauen(modus){
   const personen = (await idbGetAll('users').catch(() => [])).filter(u => u && u.aktiv !== false && u.name)
     .map(u => ({ name:kurz(u.name, 80), rolle:ROLLE[u.role] || '' })).slice(0, 60);
   const alltag = await alltagSpiegel(privat, name, kurz).catch(err => { console.warn('Spiegel Alltag:', err && err.message); return {}; });
+  const einblick = await einblickSpiegel(modus, privat, name, kurz, _mdClaude, mieterAlle, _rechnAlle, kurzAbgleich);
   return Object.assign({ version:1, stand:nowIso(), modus, aufgaben, termine, wohnungen, vertraege, taetigkeiten, stempeluhr, maengel, kisten, lager, rechnungen,
-    zaehler, wartung, personen, mieterdaten:_mdClaude ? 'an' : 'aus', selbstauskuenfte:_saClaude ? 'an' : 'aus' }, bargeld ? { bargeld } : {}, zahl, alltag);
+    zaehler, wartung, personen, mieterdaten:_mdClaude ? 'an' : 'aus', selbstauskuenfte:_saClaude ? 'an' : 'aus' }, bargeld ? { bargeld } : {}, zahl, alltag, einblick);
 }
 async function spiegelSchieben(key, erzwingen, ohneZahlungen){
   if(!istVerwalter()) return { status:'aus' };
@@ -22331,16 +22474,22 @@ async function spiegelSchieben(key, erzwingen, ohneZahlungen){
       return { status:'aus', grund: r && r.status === 404 ? 'Backend B11 noch nicht eingespielt' : '' };
     }
     _spiegelAusErledigt = false;
-    const sp = await spiegelBauen(modus);
+    const sp = await spiegelBauen(modus, ohneZahlungen);
     const _ohneStand = z => Object.assign({}, z, { stand:'' });
     const summe = spiegelPruefsumme(JSON.stringify(Object.assign(_ohneStand(sp), sp.zahlungen ? { zahlungen:_ohneStand(sp.zahlungen) } : {})));
     const _zahlNeu = sp.zahlungen ? spiegelPruefsumme(JSON.stringify(_ohneStand(sp.zahlungen))) : '';
     if(ohneZahlungen && sp.zahlungen && _zahlNeu === _spiegelLetzt.zahl) delete sp.zahlungen;
+    const _rechNeu = sp.rechnungenAlle ? spiegelPruefsumme(JSON.stringify(sp.rechnungenAlle)) : '';
+    let _rechGesendet = _rechNeu, _summeNeu = summe;
+    if(!erzwingen && sp.rechnungenAlle && _rechNeu === _spiegelLetzt.rech) delete sp.rechnungenAlle;
     if(!erzwingen && summe === _spiegelLetzt.summe && Date.now() - _spiegelLetzt.zeit < SPIEGEL_MAX_ALTER_MS) return { status:'unveraendert' };
+    let koerper = JSON.stringify(sp);
+    if(koerper.length > SPIEGEL_MAX_ZEICHEN && sp.zahlungen && sp.rechnungenAlle && _zahlNeu === _spiegelLetzt.zahl){ delete sp.zahlungen; koerper = JSON.stringify(sp); }
+    if(koerper.length > SPIEGEL_MAX_ZEICHEN && sp.rechnungenAlle){ delete sp.rechnungenAlle; _rechGesendet = _spiegelLetzt.rech; _summeNeu = ''; koerper = JSON.stringify(sp); }
     const r = await fetchMitTimeout(BACKEND_AZURE + '/api/spiegel', { method:'POST',
-      headers:{ 'Content-Type':'application/json', 'x-functions-key':key }, body:JSON.stringify(sp) }, 30000);
+      headers:{ 'Content-Type':'application/json', 'x-functions-key':key }, body:koerper }, 30000);
     if(r && r.ok){
-      _spiegelLetzt = { summe, zeit:Date.now(), zahl:_zahlNeu };
+      _spiegelLetzt = { summe:_summeNeu, zeit:Date.now(), zahl:_zahlNeu, rech:_rechGesendet };
       try{ localStorage.setItem(SPIEGEL_STAND_KEY, sp.stand); }catch(_){}
       if(sp.zahlungen || sp.zahlungenAus) await zahlungenStandMerken(sp.zahlungen).catch(() => {});
       return { status:'geschoben' };
@@ -22372,11 +22521,12 @@ async function renderConnectorConfig(){
   const users = (await idbGetAll('users').catch(() => [])).filter(u => u.aktiv !== false);
   let stand = ''; try{ stand = localStorage.getItem(SPIEGEL_STAND_KEY) || ''; }catch(_){}
   const opt = [['aus','Aus – Claude liest nichts'],
-               ['ohne','Aufgaben, Termine, Wohnungen, Verträge – ohne Beträge'],
-               ['mit','Wie vor, zusätzlich Kaltmiete, Nebenkosten, Gesamtmiete']];
+               ['ohne','Aufgaben, Termine, Fristen, Wohnungen, Verträge, Rechnungen – ohne Beträge'],
+               ['mit','Wie vor, zusätzlich Kaltmiete, Nebenkosten, Gesamtmiete, Personenzahl']];
   return `<p style="font-size:13px;color:var(--ink-40);margin-bottom:10px;line-height:1.6">
       Was Claude über den Connector „Nadig Pfau Eingang“ lesen darf. Bei geöffneter App geht dazu alle paar
-      Minuten ein Auszug verschlüsselt an das Backend. <strong>Mieternamen, Notizen und Dokumente werden nie übertragen.</strong>
+      Minuten ein Auszug verschlüsselt an das Backend. <strong>Dokumente werden nie übertragen, Mieternamen nur, wenn „Mieterdaten für Claude“ an ist.</strong>
+      In To-Do-Texten und bei Zahlungsempfängern können trotzdem Namen stehen.
       Aufgaben, die Claude als erledigt meldet, und Arbeitszeit-Befehle führt die App beim Abholen aus.</p>
     <div class="f"><label for="spiegelModusSel">Lesezugriff für Claude</label>
       <select id="spiegelModusSel" data-action-change="spiegelModusSetzen">${opt.map(([v, l]) => `<option value="${v}" ${modus === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -22387,6 +22537,7 @@ async function renderConnectorConfig(){
     <div style="font-size:11px;color:var(--ink-40);margin:-4px 0 10px;line-height:1.5">Der Name steht auch bei To Dos, Terminen und Mängeln,
       die Claude anlegt oder als erledigt meldet („… über Claude“).</div>
     ${await zahlungenConfigHTML(modus)}
+    ${await mietenConfigHTML(modus)}
     ${await mieterdatenConfigHTML(modus)}
     ${await saClaudeConfigHTML()}
     <div id="spiegelStandInfo" style="font-size:12px;color:var(--ink-60);margin-bottom:8px">${spiegelStandText(stand, modus)}</div>
@@ -40290,13 +40441,20 @@ async function vorschlagUebernehmen(id){
   if(!stand || stand !== vorschlagStandSchluessel(z)){ if(stand) toast('Vorschlag oder Mieterdaten haben sich inzwischen geändert. Bitte noch einmal prüfen.', 7000); await modalBenachrichtigungen(); return; }
   const wahl = new Set([...document.querySelectorAll('.vsWahl')].filter(k => k.dataset.vs === String(id) && k.checked && !k.disabled).map(k => Number(k.value)));
   if(!wahl.size){ toast('Bitte mindestens eine Angabe anhaken oder den Vorschlag ablehnen.', 4000); return; }
+  let r;
+  try{ r = await vorschlagAusfuehren(n, m, z, wahl); }catch(e){ console.error('Vorschlag übernehmen:', e); toast('Speichern fehlgeschlagen, der Vorschlag bleibt offen.', 6000); return; }
+  if(!r.ok){ toast('Davon ließ sich nichts übernehmen.', 5000); await modalBenachrichtigungen(); return; }
+  toast(r.nicht ? 'Übernommen, ' + r.nicht + (r.nicht === 1 ? ' Angabe' : ' Angaben') + ' nicht ✓' : 'Änderung übernommen ✓');
+  await modalBenachrichtigungen(); await renderDash();
+}
+async function vorschlagAusfuehren(n, m, z, wahl, mehr){
   const vorher = JSON.parse(JSON.stringify(m)), lebend = r => (r.personen_liste || []).filter(p => p && !p.verstorben).length, hatte = lebend(m), ergebnis = [];
   for(const x of z){
     const p = wahl.has(x.i) ? vorschlagPruefen(x.e, m) : null, ja = !!p && !p.grund;
     if(ja) p.setzen();
     ergebnis.push({ label: String(x.e.label || x.e.feld), neu: String(x.e.neu || ''), ja: ja || x.gleich });
   }
-  if(!ergebnis.some((e, i) => e.ja && !z[i].gleich)){ toast('Davon ließ sich nichts übernehmen.', 5000); await modalBenachrichtigungen(); return; }
+  if(!ergebnis.some((e, i) => e.ja && !z[i].gleich)) return { ok:false, nicht:ergebnis.length };
   if(JSON.stringify(vorher.personen_liste || null) !== JSON.stringify(m.personen_liste || null)){
     mieterAusPersonenAbleiten(m);
     const vonHand = z.some(x => x.e.feld === 'personen' && wahl.has(x.i));
@@ -40304,11 +40462,9 @@ async function vorschlagUebernehmen(id){
   }
   m.geaendert = now();
   erfasseLeerungen(vorher, m);
-  try{ await idbPut('mieter', m); }catch(e){ console.error('Vorschlag übernehmen:', e); toast('Speichern fehlgeschlagen, der Vorschlag bleibt offen.', 6000); return; }
-  await vorschlagAbschliessen(n, 'uebernommen', { ergebnis });
-  const nicht = ergebnis.filter(e => !e.ja).length;
-  toast(nicht ? 'Übernommen, ' + nicht + (nicht === 1 ? ' Angabe' : ' Angaben') + ' nicht ✓' : 'Änderung übernommen ✓');
-  await modalBenachrichtigungen(); await renderDash();
+  await idbPut('mieter', m);
+  await vorschlagAbschliessen(n, 'uebernommen', Object.assign({ ergebnis }, mehr));
+  return { ok:true, nicht:ergebnis.filter(e => !e.ja).length };
 }
 const VORSCHLAG_STAND = { offen: ['wartet auf die Verwaltung', 'var(--amber)'], uebernommen: ['übernommen', 'var(--green)'], abgelehnt: ['abgelehnt', 'var(--red)'], zurueckgezogen: ['zurückgezogen', 'var(--ink-40)'] };
 async function vorschlaegeMeine(){
@@ -56626,7 +56782,7 @@ async function mieterdatenConfigHTML(modus){
       <select id="mieterdatenClaudeSel" data-action-change="mieterdatenClaudeSetzen"><option value="aus" ${an ? '' : 'selected'}>Aus</option>
         <option value="an" ${an ? 'selected' : ''}>An – Name, E-Mail, Telefon je Wohnung</option></select></div>
     <div style="font-size:11px;color:var(--ink-40);margin:-4px 0 10px;line-height:1.5">Damit Claude Mieter finden und anschreiben kann (mieter_suchen):
-      Namen, Vertragspartei ja/nein, E-Mail und Telefon der aktuellen und künftigen Mieter, Einzugsdatum. Keine Geburtsdaten, Bankdaten oder Selbstauskünfte.</div>`;
+      Namen, Vertragspartei ja/nein, E-Mail und Telefon der aktuellen und künftigen Mieter, Einzugsdatum. Dazu die Werte in offenen Änderungsvorschlägen des Hausmeisters. Sonst keine Geburtsdaten, Bankdaten oder Selbstauskünfte.</div>`;
 }
 async function mieterdatenClaudeSetzen(){
   if(!istVerwalter()){ toast('Nur für Verwalter'); return; }
@@ -56634,7 +56790,7 @@ async function mieterdatenClaudeSetzen(){
   const neu = sel && sel.value === 'an' ? 'an' : 'aus';
   const alt = (await mieterdatenClaudeAn()) ? 'an' : 'aus';
   if(neu === alt) return;
-  if(neu === 'an' && !confirm('Claude erhält Namen, E-Mail-Adressen und Telefonnummern der Mieter je Wohnung (auch künftiger Mieter) und das Einzugsdatum. '
+  if(neu === 'an' && !confirm('Claude erhält Namen, E-Mail-Adressen und Telefonnummern der Mieter je Wohnung (auch künftiger Mieter), das Einzugsdatum und die Werte in offenen Änderungsvorschlägen des Hausmeisters. '
       + 'Für ein privates Claude-Konto (Pro/Max) besteht nach bisherigem Stand kein Auftragsverarbeitungsvertrag; das Verzeichnis der '
       + 'Verarbeitungstätigkeiten sollte ergänzt werden. Trotzdem freigeben?')){
     if(sel) sel.value = alt;

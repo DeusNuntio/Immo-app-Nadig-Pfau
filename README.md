@@ -35,6 +35,15 @@ die Daten liegen auf dem Gerät und werden über das eigene Cloud-Konto abgeglic
 - Steht in der Notiz einer offenen Rechnung eine gültige IBAN, zeigt die Rechnung die Überweisungsdaten zum Kopieren und als QR-Code.
 - Belege aus übernommenen E-Mails liegen als Datei in `NadigPfau/Buchhaltung/Rechnungen/<Jahr>`; ohne Anmeldung bei OneDrive bleiben sie in der App.
 
+## Auskunft über den Connector (seit A645)
+
+- Der Auszug für den Connector (Einstellungen → Connector) enthält zusätzlich Fristen (Mietrecht, NK-Abrechnung), alle Rechnungen mit
+  Positionen, offene Vorschläge des Hausmeisters und, nur „mit Beträgen“, die Personenzahl je Wohnung mit den letzten Wechseln.
+- Neue Einstellung „Offene Mieten für Claude“ (Standard: aus): Rückstand je Wohnung ohne Namen.
+- Werte aus Vorschlägen werden nur übertragen, wenn „Mieterdaten für Claude“ an ist. Übernommen wird ein Vorschlag nur, wenn sich seit
+  der Anzeige nichts geändert hat.
+- Voraussetzung ist das Backend B45. Mit einem älteren Backend läuft die App wie bisher, die neuen Angaben bleiben ohne Wirkung.
+
 ## Neue Miete und Grundriss (seit A643/A644)
 
 - In den Wohnungsinfos rechnen sich Kaltmiete und € je m² gegenseitig aus. Vorgeschlagen werden die bisherige Miete, der Mietspiegel
